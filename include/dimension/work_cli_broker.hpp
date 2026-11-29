@@ -51,6 +51,13 @@ struct CliHarnessDescriptor {
     bool sandbox_installable = true;
     std::string sandbox_install_package;                 // Official npm package or official Linux installer URL
     std::string execution_mode;                          // "sandbox" | "host" | ""
+    // Honest runtime boundary enforcement level:
+    // "sandbox_bwrap" (enforced filesystem/mount isolation in WSL2 Bubblewrap),
+    // "host_unconfined" (Windows host process only sets initial cwd; cannot confine filesystem/script access),
+    // "unavailable" (not installed).
+    std::string boundary_enforcement;
+    bool enforces_workspace_boundary = false;
+    std::string boundary_detail;
     Json to_json() const;
 };
 
@@ -130,11 +137,13 @@ struct CliHarnessRunRequest {
     std::filesystem::path wsl_executable;
     std::string sandbox_distribution;
     bool require_exact_engine = false;
+    std::string approved_platform; // Empty until a plan pins the executor carrier.
     bool file_prompt_for_batch = false; // Keep project file contents out of cmd.exe argument parsing.
     bool use_worktree = false;           // Optional git worktree isolation for concurrent multi-bot edits
     bool read_only_reception = false;    // Read-only Work reception/orchestration mode (no workspace writes, no skills/MCP)
-    std::string execution_policy = "sandbox_first"; // "sandbox_first" | "sandbox_only" | "host_prefer"
+    std::string execution_policy = "host_only"; // "host_only" | "sandbox_first" | "sandbox_only" | "host_prefer"
     bool require_sandbox = false;        // Hard-enforce Bubblewrap WSL sandbox execution (never fall back to host)
+    bool require_workspace_boundary = false; // Reject engines that cannot enforce workspace directory isolation
     int timeout_seconds = 1200;
 };
 
@@ -198,7 +207,7 @@ std::string compose_persona_delivery(const std::string& bot_name,
 std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::path& app_root,
                                                          const std::filesystem::path& wsl_executable = {},
                                                          const std::string& sandbox_distribution = {},
-                                                         std::string_view execution_policy = "sandbox_first");
+                                                         std::string_view execution_policy = "host_only");
 
 // 5b. Sandbox CLI environment probe, controlled in-sandbox downloader/uninstaller, and interactive login launcher.
 struct SandboxCliEnvironmentStatus {
@@ -360,7 +369,7 @@ void prewarm_cli_reception_engine(const std::string& engine_id,
                                   const std::filesystem::path& app_root,
                                   const std::filesystem::path& wsl_executable = {},
                                   const std::string& sandbox_distribution = {},
-                                  const std::string& execution_policy = "sandbox_first",
+                                  const std::string& execution_policy = "host_only",
                                   const std::string& native_model = {},
                                   const std::string& reasoning_effort = {});
 
@@ -375,7 +384,7 @@ ModelReply call_cli_as_work_lead(const ModelConfig& config,
                                  std::stop_token stop = {},
                                  const std::filesystem::path& wsl_executable = {},
                                  const std::string& sandbox_distribution = {},
-                                 const std::string& execution_policy = "sandbox_first");
+                                 const std::string& execution_policy = "host_only");
 
 std::vector<std::string> parse_antigravity_models_output(std::string_view raw);
 std::string sanitize_wsl_stderr_line(std::string_view raw);

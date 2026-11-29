@@ -99,6 +99,14 @@ int wmain(int argc, wchar_t** argv) {
         hreq.workspace_dir = test_root / "ws1";
         hreq.data_root = test_root / "data";
 
+        auto sandbox_only_engine = mock_harnesses.front();
+        sandbox_only_engine.platform = "wsl";
+        sandbox_only_engine.sandbox_installed = true;
+        bool missing_host_rejected = false;
+        try {
+            prepare_cli_invocation(hreq, {sandbox_only_engine, mock_harnesses.back()});
+        } catch (const std::runtime_error&) { missing_host_rejected = true; }
+        check(missing_host_rejected, "Missing Windows engine cannot switch carrier or engine silently");
         const auto h_inv = prepare_cli_invocation(hreq, mock_harnesses);
         check(h_inv.engine_id == "hermes", "Hermes engine selected");
         bool saw_custom = false, saw_session = false, saw_file_toolset = false, saw_reasoning = false;

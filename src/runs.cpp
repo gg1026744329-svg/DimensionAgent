@@ -174,7 +174,7 @@ std::string short_text(const std::string& value, std::size_t maximum) {
 
 bool terminal(std::string_view status) {
     return status == "completed" || status == "partial" || status == "failed" || status == "cancelled" ||
-           status == "interrupted";
+           status == "interrupted" || status == "blocked";
 }
 
 std::filesystem::path storage_path(const std::filesystem::path& path) {
@@ -612,7 +612,11 @@ public:
         }
         if (user_work || !run.plan_phase.empty())
             run.plan_phase = approves || skips_plan(text) ? "approved" : "discussion";
-        if (!approves) run.route_plan = {};
+        if (approves) lock_preflight(run);
+        else {
+            const auto workstation = string_field(run.route_plan, "workspaceOverride");
+            run.route_plan = workstation.empty() ? Json{} : Json(Json::Object{{"workspaceOverride", workstation}});
+        }
         ++run.attempt; run.status = "queued"; run.error.clear(); run.order = ++order_;
         run.lifecycle = std::stop_source{}; run.model_stop = std::stop_source{};
         run.screenshot = {};
@@ -643,6 +647,35 @@ public:
         return run.route_plan;
     }
 
+    static void lock_preflight(Run& run) {
+        const auto* pf = run.route_plan.find("preflight");
+        if (pf && pf->is_object() && pf->find("workstation") && pf->at("workstation").is_object())
+            run.route_plan["preflight"]["workstation"]["locked"] = true;
+    }
+
+    Json update_route_plan(const std::string& id, Json route_plan, std::optional<std::string> plan_phase) {
+        std::unique_lock guard(mutex_);
+        ensure_open();
+        auto& run = require(id);
+        if (run.deleted) throw std::invalid_argument("Run has been erased");
+        ensure_hydrated_locked(run);
+        if (route_plan.is_object()) {
+            Json::Object merged = run.route_plan.is_object() ? run.route_plan.as_object() : Json::Object{};
+            for (const auto& [k, v] : route_plan.as_object()) merged[k] = v;
+            run.route_plan = std::move(merged);
+        }
+        if (plan_phase.has_value()) {
+            if (*plan_phase == "ready" && run.status == "blocked") {
+                run.status = "completed";
+                run.error.clear();
+            }
+            run.plan_phase = *plan_phase;
+        }
+        run.updated = stamp();
+        save(run);
+        return brief(run);
+    }
+
     RunSubmission resume_blueprint(const std::string& id, const std::string& request,
                                    const std::string& canvas_id, const std::string& text) {
         std::unique_lock guard(mutex_);
@@ -663,6 +696,7 @@ public:
         merged["executionMode"] = "blueprint";
         merged["blueprintCanvasId"] = canvas_id;
         run.route_plan = std::move(merged);
+        lock_preflight(run);
         run.plan_phase = "approved";
         ++run.attempt;
         run.status = "queued";
@@ -1176,6 +1210,7 @@ private:
             if (detail.empty() && run.status == "partial") detail = "任务仅部分交付，未完成范围仍需处理。";
             if (detail.empty() && run.status == "cancelled") detail = "任务已停止；如需继续，必须明确恢复。";
             if (detail.empty() && run.status == "interrupted") detail = "任务已中断；重开不会自动重放，需明确继续。";
+            if (detail.empty() && run.status == "blocked") detail = "当前任务缺少必需能力或工位路线失效，等待切换工位或补充条件。";
             if (detail.empty()) detail = "任务尚未到达完成状态。";
             unresolved.push_back(Json::Object{{"kind", "run"}, {"status", run.status}, {"detail", detail}});
         }
@@ -2069,6 +2104,29 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
         repair_context(run);
         if (!active(run)) return;
     }
+    if (!discussion && callbacks_.pre_execute_validate) {
+        Json locked_plan;
+        {
+            std::unique_lock guard(mutex_);
+            if (!active(run)) return;
+            locked_plan = run.route_plan;
+        }
+        try {
+            callbacks_.pre_execute_validate(execution_context, locked_plan);
+        } catch (const WorkBlocked& blocked) {
+            std::unique_lock guard(mutex_);
+            if (!active(run)) return;
+            run.plan_phase = blocked.plan_phase.empty() ? std::string("blocked") : blocked.plan_phase;
+            finish(run, "blocked", blocked.what());
+            return;
+        } catch (const WorkRouteUnavailable& unavailable) {
+            std::unique_lock guard(mutex_);
+            if (!active(run)) return;
+            run.plan_phase = "waiting_workspace_switch";
+            finish(run, "blocked", unavailable.what());
+            return;
+        }
+    }
     bool run_blueprint = false;
     Json bp_plan;
     std::stop_token bp_stop;
@@ -2137,7 +2195,32 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
         std::vector<ModelRoute>{{"member", "", callbacks_.configuration ?
             callbacks_.configuration(execution_context) : ModelConfig{"", "", "Flash"}}};
     ModelRoutePolicy routing(std::move(plan));
-    auto tools = !discussion && callbacks_.tools ? callbacks_.tools(execution_context) : std::vector<ModelTool>{};
+    std::vector<ModelTool> tools;
+    try {
+        if (discussion) {
+            if (callbacks_.discussion_tools) {
+                for (auto& t : callbacks_.discussion_tools(execution_context)) {
+                    if (callbacks_.is_read_only_tool && callbacks_.is_read_only_tool(t.name) && t.name != "task_finish") {
+                        tools.push_back(std::move(t));
+                    }
+                }
+            }
+        } else if (callbacks_.tools) {
+            tools = callbacks_.tools(execution_context);
+        }
+    } catch (const WorkBlocked& blocked) {
+        std::unique_lock guard(mutex_);
+        if (!active(run)) return;
+        run.plan_phase = blocked.plan_phase.empty() ? std::string("blocked") : blocked.plan_phase;
+        finish(run, "blocked", blocked.what());
+        return;
+    } catch (const WorkRouteUnavailable& unavailable) {
+        std::unique_lock guard(mutex_);
+        if (!active(run)) return;
+        run.plan_phase = "waiting_workspace_switch";
+        finish(run, "blocked", unavailable.what());
+        return;
+    }
     if (tools.size() > 64) throw std::runtime_error("Too many tools in run catalog");
     std::set<std::string> tool_names;
     for (const auto& tool : tools) {
@@ -2149,9 +2232,15 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
         tools.push_back(finish_tool()); tool_names.insert("task_finish");
     }
     const bool pinned_cli = !execution_context.group_id.empty() && run.assigned_route.find("cli");
-    const bool direct_cli = !options_.conversational_mode && (execution_context.group_id.empty() || pinned_cli) &&
+    const bool direct_cli = !discussion && !options_.conversational_mode && (execution_context.group_id.empty() || pinned_cli) &&
         tool_names.contains("dispatch_native_cli") && callbacks_.direct_cli && callbacks_.direct_cli(execution_context);
-    if (pinned_cli && !direct_cli) throw std::runtime_error("该成员工位无法启动选定的本机 CLI");
+    if (pinned_cli && !direct_cli) {
+        std::unique_lock guard(mutex_);
+        if (!active(run)) return;
+        run.plan_phase = "waiting_workspace_switch";
+        finish(run, "blocked", "该成员工位无法启动选定的本机 CLI，请切换工位或调整执行引擎");
+        return;
+    }
     if (direct_cli && execution_context.attempt > 1) {
         std::unique_lock guard(mutex_);
         // A retest need not recreate an earlier completed deliverable, while
@@ -2404,9 +2493,31 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
             } else if (summary_fallback.empty()) {
                 try {
                     if (discussion) {
-                        std::erase_if(request_messages, [](const ModelMessage& msg) {
-                            return msg.role != "user" && (msg.role != "assistant" || !msg.tool_calls.empty());
-                        });
+                        std::set<std::string> allowed_disc_call_ids;
+                        std::vector<ModelMessage> filtered;
+                        filtered.reserve(request_messages.size() + 1);
+                        for (const auto& msg : request_messages) {
+                            if (msg.role == "user") {
+                                filtered.push_back(msg);
+                            } else if (msg.role == "assistant") {
+                                if (msg.tool_calls.empty()) {
+                                    filtered.push_back(msg);
+                                } else {
+                                    const bool all_allowed = std::all_of(msg.tool_calls.begin(), msg.tool_calls.end(),
+                                        [&](const ToolCall& tc) {
+                                            return tool_names.contains(tc.name) &&
+                                                   callbacks_.is_read_only_tool && callbacks_.is_read_only_tool(tc.name);
+                                        });
+                                    if (all_allowed) {
+                                        for (const auto& tc : msg.tool_calls) allowed_disc_call_ids.insert(tc.id);
+                                        filtered.push_back(msg);
+                                    }
+                                }
+                            } else if (msg.role == "tool" && allowed_disc_call_ids.contains(msg.tool_call_id)) {
+                                filtered.push_back(msg);
+                            }
+                        }
+                        request_messages = std::move(filtered);
                         std::string disc_sys = callbacks_.discussion_prompt
                             ? callbacks_.discussion_prompt(execution_context)
                             : std::string{};
@@ -2543,8 +2654,16 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
             if (reply.text.size() > options_.max_model_reply_chars || reply.tool_calls.size() > 32) {
                 throw std::runtime_error("Model response exceeds run limits");
             }
-            if (discussion && !reply.tool_calls.empty())
-                throw std::runtime_error("需求讨论阶段禁止调用工具，请继续讨论或明确要求开始做。");
+            if (discussion && !reply.tool_calls.empty()) {
+                const bool all_allowed_readonly = !tool_names.empty() && std::all_of(reply.tool_calls.begin(), reply.tool_calls.end(),
+                    [&](const ToolCall& tc) {
+                        return tool_names.contains(tc.name) &&
+                               callbacks_.is_read_only_tool && callbacks_.is_read_only_tool(tc.name);
+                    });
+                if (!all_allowed_readonly) {
+                    throw std::runtime_error("需求讨论阶段禁止调用非只读诊断工具，请继续讨论或明确要求开始做。");
+                }
+            }
             std::set<std::string> ids;
             std::size_t tool_batch_size = 0;
             for (const auto& call : reply.tool_calls) {
@@ -2610,6 +2729,8 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
                 else {
                     if (discussion && confirmation_question_offset(reply.text).has_value())
                     {
+                        const auto workstation = string_field(run.route_plan, "workspaceOverride");
+                        if (!workstation.empty()) proposed_routes["workspaceOverride"] = workstation;
                         run.route_plan = std::move(proposed_routes);
                         run.plan_phase = "ready";
                     }
@@ -2984,6 +3105,9 @@ RunSubmission RunService::resume(const std::string& id, const std::string& reque
 }
 Json RunService::bind_blueprint(const std::string& id, Json blueprint_meta) {
     return impl_->bind_blueprint(id, std::move(blueprint_meta));
+}
+Json RunService::update_route_plan(const std::string& id, Json route_plan, std::optional<std::string> plan_phase) {
+    return impl_->update_route_plan(id, std::move(route_plan), std::move(plan_phase));
 }
 RunSubmission RunService::resume_blueprint(const std::string& id, const std::string& request, const std::string& canvas_id, const std::string& text) {
     return impl_->resume_blueprint(id, request, canvas_id, text);

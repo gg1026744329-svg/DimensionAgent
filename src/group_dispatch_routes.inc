@@ -97,16 +97,17 @@ Json Application::Impl::propose_work_routes(const RunExecutionContext& ctx, cons
         lead_doc["cliNativeModel"] = lead.config.cli_native_model;
         lead_doc["reasoningEffort"] = lead.config.reasoning_effort;
     }
-    Json proposal = O{{"lead", std::move(lead_doc)}, {"jobs",A{}}};
+    const auto preflight = build_work_preflight(ctx, &lead, false);
+    Json proposal = O{{"lead", std::move(lead_doc)}, {"jobs",A{}}, {"preflight", preflight}};
     std::string report = "预计模型分配\n• 接待与指挥（谈需求 / 派单 / 验收）：" + name + " · " + label;
     if (ctx.group_id.empty()) {
-        const auto selected = configured_cli_engine(ctx.bot_id);
+        const auto executor = obj(preflight, "executor");
+        const auto carrier = str(executor, "carrier");
         const auto harnesses = cached_cli_harnesses(false);
-        const auto target = std::find_if(harnesses.begin(),harnesses.end(),[&](const auto& h){
-            return h.installed && (selected=="auto" || h.id==selected);
+        const auto target = std::find_if(harnesses.begin(), harnesses.end(), [&](const auto& h) {
+            return h.installed && h.id == str(executor, "engineId");
         });
-        if (selected!="builtin" && !sandbox_cli_required(ctx) && options.provider_file.empty() &&
-            plugin_adaptation_for(ctx).as_object().empty() && target!=harnesses.end()) {
+        if ((carrier == "windows_host" || carrier == "wsl_sandbox") && target != harnesses.end()) {
             const auto spec = active_cli_specific_config(ctx.bot_id,target->id);
             const bool native = !target->supports_custom_model || str(spec,"modelSource",configured_cli_model_source(ctx.bot_id))=="native";
             const auto provider = str(spec,"providerId");
@@ -114,16 +115,19 @@ Json Application::Impl::propose_work_routes(const RunExecutionContext& ctx, cons
             const bool specific = !provider.empty() && !model.empty();
             Json cli = O{{"engineId",target->id},{"modelSource",native?"native":"work"},
                          {"providerId",native?provider:specific?provider:lead.provider_id},
-                         {"model",native?(model.empty()?target->native_default_model:model):specific?model:lead.config.model}};
+                         {"model",native?(model.empty()?target->native_default_model:model):specific?model:lead.config.model},
+                         {"carrier", (target->platform == "wsl" || target->execution_mode == "sandbox") ? "wsl_sandbox" : "windows_host"},
+                         {"enforcesWorkspaceBoundary", target->enforces_workspace_boundary}};
             if(spec.find("reasoningEffort")) cli["reasoningEffort"]=str(spec,"reasoningEffort");
             proposal["cli"] = cli;
-            report += "\n• 实干执行（本机 CLI）：" + target->name + " · " +
+            report += "\n• 实干执行（" + std::string(target->platform == "wsl" ? "WSL2 沙盒 CLI" : "Windows 宿主 CLI") + "）：" + target->name + " · " +
                 (str(cli,"model").empty()?"账号默认模型":
                 (str(cli,"providerId").empty()?"":str(cli,"providerId")+" / ")+str(cli,"model")) +
-                (selected=="auto"?"（自动调度 · 由接待指挥官派单并验收）":"（选定 CLI · 由接待指挥官派单并验收）");
+                (target->enforces_workspace_boundary ? "（强制项目内读写）" : "（宿主无强制目录隔离）");
         } else {
-            report += "\n• 实干执行：" + name + " · 内置 Work · " + label + "（当前工位使用内置工具）";
+            report += "\n• 实干执行：" + name + " · Dimension 内置受控工具 · " + label;
         }
+        report += "\n\n" + format_preflight_plan_summary(preflight);
     } else {
         auto inventory = group_route_inventory(ctx,stop);
         std::vector<ModelMessage> messages{{"system",
@@ -192,6 +196,7 @@ Json Application::Impl::propose_work_routes(const RunExecutionContext& ctx, cons
                 throw ApiError(409,std::string("群聊蓝图未更新：")+ex.what());
             }
         }
+        report += "\n\n" + format_preflight_plan_summary(preflight);
     }
     std::set<std::string> alternatives;
     const auto settings=obj(meta.get(),"workModels");

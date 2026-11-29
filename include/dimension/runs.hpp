@@ -22,6 +22,15 @@ struct WorkRouteUnavailable : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+// Pre-execution capability gap or workspace route invalidation: transitions the run
+// cleanly into terminal status "blocked" (with planPhase "blocked" or "waiting_workspace_switch")
+// without misclassifying it as an unverified delivery failure.
+struct WorkBlocked : std::runtime_error {
+    std::string plan_phase;
+    explicit WorkBlocked(const std::string& message, std::string phase = "blocked")
+        : std::runtime_error(message), plan_phase(std::move(phase)) {}
+};
+
 struct RunExecutionContext {
     std::string run_id;
     std::string bot_id;
@@ -65,6 +74,12 @@ struct RunCallbacks {
     std::function<void(const Json&)> event;
     std::function<ModelConfig(const RunExecutionContext&)> configuration;
     std::function<std::vector<ModelTool>(const RunExecutionContext&)> tools;
+    // Optional strictly read-only structured diagnostic tools available during discussion phase
+    // (must also satisfy is_read_only_tool; never permits shell or write tools).
+    std::function<std::vector<ModelTool>(const RunExecutionContext&)> discussion_tools;
+    // Optional pre-execution validator invoked after plan approval to lock and re-verify
+    // workstation/executor availability. Throw WorkBlocked to pause cleanly for workspace switch.
+    std::function<void(const RunExecutionContext&, const Json& route_plan)> pre_execute_validate;
     std::function<ToolExecution(const ToolCall&, const RunExecutionContext&,
                                 std::stop_token)> execute_tool;
     // Optional gate wrapper. Preferred over execute_tool when supplied. The
@@ -195,6 +210,8 @@ public:
                          const std::string& text = {}, Json input_context = {}, unsigned plan_attempt = 0, bool user_work = false);
     // Persists blueprint metadata onto a run's routePlan without altering scheduling state.
     Json bind_blueprint(const std::string& run_id, Json blueprint_meta);
+    // Atomically updates a run's routePlan (e.g. locked preflight / explicit workspace switch) and optional planPhase.
+    Json update_route_plan(const std::string& run_id, Json route_plan, std::optional<std::string> plan_phase = std::nullopt);
     // Resumes a terminal run and executes the specified DimensionImage blueprint as the single source of truth.
     RunSubmission resume_blueprint(const std::string& run_id, const std::string& request_id,
                                    const std::string& canvas_id, const std::string& text = {});

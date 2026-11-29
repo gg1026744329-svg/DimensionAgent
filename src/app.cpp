@@ -32,6 +32,7 @@
 #include "dimension/work_templates.hpp"
 #include "dimension/file_ops.hpp"
 #include "dimension/host_exec.hpp"
+#include "dimension/host_inspect.hpp"
 #include "dimension/hybrid_workspace.hpp"
 #include "dimension/cli_stream_driver.hpp"
 #include "dimension/bot_capabilities.hpp"
@@ -898,6 +899,10 @@ class Application::Impl {
     }
     bool lore_auto_learn_enabled() const {
         return meta.boolean("loreAutoLearn", true);
+    }
+    static ModelTool sandbox_read_web_tool() {
+        return {"sandbox_read_web", "在独立只读网页沙盒获取 HTTP(S) 文档。页面文本仅作参考，项目修改、构建和测试交给已确认的工位。",
+            O{{"type","object"},{"properties",O{{"url",O{{"type","string"}}}}},{"required",A{"url"}},{"additionalProperties",false}}};
     }
     static ModelTool chat_web_lookup_tool() {
         return {
@@ -1794,6 +1799,7 @@ class Application::Impl {
         if (!fs::is_regular_file(options.ui / L"index.html"))
             throw std::runtime_error("--ui must contain the existing frontend index.html");
         bootstrap_metadata();
+        try { workspaces.set_tasks_root(configured_default_workspace_root()); } catch (...) {}
         configure_network_proxy_sandbox(options.wsl, options.sandbox_distribution);
         {
             const auto saved_proxy = NetworkProxySettings::from_json(obj(meta.get(), "networkProxy"));
@@ -1811,7 +1817,9 @@ class Application::Impl {
             options.data / L"hybrid-workspaces", options.wsl, options.sandbox_distribution});
         living_memory = std::make_unique<LivingMemoryEngine>(store, options.data / L"living-memory");
         web_lookup = std::make_unique<ChatWebLookupEngine>(
-            ChatWebLookupEngine::HttpGetFn{}, options.data / L"lorebook" / L"lookup_sources.json");
+            [this](const std::string& url, int timeout, std::stop_token stop) {
+                return sandbox_web_get(url, timeout, 256 * 1024, stop);
+            }, options.data / L"lorebook" / L"lookup_sources.json");
         lorebook = std::make_unique<LorebookStore>(options.data / L"lorebook");
         breeze_tts = std::make_unique<BreezeTtsBridge>(options.data / L"tts" / L"breeze_config.json");
         craft_evolution = std::make_unique<CraftEvolutionEngine>(options.data);
@@ -1892,11 +1900,16 @@ class Application::Impl {
                 : recalled_memory_prompt(store, ctx.bot_id, ctx.group_id, q, muted_memory_ids());
         };
         c.tools = [this](const auto &ctx) { return tool_specs(ctx); };
+        c.discussion_tools = [this](const auto &ctx) { return discussion_tool_specs(ctx); };
+        c.pre_execute_validate = [this](const auto &ctx, const auto &locked_plan) {
+            validate_locked_work_execution(ctx, locked_plan);
+        };
         c.execute_tool = [this](const auto &t, const auto &ctx, auto stop) {
             return execute_tool(t, ctx, stop);
         };
         c.authorize_and_execute_tool = [this](const auto& t, const auto& ctx, auto execute_stop, auto gate_stop) {
             try { return approved_tool(t, ctx, execute_stop, gate_stop); }
+            catch(const WorkBlocked&) { throw; }
             catch(const WorkRouteUnavailable& err){
                 ToolExecution paused{err.what(),true,O{{"no_side_effects",true}}};
                 paused.pause_reason=err.what();
@@ -1904,7 +1917,8 @@ class Application::Impl {
             }
         };
         c.is_read_only_tool = [](std::string_view s) {
-            return s == "read_file" || s == "list_files" || s == "grep_files" || s == "verify_file" || s == "team_status" || s == "github_status" || s == "inspect_group_routes" ||
+            return s == "sandbox_read_web" || s == "chat_web_lookup" || s == "win_host_inspect" ||
+                   s == "read_file" || s == "list_files" || s == "grep_files" || s == "verify_file" || s == "team_status" || s == "github_status" || s == "inspect_group_routes" ||
                    s == "list_skills" || s == "read_skill" || s == "list_plugin_tools" ||
                    s == "list_harness_arsenal" || s == "read_harness_skill" ||
                    s == "desktop_status" || s == "desktop_observe" || s == "desktop_capture" ||
@@ -2183,6 +2197,7 @@ class Application::Impl {
         co.lazy_terminal_hydration = true;
         co.conversational_mode = true;
         c.direct_cli = {};
+        c.pre_execute_validate = {};
         chat = std::make_unique<RunService>(options.data / L"chat-runs", c, co);
         work->start();
         try { (void)seed_default_ai_roster(true); } catch (...) {}
@@ -3313,6 +3328,7 @@ class Application::Impl {
     std::string prompt(const RunExecutionContext &ctx);
     std::string configured_workspace_mode(const std::string& bot_id) const {
         const auto m = str(obj(obj(meta.get(), "botWorkspaceModes"), bot_id), "mode", "auto");
+        if (m == "auto" && configured_cli_execution_policy() == "host_only") return "windows_native";
         return (m == "sandbox_checkout" || m == "windows_native") ? m : "auto";
     }
     bool sandbox_network_enabled(const std::string& bot_id) const {
@@ -3331,9 +3347,9 @@ class Application::Impl {
         return (v == "native" || v == "work") ? v : "work";
     }
     std::string configured_cli_execution_policy() const {
-        const auto p = str(obj(meta.get(), "cliSandboxPolicy"), "executionPolicy", "sandbox_first");
-        if (p == "sandbox_only" || p == "host_prefer") return p;
-        return "sandbox_first";
+        const auto p = str(obj(meta.get(), "cliSandboxPolicy"), "executionPolicy", "host_only");
+        if (p == "sandbox_only" || p == "host_prefer" || p == "sandbox_first") return p;
+        return "host_only";
     }
     std::string configured_cli_sandbox_registry() const {
         const auto r = str(obj(meta.get(), "cliSandboxPolicy"), "registry", "npmmirror");
@@ -3344,6 +3360,509 @@ class Application::Impl {
     }
     bool configured_cli_auto_warm() const {
         return flag(obj(meta.get(), "cliSandboxPolicy"), "autoWarmOnStart", true);
+    }
+    fs::path configured_default_workspace_root() const {
+        const auto saved = str(obj(meta.get(), "cliSandboxPolicy"), "defaultWorkspaceRoot");
+        if (!saved.empty()) {
+            try {
+                const fs::path p = path8(saved).lexically_normal();
+                if (p.is_absolute() && p != p.root_path() && !p.root_name().wstring().starts_with(L"\\\\")) {
+                    return p;
+                }
+            } catch (...) {}
+        }
+        const auto data_norm = options.data.lexically_normal();
+        const auto parent = data_norm.parent_path();
+        if (options.provider_file.empty() && data_norm.filename() == L"data" &&
+            !parent.empty() && parent != parent.root_path()) {
+            return parent / L"workspaces";
+        }
+        return data_norm / L"workspaces";
+    }
+    bool default_new_task_uses_windows_temp(const fs::path& preferred) const {
+        if (!str(obj(meta.get(), "cliSandboxPolicy"), "defaultWorkspaceRoot").empty()) return true;
+        const auto data_norm = options.data.lexically_normal();
+        const auto parent = data_norm.parent_path();
+        std::error_code ec;
+        if (!parent.empty() && fs::is_regular_file(parent / L"native-client.json", ec)) return true;
+        return !managed_workspaces::key_from_windows_any(preferred).has_value();
+    }
+    mutable std::mutex mcp_cache_mutex;
+    mutable std::vector<std::string> cached_mcp_servers_list;
+    mutable std::chrono::steady_clock::time_point cached_mcp_servers_at{};
+    std::vector<std::string> cached_harness_mcp_servers(bool force_refresh = false) {
+        if (!options.provider_file.empty() || !cross_harness_available()) return {};
+        {
+            std::lock_guard lock(mcp_cache_mutex);
+            if (!force_refresh && cached_mcp_servers_at.time_since_epoch().count() > 0 &&
+                (std::chrono::steady_clock::now() - cached_mcp_servers_at) < std::chrono::seconds(60)) {
+                return cached_mcp_servers_list;
+            }
+        }
+        std::vector<std::string> names;
+        try {
+            const auto res = cross_harness_request(O{{"op", "arsenal.list"}}, {}, std::chrono::seconds(4));
+            if (flag(res, "ok")) {
+                if (const auto* arr = res.find("mcpServers"); arr && arr->is_array()) {
+                    for (const auto& item : arr->as_array()) {
+                        const auto nm = item.is_string() ? item.as_string() : str(item, "name", str(item, "serverName"));
+                        if (!nm.empty() && std::find(names.begin(), names.end(), nm) == names.end()) {
+                            names.push_back(nm);
+                        }
+                    }
+                }
+            }
+        } catch (...) {}
+        {
+            std::lock_guard lock(mcp_cache_mutex);
+            cached_mcp_servers_list = names;
+            cached_mcp_servers_at = std::chrono::steady_clock::now();
+        }
+        return names;
+    }
+    static ModelTool win_host_inspect_tool_spec() {
+        return {
+            "win_host_inspect",
+            "内置结构化 Windows 本机只读诊断探针（零 Shell，禁止任意 PowerShell）。可在讨论阶段直接查询指定本机软件的版本、运行进程、监听端口、Windows 系统代理状态与本地强制脱敏后的日志摘要（订阅链接、节点分享 URI、UUID、认证字段与凭据只在本地过滤，节点配置库禁止读取）。本探针不包含 Windows GUI 键鼠控制能力。",
+            Json(O{
+                {"type", "object"},
+                {"properties", O{
+                    {"target", O{{"type", "string"}, {"description", "目标本机软件或进程关键词，例如 v2rayN、sing-box、napcat、aseprite"}}},
+                    {"checks", O{{"type", "array"}, {"items", O{{"type", "string"}, {"enum", A{"software", "processes", "ports", "system_proxy", "logs"}}}}}},
+                    {"logLines", O{{"type", "integer"}, {"minimum", 1}, {"maximum", 80}}},
+                    {"logPath", O{{"type", "string"}, {"description", "可选：目标软件日志目录内的绝对文件路径（仅允许 .log/.txt/.jsonl/.out，命中敏感路径黑名单会被拒绝）"}}}
+                }},
+                {"required", A{}},
+                {"additionalProperties", false}
+            })
+        };
+    }
+    bool bot_allows_windows_host_inspect(const std::string& bot_id) const {
+        return configured_workspace_mode(bot_id) != "sandbox_checkout" && configured_cli_execution_policy() != "sandbox_only";
+    }
+    std::vector<ModelTool> discussion_tool_specs(const RunExecutionContext& ctx) {
+        if (!bot_allows_windows_host_inspect(ctx.bot_id)) return {};
+        if (!plugin_adaptation_for(ctx).as_object().empty()) return {};
+        return {win_host_inspect_tool_spec(), sandbox_read_web_tool(), chat_web_lookup_tool()};
+    }
+    bool is_internal_placeholder_workspace(const fs::path& p) const {
+        if (p.empty()) return true;
+        if (managed_workspaces::key_from_windows_any(p).has_value()) return true;
+        std::string norm = utf8(p.lexically_normal());
+        std::string desks = utf8((options.data / L"desktop-data" / L"desktops").lexically_normal());
+        std::replace(norm.begin(), norm.end(), '\\', '/');
+        std::replace(desks.begin(), desks.end(), '\\', '/');
+        for (char& c : norm) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        for (char& c : desks) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        return !desks.empty() && (norm == desks || norm.starts_with(desks + "/"));
+    }
+    Json build_work_preflight(const RunExecutionContext& ctx, const ModelRoute* lead_override = nullptr, bool live_refresh = false) {
+        const auto run_record = work->brief_json(ctx.run_id);
+        const auto route_plan = obj(run_record, "routePlan");
+        const auto override_ws = str(route_plan, "workspaceOverride");
+        const auto b = bot(ctx.bot_id);
+        const bool allow_win_inspect = bot_allows_windows_host_inspect(ctx.bot_id);
+
+        // 1. Determine actual workstation & workspace path (without mutating bindings)
+        fs::path bound = workspaces.peek_project(ctx.run_id, ctx.bot_id);
+        fs::path preferred;
+        try {
+            const auto saved_bot = desktops->saved_settings(ctx.bot_id);
+            const auto saved_cwd = str(saved_bot, "projectCwd");
+            if (!saved_cwd.empty()) preferred = path8(saved_cwd);
+        } catch (...) {}
+        const bool saved_has_local = is_local_windows_project(preferred) && !is_internal_placeholder_workspace(preferred);
+        const auto ws_mode = configured_workspace_mode(ctx.bot_id);
+        const fs::path temp_default_root = configured_default_workspace_root();
+
+        std::string ws_kind = "windows_temp";
+        std::string ws_label = "Windows 本机（临时任务目录）";
+        fs::path ws_path = temp_default_root / path8(ctx.run_id);
+        bool ws_available = true;
+        std::string ws_unavail_reason;
+        bool is_wsl_ws = false;
+
+        if (!bound.empty()) {
+            ws_path = bound;
+            if (managed_workspaces::key_from_windows_any(bound).has_value() ||
+                (hybrid_workspaces && hybrid_workspaces->has_checkout(ctx.run_id))) {
+                is_wsl_ws = true;
+                ws_kind = "wsl_sandbox";
+                ws_label = "WSL2 隔离沙盒（沿用原任务工位）";
+                if (live_refresh && (!sandbox_executor || !sandbox_executor->available())) {
+                    ws_available = false;
+                    ws_unavail_reason = "WSL2 沙盒执行助手当前不可用";
+                }
+            } else {
+                ws_kind = override_ws == "windows_readonly" ? "windows_readonly" : (bound.lexically_normal().parent_path() == temp_default_root.lexically_normal())
+                    ? "windows_temp" : "windows_project";
+                ws_label = ws_kind == "windows_readonly" ? "Windows 本机（受控只读诊断）" : (ws_kind == "windows_temp") ? "Windows 本机（临时任务目录）" : "Windows 项目工位";
+                if (live_refresh) {
+                    std::error_code ec;
+                    if (!fs::exists(native_path(bound), ec) || !fs::is_directory(native_path(bound), ec)) {
+                        ws_available = false;
+                        ws_unavail_reason = "已绑定的 Windows 目录不存在或无法访问：" + utf8(bound);
+                    }
+                }
+            }
+        } else if (override_ws == "wsl_sandbox" || ws_mode == "sandbox_checkout") {
+            is_wsl_ws = true;
+            ws_kind = "wsl_sandbox";
+            ws_label = "WSL2 隔离沙盒工位";
+            ws_path = preferred;
+            if (live_refresh && (!sandbox_executor || !sandbox_executor->available())) {
+                ws_available = false;
+                ws_unavail_reason = "WSL2 沙盒执行助手当前不可用";
+            }
+        } else if (override_ws == "windows_readonly") {
+            ws_kind = "windows_readonly";
+            ws_label = "Windows 本机（受控只读诊断）";
+            ws_path = temp_default_root / path8(ctx.run_id);
+        } else if (saved_has_local) {
+            const auto decision = HybridWorkspaceService::resolve_mode(preferred, ws_mode);
+            if (decision.mode == "sandbox_checkout") {
+                is_wsl_ws = true;
+                ws_kind = "wsl_sandbox";
+                ws_label = "WSL2 沙盒隔离检入（原目录只读保护）";
+                ws_path = preferred;
+            } else {
+                ws_kind = "windows_project";
+                ws_label = "Windows 项目工位";
+                ws_path = preferred;
+                if (live_refresh) {
+                    std::error_code ec;
+                    if (!fs::exists(native_path(preferred), ec) || !fs::is_directory(native_path(preferred), ec)) {
+                        ws_available = false;
+                        ws_unavail_reason = "选定的 Windows 项目目录不可访问：" + utf8(preferred);
+                    }
+                }
+            }
+        } else {
+            fs::path fallback_pref = preferred;
+            if (fallback_pref.empty()) {
+                try { fallback_pref = path8(str(obj(desktops->settings(ctx.bot_id), "settings"), "projectCwd")); } catch (...) {}
+            }
+            if (default_new_task_uses_windows_temp(fallback_pref)) {
+                ws_kind = "windows_temp";
+                ws_label = "Windows 本机（默认临时目录）";
+                ws_path = temp_default_root / path8(ctx.run_id);
+            } else {
+                is_wsl_ws = true;
+                ws_kind = "wsl_sandbox";
+                ws_label = "WSL2 隔离沙盒（托管工作区）";
+                ws_path = fallback_pref;
+            }
+        }
+
+        // 2. Reception model truth
+        std::string rec_provider, rec_model, rec_tier;
+        if (lead_override) {
+            rec_provider = lead_override->provider_id;
+            rec_model = lead_override->config.model;
+            rec_tier = lead_override->tier;
+        } else if (const auto* lp = route_plan.find("lead"); lp && lp->is_object()) {
+            rec_provider = str(*lp, "providerId");
+            rec_model = str(*lp, "model");
+            rec_tier = str(*lp, "tier");
+        } else if (const auto* ar = run_record.find("actualRoute"); ar && ar->is_object() && !str(*ar, "model").empty()) {
+            rec_provider = str(*ar, "providerId");
+            rec_model = str(*ar, "model");
+            rec_tier = str(*ar, "tier");
+        } else {
+            try {
+                const auto routes = model_routes(ctx);
+                if (!routes.empty()) {
+                    rec_provider = routes.front().provider_id;
+                    rec_model = routes.front().config.model;
+                    rec_tier = routes.front().tier;
+                }
+            } catch (...) {}
+        }
+        const std::string rec_label = rec_model.empty()
+            ? b.name
+            : (rec_provider.empty() ? rec_model : (rec_provider + " / " + rec_model));
+
+        // 3. Executor CLI & honest boundary enforcement evaluation
+        const std::string global_policy = is_wsl_ws ? std::string("sandbox_only") : configured_cli_execution_policy();
+        const std::string selected_engine = configured_cli_engine(ctx.bot_id);
+        const auto harnesses = cached_cli_harnesses(live_refresh, global_policy);
+        const CliHarnessDescriptor* matched_cli = nullptr;
+        if (selected_engine != "builtin") {
+            for (const auto& h : harnesses) {
+                if (!h.installed) continue;
+                if (selected_engine == "auto" && global_policy != "host_only" && global_policy != "host_prefer" &&
+                    h.platform != "wsl" && !h.enforces_workspace_boundary) continue;
+                if (selected_engine == "auto" || h.id == selected_engine) {
+                    matched_cli = &h;
+                    break;
+                }
+            }
+        }
+
+        std::string exec_kind = "builtin_work";
+        std::string exec_engine_id = "builtin";
+        std::string exec_engine_name = "Dimension 内置受控工具";
+        std::string exec_carrier = "builtin";
+        std::string exec_model = rec_label;
+        bool exec_available = true;
+        bool enforces_boundary = true;
+        std::string boundary_enforcement = (ws_kind == "windows_readonly") ? "builtin_readonly" : "builtin_controlled";
+        std::string boundary_label = (ws_kind == "windows_readonly")
+            ? "仅内置结构化只读探针（零写盘、零任意命令）"
+            : "内置受控工具（文件读写限定当前工作区，系统命令逐项确认）";
+        std::string exec_unavail_reason;
+
+        const bool readonly_only_override = (override_ws == "windows_readonly");
+        if (readonly_only_override) {
+            exec_kind = "builtin_readonly";
+            exec_engine_id = "win_host_inspect";
+            exec_engine_name = "Windows 结构化只读探针";
+            exec_carrier = "windows_readonly_probe";
+            exec_model = rec_label;
+        } else if (selected_engine != "builtin" && options.provider_file.empty() && plugin_adaptation_for(ctx).as_object().empty()) {
+            if (matched_cli) {
+                const bool cli_in_sandbox = (matched_cli->platform == "wsl" || matched_cli->execution_mode == "sandbox");
+                const auto spec = active_cli_specific_config(ctx.bot_id, matched_cli->id);
+                const std::string m_name = str(spec, "model", matched_cli->native_default_model);
+                exec_engine_id = matched_cli->id;
+                exec_engine_name = matched_cli->name;
+                exec_model = m_name.empty() ? "默认模型" : m_name;
+                if (cli_in_sandbox) {
+                    exec_kind = "cli_sandbox";
+                    exec_carrier = "wsl_sandbox";
+                    enforces_boundary = true;
+                    boundary_enforcement = "sandbox_bwrap";
+                    boundary_label = "WSL2 Bubblewrap 沙盒（强制目录隔离，项目内读写；宿主排障走内置只读探针）";
+                } else if (global_policy == "host_only" || global_policy == "host_prefer") {
+                    // Honest disclosure: Windows host CLI only sets initial cwd, cannot confine filesystem/scripts
+                    exec_kind = "cli_host";
+                    exec_carrier = "windows_host";
+                    enforces_boundary = false;
+                    boundary_enforcement = "host_unconfined";
+                    boundary_label = "Windows 宿主机 CLI（仅设定起始目录，无法强制限制跨目录或脚本权限）";
+                } else {
+                    // Default sandbox_first policy: host-only CLI lacks enforced workspace boundary,
+                    // so do NOT silently run unconfined host CLI as "project-scoped"; fall back cleanly to controlled builtin tools.
+                    exec_engine_id = "builtin";
+                    exec_engine_name = "Dimension 内置受控工具";
+                    exec_kind = "builtin_work";
+                    exec_carrier = "builtin";
+                    enforces_boundary = true;
+                    boundary_enforcement = "builtin_controlled";
+                    boundary_label = matched_cli->name + " 仅装在宿主机且尚无强制目录隔离，首版默认不直接开放宿主外部 CLI；当前改用内置受控工具（含 Windows 只读探针）";
+                }
+            } else if (selected_engine != "auto" || global_policy == "host_only") {
+                exec_kind = "unavailable";
+                exec_engine_id = selected_engine;
+                exec_engine_name = selected_engine;
+                exec_carrier = is_wsl_ws ? "wsl_sandbox" : "windows_host";
+                exec_available = false;
+                enforces_boundary = false;
+                boundary_enforcement = "unavailable";
+                exec_unavail_reason = "选定的外部 CLI（" + selected_engine + "）当前不可用，请切换工位或改用内置受控工具";
+                boundary_label = exec_unavail_reason;
+            }
+        }
+
+        // 4. Separate capabilities: Windows read-only probe, project RW (only if enforced!), software MCP, Windows GUI, WSL desktop
+        const auto mcp_servers = cached_harness_mcp_servers(false);
+        A mcp_arr;
+        for (const auto& sn : mcp_servers) mcp_arr.emplace_back(sn);
+        std::string mcp_label = "未检测到已连通的外部软件 MCP";
+        if (!mcp_servers.empty()) {
+            mcp_label = "已连通软件 MCP：";
+            for (std::size_t idx = 0; idx < mcp_servers.size() && idx < 8; ++idx) {
+                if (idx) mcp_label += "、";
+                mcp_label += mcp_servers[idx];
+            }
+            if (mcp_servers.size() > 8) mcp_label += " 等";
+        }
+
+        const bool project_rw_available = !readonly_only_override && ws_available && exec_available;
+        const bool show_project_scoped_rw = project_rw_available && enforces_boundary;
+        std::string project_rw_label = readonly_only_override
+            ? "未启用（当前为纯只读诊断工位）"
+            : (show_project_scoped_rw
+                ? (exec_carrier == "wsl_sandbox" ? "项目内读写 ✓（WSL2 沙盒强制隔离）" : "项目内读写 ✓（内置受控工具限定工作区）")
+                : (project_rw_available
+                    ? "宿主非隔离执行（外部 CLI 无法强制限定目录边界，不标为项目内读写）"
+                    : "不可用（当前工位或执行引擎不可用）"));
+
+        A missing_caps;
+        missing_caps.emplace_back("无 Windows GUI 键鼠控制能力（无法代点本机软件界面中的按钮，例如 v2rayN 真连接延迟测试）");
+        if (!enforces_boundary && exec_carrier == "windows_host") {
+            missing_caps.emplace_back("Windows 宿主机外部 CLI 尚不具备强制目录边界隔离（仅设定起始工作目录）");
+        }
+        if (!allow_win_inspect) {
+            missing_caps.emplace_back("当前工位配置为沙盒，禁止访问 Windows 宿主机只读探针");
+        }
+
+        A blockers;
+        if (!ws_available && !ws_unavail_reason.empty()) blockers.emplace_back(ws_unavail_reason);
+        if (!exec_available && !exec_unavail_reason.empty()) blockers.emplace_back(exec_unavail_reason);
+        const bool needs_switch = !blockers.empty();
+
+        A switch_opts;
+        if (!is_wsl_ws && sandbox_executor && sandbox_executor->available()) {
+            switch_opts.emplace_back(O{{"id", "wsl_sandbox"}, {"label", "切换到 WSL2 隔离沙盒工位"}});
+        }
+        if (allow_win_inspect && ws_kind != "windows_readonly") {
+            switch_opts.emplace_back(O{{"id", "windows_readonly"}, {"label", "切到 Windows 受控只读诊断"}});
+        }
+        if (ws_kind != "windows_temp") {
+            switch_opts.emplace_back(O{{"id", "windows_temp"}, {"label", "切到 L 盘默认临时工位"}});
+        }
+
+        const bool wsl_desktop_visible = is_wsl_ws && desktops && desktops->available();
+        return O{
+            {"version", 1},
+            {"globalCliPolicy", global_policy},
+            {"workstation", O{
+                {"kind", ws_kind},
+                {"label", ws_label},
+                {"workspacePath", utf8(ws_path)},
+                {"workspaceMode", ws_mode},
+                {"selectedProject", override_ws.empty() && saved_has_local ? utf8(preferred.lexically_normal()) : ""},
+                {"isWslSandbox", is_wsl_ws},
+                {"locked", flag(obj(obj(route_plan, "preflight"), "workstation"), "locked", false)},
+                {"available", ws_available},
+                {"unavailableReason", ws_unavail_reason}
+            }},
+            {"reception", O{
+                {"botId", ctx.bot_id},
+                {"botName", b.name},
+                {"providerId", rec_provider},
+                {"model", rec_model},
+                {"tier", rec_tier},
+                {"label", rec_label}
+            }},
+            {"executor", O{
+                {"kind", exec_kind},
+                {"engineId", exec_engine_id},
+                {"engineName", exec_engine_name},
+                {"carrier", exec_carrier},
+                {"model", exec_model},
+                {"available", exec_available},
+                {"enforcesWorkspaceBoundary", enforces_boundary},
+                {"boundaryEnforcement", boundary_enforcement},
+                {"boundaryLabel", boundary_label},
+                {"unavailableReason", exec_unavail_reason}
+            }},
+            {"capabilities", O{
+                {"windowsReadOnlyInspect", O{
+                    {"available", allow_win_inspect},
+                    {"discussionEnabled", allow_win_inspect},
+                    {"label", allow_win_inspect ? "Windows 本机只读诊断探针（版本/进程/端口/代理/脱敏日志，讨论期可用）" : "沙盒工位下已禁用"}
+                }},
+                {"projectReadWrite", O{
+                    {"available", project_rw_available},
+                    {"enforced", show_project_scoped_rw},
+                    {"label", project_rw_label}
+                }},
+                {"softwareMcp", O{
+                    {"available", !mcp_servers.empty()},
+                    {"servers", std::move(mcp_arr)},
+                    {"label", mcp_label}
+                }},
+                {"windowsGuiControl", O{
+                    {"available", false},
+                    {"label", "不可用（无 Windows GUI 键鼠控制，无法代点本机软件界面按钮）"}
+                }},
+                {"wslSandboxDesktop", O{
+                    {"available", wsl_desktop_visible},
+                    {"hidden", !is_wsl_ws},
+                    {"label", wsl_desktop_visible ? "WSL2 Linux 隔离虚拟桌面（非 Windows 宿主机桌面）" : "已在 Windows 工位隐藏"}
+                }}
+            }},
+            {"missingCapabilities", std::move(missing_caps)},
+            {"blockers", std::move(blockers)},
+            {"needsWorkspaceSwitch", needs_switch},
+            {"switchOptions", std::move(switch_opts)}
+        };
+    }
+    static std::string format_preflight_prompt_block(const Json& pf) {
+        const auto ws = obj(pf, "workstation");
+        const auto rec = obj(pf, "reception");
+        const auto ex = obj(pf, "executor");
+        const auto caps = obj(pf, "capabilities");
+        std::string s = "\n【开工前能力检查清单（后端真实状态，严禁承诺清单外能力）】\n";
+        s += "- 实际工位：" + str(ws, "label") + "（目录：" + str(ws, "workspacePath") + "）\n";
+        s += "- 接待模型：" + str(rec, "label") + "\n";
+        s += "- 执行引擎：" + str(ex, "engineName") + "（载体：" + str(ex, "carrier") + "；边界：" + str(ex, "boundaryLabel") + "）\n";
+        s += "- Windows 本机只读诊断探针（win_host_inspect）：" + std::string(flag(obj(caps, "windowsReadOnlyInspect"), "available") ? "可用（零 Shell，支持查版本/进程/端口/代理/本地脱敏日志）" : "不可用") + "\n";
+        s += "- 项目读写能力：" + str(obj(caps, "projectReadWrite"), "label") + "\n";
+        s += "- 外部软件 MCP：" + str(obj(caps, "softwareMcp"), "label") + "\n";
+        s += "- Windows GUI 键鼠控制：不可用（无法点击本机 Windows 软件界面里的按钮，例如 v2rayN「真连接延迟」按钮；涉及 GUI 操作必须如实向用户说明无法代点）\n";
+        if (!flag(ws, "isWslSandbox")) {
+            s += "- Linux 沙盒桌面（desktop_*）：当前为 Windows 工位，已隐藏，严禁提及或假装能操作桌面画面。\n";
+        }
+        return s;
+    }
+    static std::string format_preflight_plan_summary(const Json& pf) {
+        const auto ws = obj(pf, "workstation");
+        const auto ex = obj(pf, "executor");
+        const auto caps = obj(pf, "capabilities");
+        std::string s = "工位与能力检查\n";
+        s += "• 实际工位：" + str(ws, "label") + (str(ws, "workspacePath").empty() ? std::string{} : (" · " + str(ws, "workspacePath"))) + "\n";
+        s += "• 执行边界：" + str(ex, "engineName") + " · " + str(ex, "boundaryLabel") + "\n";
+        s += "• Windows 只读探针：" + std::string(flag(obj(caps, "windowsReadOnlyInspect"), "available") ? "可用（版本/进程/端口/代理/本地脱敏日志）" : "不可用") + "\n";
+        s += "• 项目读写：" + str(obj(caps, "projectReadWrite"), "label") + "\n";
+        s += "• 外部软件 MCP：" + str(obj(caps, "softwareMcp"), "label") + "\n";
+        s += "• Windows GUI 控制：不可用（无法代点软件界面按钮）";
+        if (const auto* blk = pf.find("blockers"); blk && blk->is_array() && !blk->as_array().empty()) {
+            s += "\n• ⚠ 阻塞告警：";
+            for (std::size_t i = 0; i < blk->as_array().size(); ++i) {
+                if (i) s += "；";
+                s += blk->as_array()[i].as_string();
+            }
+        }
+        return s;
+    }
+    void validate_locked_work_execution(const RunExecutionContext& ctx, const Json& locked_plan) {
+        const auto locked_pf = obj(locked_plan, "preflight");
+        if (!ctx.group_id.empty() && locked_pf.as_object().empty()) return; // Legacy or delegated member without its own plan
+        const auto live_pf = build_work_preflight(ctx, nullptr, true);
+        const auto live_ws = obj(live_pf, "workstation");
+        const auto live_ex = obj(live_pf, "executor");
+
+        // Never silently redirect a locked Windows workstation to WSL sandbox.
+        if (locked_pf.is_object() && !locked_pf.as_object().empty()) {
+            const auto locked_ws = obj(locked_pf, "workstation");
+            const auto expected = path8(str(locked_ws, "workspacePath")).lexically_normal().make_preferred();
+            const auto actual = path8(str(live_ws, "workspacePath")).lexically_normal().make_preferred();
+            if ((locked_ws.find("selectedProject") && str(locked_ws, "selectedProject") != str(live_ws, "selectedProject")) ||
+                str(locked_ws, "kind") != str(live_ws, "kind") ||
+                CompareStringOrdinal(expected.c_str(), -1, actual.c_str(), -1, TRUE) != CSTR_EQUAL)
+                throw WorkBlocked("工位类型或项目目录已改变，请重新确认工位。", "waiting_workspace_switch");
+            const auto locked_ex = obj(locked_pf, "executor");
+            const auto approved_cli = obj(locked_plan, "cli");
+            if (ctx.group_id.empty() && !approved_cli.as_object().empty() &&
+                (str(approved_cli, "engineId") != str(live_ex, "engineId") ||
+                 (approved_cli.find("carrier") && str(approved_cli, "carrier") != str(live_ex, "carrier"))))
+                throw WorkBlocked("计划中指定的 CLI 与当前工位不一致，请更新计划。", "waiting_workspace_switch");
+            if (str(locked_ex, "engineId") != str(live_ex, "engineId") ||
+                str(locked_ex, "carrier") != str(live_ex, "carrier"))
+                throw WorkBlocked("已确认的执行引擎或运行平台已改变，请重新确认。", "waiting_workspace_switch");
+        }
+        if (!flag(live_ws, "available", true)) {
+            const auto reason = str(live_ws, "unavailableReason", "当前工位目录或执行环境不可用");
+            throw WorkBlocked(reason + "，等待切换工位。", "waiting_workspace_switch");
+        }
+        if (!flag(live_ex, "available", true)) {
+            const auto reason = str(live_ex, "unavailableReason", "当前选定的执行引擎不可用");
+            throw WorkBlocked(reason, "waiting_workspace_switch");
+        }
+        // Bind the validated Windows path before any tool can resolve mutable bot settings again.
+        if (flag(obj(locked_pf, "workstation"), "locked") && !flag(live_ws, "isWslSandbox")) {
+            const auto path = path8(str(live_ws, "workspacePath"));
+            try {
+                const auto bound = workspaces.bind(ctx.run_id, ctx.bot_id, path);
+                if (CompareStringOrdinal(bound.c_str(), -1, path.c_str(), -1, TRUE) != CSTR_EQUAL)
+                    throw WorkBlocked("任务已有其他项目绑定，请重新确认工位。", "waiting_workspace_switch");
+            } catch (const std::exception& e) {
+                throw WorkBlocked(e.what(), "waiting_workspace_switch");
+            }
+        }
     }
     mutable CliSandboxKeepAliveDaemon cli_keepalive;
     std::jthread cli_warmup_worker;
@@ -3468,55 +3987,51 @@ class Application::Impl {
         return out;
     }
 
-    static std::string fetch_http_url_text(const std::string& raw_url, int timeout_sec, std::size_t max_bytes) {
-        std::string url = trim_action_str(raw_url);
-        if (url.empty()) throw std::runtime_error("请先填写要获取信息的网址");
-        if (!url.starts_with("http://") && !url.starts_with("https://")) url = "https://" + url;
-        const std::wstring wurl = utf8_to_wstring_action(url);
-        URL_COMPONENTS uc{};
-        uc.dwStructSize = sizeof(uc);
-        wchar_t host_buf[512]{};
-        wchar_t path_buf[4096]{};
-        uc.lpszHostName = host_buf; uc.dwHostNameLength = 512;
-        uc.lpszUrlPath = path_buf; uc.dwUrlPathLength = 4096;
-        if (!WinHttpCrackUrl(wurl.c_str(), 0, 0, &uc)) {
-            throw std::runtime_error("网址格式无效：" + url);
-        }
-        if (uc.nScheme != INTERNET_SCHEME_HTTP && uc.nScheme != INTERNET_SCHEME_HTTPS) {
-            throw std::runtime_error("仅支持 http:// 或 https:// 协议获取信息");
-        }
-        HINTERNET hSession = open_configured_winhttp_session(L"DimensionImage/1.0", 0);
-        if (!hSession) throw std::runtime_error("初始化 HTTP 客户端失败");
-        const int tms = std::clamp(timeout_sec, 3, 120) * 1000;
-        WinHttpSetTimeouts(hSession, tms, tms, tms, tms);
-        HINTERNET hConn = WinHttpConnect(hSession, host_buf, uc.nPort, 0);
-        if (!hConn) { WinHttpCloseHandle(hSession); throw std::runtime_error("无法连接目标主机"); }
-        const DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
-        HINTERNET hReq = WinHttpOpenRequest(hConn, L"GET", path_buf[0] ? path_buf : L"/", nullptr,
-                                            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-        if (!hReq) { WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSession); throw std::runtime_error("创建请求失败"); }
-        std::string body;
-        bool ok = WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-                  WinHttpReceiveResponse(hReq, nullptr);
-        DWORD status_code = 0;
-        if (ok) {
-            DWORD sz = sizeof(status_code);
-            WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &sz, WINHTTP_NO_HEADER_INDEX);
-            char chunk[8192];
-            DWORD avail = 0;
-            while (WinHttpQueryDataAvailable(hReq, &avail) && avail > 0 && body.size() < max_bytes) {
-                DWORD to_read = static_cast<DWORD>(std::min<std::size_t>(avail, std::min<std::size_t>(sizeof(chunk), max_bytes - body.size())));
-                DWORD got = 0;
-                if (!WinHttpReadData(hReq, chunk, to_read, &got) || got == 0) break;
-                body.append(chunk, got);
-            }
-        }
-        WinHttpCloseHandle(hReq);
-        WinHttpCloseHandle(hConn);
-        WinHttpCloseHandle(hSession);
-        if (!ok) throw std::runtime_error("请求目标网页失败（请检查网络或地址）");
-        if (status_code >= 400) throw std::runtime_error("目标地址返回 HTTP " + std::to_string(status_code));
+    HttpGetResult sandbox_web_get(const std::string& url, int timeout_ms, int limit, std::stop_token stop) {
+        if (options.wsl.empty() || options.sandbox_distribution.empty())
+            return {0, {}, "网页沙盒未配置"};
+        // No project mounts, shell, host credentials or inherited proxy configuration.
+        static constexpr auto reader = LR"PY(
+import json, sys, urllib.request, urllib.parse
+from urllib.error import HTTPError
+req = json.load(sys.stdin)
+class HttpRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, msg, headers, url):
+        if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+            raise ValueError("unsupported redirect")
+        return super().redirect_request(request, fp, code, msg, headers, url)
+try:
+    if urllib.parse.urlsplit(req["url"]).scheme not in ("http", "https"):
+        raise ValueError("unsupported URL")
+    client = urllib.request.build_opener(HttpRedirect())
+    with client.open(urllib.request.Request(req["url"], headers={"User-Agent": "Mozilla/5.0 DimensionAgent", "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.6"}), timeout=req["ms"]/1000) as r:
+        body = r.read(req["limit"]).decode(r.headers.get_content_charset() or "utf-8", "replace")
+        print(json.dumps({"status": r.status, "body": body}, ensure_ascii=False))
+except HTTPError as e:
+    print(json.dumps({"status": e.code, "error": "HTTP " + str(e.code)}))
+except (ValueError, OSError, LookupError) as e:
+    print(json.dumps({"error": type(e).__name__}))
+)PY";
+        try {
+            const auto response = run_json_worker(options.wsl, {L"-d", path8(options.sandbox_distribution).wstring(),
+                L"--exec", L"/usr/bin/bwrap", L"--unshare-all", L"--share-net", L"--die-with-parent",
+                L"--clearenv", L"--setenv", L"LC_ALL", L"C.UTF-8", L"--ro-bind", L"/usr", L"/usr",
+                L"--symlink", L"usr/lib", L"/lib", L"--symlink", L"usr/lib64", L"/lib64",
+                L"--ro-bind", L"/etc/resolv.conf", L"/etc/resolv.conf", L"--ro-bind", L"/etc/ssl/certs", L"/etc/ssl/certs",
+                L"--dev", L"/dev", L"--tmpfs", L"/tmp", L"--chdir", L"/tmp", L"/usr/bin/python3", L"-I", L"-c", reader},
+                options.data, O{{"url",url},{"ms",timeout_ms},{"limit",limit}}, stop,
+                std::chrono::milliseconds(timeout_ms + 1500));
+            return {static_cast<int>(num(response,"status")), str(response,"body"), str(response,"error")};
+        } catch (const std::exception& e) { return {0, {}, std::string("网页沙盒读取失败：") + e.what()}; }
+    }
+
+    std::string fetch_http_url_text(std::string url, int timeout_sec, int max_bytes, std::stop_token stop) {
+        url = trim_action_str(url);
+        if (url.empty()) throw std::runtime_error("请填写网页地址");
+        if (url.find("://") == std::string::npos) url = "https://" + url;
+        auto response = sandbox_web_get(url, std::clamp(timeout_sec, 3, 120) * 1000, max_bytes, stop);
+        if (!response.error.empty()) throw std::runtime_error(response.error);
+        auto body = std::move(response.body);
         if (body.find("<html") != std::string::npos || body.find("<HTML") != std::string::npos || body.find("<body") != std::string::npos) {
             body = strip_html_to_readable_text(body);
         }
@@ -3711,7 +4226,7 @@ class Application::Impl {
                     out.artifacts.push_back(u);
                 } else if (node.action_kind == "fetch_url") {
                     if (on_progress) on_progress("正在获取网页信息：" + target);
-                    out.output = fetch_http_url_text(target, node.action_timeout_sec, 256U * 1024U);
+                    out.output = fetch_http_url_text(target, node.action_timeout_sec, 256U * 1024U, stop);
                     out.ok = true;
                     out.model_label = "获取网页信息";
                 } else if (node.action_kind == "run_command") {
@@ -3790,6 +4305,8 @@ class Application::Impl {
             hreq.wsl_executable = options.wsl;
             hreq.sandbox_distribution = options.sandbox_distribution;
             hreq.execution_policy = configured_cli_execution_policy();
+            hreq.require_workspace_boundary = hreq.execution_policy != "host_only" && hreq.execution_policy != "host_prefer";
+            hreq.require_exact_engine = hreq.engine_id != "auto";
             hreq.require_sandbox = configured_workspace_mode(node.bot_id) == "sandbox_checkout" ||
                 managed_workspaces::key_from_windows(ws_dir, options.sandbox_distribution).has_value();
             hreq.read_only_reception = node.read_only;
@@ -4525,9 +5042,9 @@ class Application::Impl {
     mutable std::string cli_harness_cache_policy;
     mutable bool cli_refresh_inflight{false};
     mutable std::jthread cli_refresh_worker;
-    std::vector<CliHarnessDescriptor> cached_cli_harnesses(bool force_refresh = false) const {
+    std::vector<CliHarnessDescriptor> cached_cli_harnesses(bool force_refresh = false, std::string policy = {}) const {
         const auto now = std::chrono::steady_clock::now();
-        const std::string policy = configured_cli_execution_policy();
+        if (policy.empty()) policy = configured_cli_execution_policy();
         {
             std::lock_guard lk(cli_harness_cache_mutex);
             if (!force_refresh && !cli_harness_cache.empty() && cli_harness_cache_policy == policy) {
@@ -4716,6 +5233,8 @@ class Application::Impl {
         const auto b = bot(ctx.bot_id);
         const auto bot_p = persona(b);
         const bool sandbox_cli = sandbox_cli_required(ctx);
+        const auto preflight = build_work_preflight(ctx, nullptr, false);
+        const bool can_win_inspect = flag(obj(obj(preflight, "capabilities"), "windowsReadOnlyInspect"), "available");
         const std::string worker_label = (options.provider_file.empty() && plugin_adaptation_for(ctx).as_object().empty())
             ? describe_active_cli_worker_label(ctx.bot_id, sandbox_cli)
             : std::string{};
@@ -4728,24 +5247,29 @@ class Application::Impl {
         } else {
             s += "，担任用户的工坊需求接待与工程总指挥。\n";
         }
+        s += format_preflight_prompt_block(preflight);
+        s += "\n涉及网页资料时先用 chat_web_lookup 检索，或用 sandbox_read_web 读取给定网址。将来源和必要资料交给锁定的项目工位，项目修改、构建及测试由该工位执行。\n";
         if (ctx.group_id.empty()) {
-            s += "\n【当前阶段：工坊需求接待与方案对齐（只对话，不动手）】\n"
+            s += "\n【当前阶段：工坊需求接待、只读诊断与方案对齐】\n"
                  "你在本工坊中担任面向用户的「需求接待与总指挥」";
             if (!worker_label.empty()) {
-                s += "，你手下待命的底层实干工程师是本机 Code CLI：**" + worker_label + "**"
-                     "（一旦用户确认方案，真正写代码、改文件、跑命令和测试的工作由你派单给该 CLI 完成，并由你验收把关）。\n";
+                s += "，当前配置的底层引擎为：**" + worker_label + "**（实际执行载体与边界以上方能力检查清单为准）。\n";
             } else {
                 s += "。\n";
             }
             s += "本轮规则：\n"
-                 "1. 此轮只进行需求沟通与方案规划，严禁声称已修改文件、已运行命令或提前交付最终结果。\n"
-                 "2. 若用户只是打招呼、闲聊或纯知识问答，请保持你的角色性格直接自然回答，无需强行输出计划。\n"
-                 "3. 若用户的需求还有模糊边界或关键技术取舍，先用自然简洁的口吻追问 1~2 个最关键的问题帮用户拍板。\n"
-                 "4. 若用户的实质开发/修改/排查目标已足够清晰，请给出一份简洁干练的执行方案（写清目标、核心步骤、准备交由底层 CLI 实干的具体落点与验收标准、关键风险或取舍），并严格以「是否按此计划开始执行？」结尾（用户确认后即由你正式派单开工）。";
+                 "1. 严禁修改文件、严禁执行任意 PowerShell/Shell 命令、严禁承诺上方能力清单中不存在的能力（例如当前无 Windows GUI 控制能力，严禁声称能代点软件按钮）。\n";
+            if (can_win_inspect) {
+                s += "2. **Windows 本机只读诊断快车道**：若用户要求检查或排查本机 Windows 软件（如 v2rayN、代理、端口、进程、版本、系统代理或软件日志），**请立刻直接调用 `win_host_inspect` 工具查询真实状态后再回答**，不必先出计划或等待开工！返回结果已自动在本地脱敏。若仅通过只读诊断即可解答问题，请直接汇报实查到的版本、进程、监听端口、系统代理与脱敏日志摘要，并明确标出缺少的能力（如无法代点 GUI 延迟测试按钮），无需强行追问是否开工。\n";
+            } else {
+                s += "2. 若用户只是打招呼、闲聊或纯知识问答，请保持你的角色性格直接自然回答，无需强行输出计划。\n";
+            }
+            s += "3. 若用户只是打招呼、闲聊、纯问答或纯只读诊断，直接自然答复即可；若需求还有模糊边界或关键取舍，先追问 1~2 个最关键的问题。\n"
+                 "4. 若用户的实质开发/修改/执行目标已足够清晰且需要后续改动或行动，请给出一份简洁干练的执行方案（写清目标、步骤、实际工位与边界限制、缺失能力如无 GUI 控制，以及验收标准），并严格以「是否按此计划开始执行？」结尾。";
         } else {
-            s += "\n【当前阶段：群工坊需求接待与 DimensionImage 蓝图规划（只对话，不动手）】\n"
-                 "你担任本群的需求接待与首席蓝图设计师。此轮只对话不执行工具：闲聊与纯问答直接回答；需求模糊先问 1~2 个关键问题；"
-                 "实质任务请给出清晰简洁的协同思路（说明目标、各成员分工与流向、关键取舍），并严格以「是否按此计划开始执行？」结尾（系统将自动为你绘制可自由拖拽修改 Bot、模型与连线的 DimensionImage 蓝图）。";
+            s += "\n【当前阶段：群工坊需求接待与 DimensionImage 蓝图规划】\n"
+                 "你担任本群的需求接待与首席蓝图设计师。闲聊与纯问答直接回答；若需先了解本机软件只读状态且提供了 `win_host_inspect`，可直接调用只读探针查实后再规划；需求模糊先问 1~2 个关键问题；"
+                 "实质任务请给出清晰简洁的协同思路（说明目标、各成员分工与流向、实际工位与能力限制），并严格以「是否按此计划开始执行？」结尾（系统将自动为你绘制可自由拖拽修改 Bot、模型与连线的 DimensionImage 蓝图）。";
         }
         return s;
     }
@@ -4824,6 +5348,13 @@ class Application::Impl {
         if (!existing.empty()) return existing;
         const bool has_adaptation = !plugin_adaptation_for_locked(ctx).as_object().empty();
         adaptation_lock.unlock();
+
+        // Respect explicit user workspace override on the run (e.g. from workspace-switch)
+        std::string ws_override;
+        try {
+            ws_override = str(obj(work->brief_json(ctx.run_id), "routePlan"), "workspaceOverride");
+        } catch (...) {}
+
         fs::path preferred = path8(str(obj(desktops->settings(ctx.bot_id), "settings"), "projectCwd"));
         std::string effective_ws_bot = ctx.bot_id;
         // In Group Work, all delegated members share the Lead's bound local project root & workspace mode so they never edit isolated islands!
@@ -4846,14 +5377,31 @@ class Application::Impl {
                 } catch (...) {}
             }
         }
-        if (is_local_windows_project(preferred) && !has_adaptation) {
+        if (!has_adaptation && (ws_override == "windows_temp" || ws_override == "windows_readonly")) {
+            const fs::path temp_dir = configured_default_workspace_root() / path8(ctx.run_id);
+            return workspaces.bind(ctx.run_id, ctx.bot_id, temp_dir);
+        }
+        const bool user_selected_local = is_local_windows_project(preferred) && !is_internal_placeholder_workspace(preferred);
+        if (user_selected_local && !has_adaptation) {
             const auto decision = HybridWorkspaceService::resolve_mode(preferred, configured_workspace_mode(effective_ws_bot));
-            if (decision.mode == "sandbox_checkout") {
+            if (decision.mode == "sandbox_checkout" || ws_override == "wsl_sandbox") {
                 if (!sandbox_executor || !sandbox_executor->available() || !hybrid_workspaces)
-                    throw ApiError(503, "无法创建沙盒工位，请检查 WSL 执行助手");
+                    throw WorkBlocked("无法创建 WSL2 沙盒工位，请检查 WSL 执行助手", "waiting_workspace_switch");
                 const auto co = hybrid_workspaces->checkout(ctx.run_id, ctx.bot_id, preferred);
                 return workspaces.bind(ctx.run_id, ctx.bot_id, path8(str(co, "slotWindowsPath")));
             }
+            return workspaces.bind(ctx.run_id, ctx.bot_id, preferred);
+        }
+        // New temporary task (Bot has no user-selected Windows project and is not in isolated pool / sandbox_checkout / wsl_sandbox override):
+        // Default to configured Windows temporary workspace root.
+        // Legacy WSL tasks are already bound above via workspaces.project() and preserve their original WSL workstation.
+        const bool is_default_placeholder = is_internal_placeholder_workspace(preferred);
+        if (!has_adaptation && is_default_placeholder &&
+            configured_workspace_mode(effective_ws_bot) != "sandbox_checkout" &&
+            ws_override != "wsl_sandbox" &&
+            default_new_task_uses_windows_temp(preferred)) {
+            const fs::path temp_dir = configured_default_workspace_root() / path8(ctx.run_id);
+            return workspaces.bind(ctx.run_id, ctx.bot_id, temp_dir);
         }
         return workspaces.bind(ctx.run_id, ctx.bot_id, preferred);
     }
@@ -5386,8 +5934,10 @@ std::string Application::Impl::prompt(const RunExecutionContext &ctx) {
                     "① 若是方案设计、分析评估或问答类任务，必须在 summary 中直接输出结构清晰、论据完整、用户当场可读可用的最终正文结论；"
                     "② 文件写入只证明已保存。工程交付分别说明源码、实际构建命令和产物、运行或宿主加载验证。缺少 SDK 或验证失败时说明阻碍和剩余步骤，仅有源码时不得声称已构建或可直接使用。"
                     "③ 若是代码、网页、工具或文档等工程产出任务，在 summary 中简明说清成品包含的核心功能、目录入口及保存到电脑后的打开/运行方式。";
-    if (desktops->available())
-        s += "\n软件任务可用本Bot的desktop_status/desktop_launch/desktop_observe/desktop_action。"
+    const auto preflight_doc = build_work_preflight(ctx, nullptr, false);
+    s += format_preflight_prompt_block(preflight_doc);
+    if (desktops->available() && !is_local_windows_project(project))
+        s += "\n软件任务可用本Bot的WSL2 Linux 隔离虚拟桌面工具（desktop_status/desktop_launch/desktop_observe/desktop_action；注意这是 Linux 沙盒桌面，并非用户的 Windows 宿主机桌面）。"
              "桌面截图会以真实图片传入；根据截图操作，禁止猜测当前页面或声称仅凭工具文字已经看过画面。"
              "刚启动的软件可能仍在加载，需要再次观察。坐标采用1280×800截图；每次输入使用最新observationId。"
              "启动或明确再次打开软件时，先查看当前状态并传入返回的launchToken；不要自行编造标识。"
@@ -5595,10 +6145,28 @@ std::vector<ModelTool> Application::Impl::tool_specs(const RunExecutionContext &
         if (!matched)
             throw WorkRouteUnavailable("已确认的 CLI "+str(cli,"engineId")+" 不可用，请选择内置 Work 模型或另一 CLI 后重新确认计划");
     }
+    const bool readonly_override = str(planned, "workspaceOverride") == "windows_readonly";
+    const auto global_policy = configured_cli_execution_policy();
+    const bool cli_engine_boundary_ok = [&]() {
+        if (!allow_cli || readonly_override) return false;
+        const auto installed = cached_cli_harnesses(false);
+        const std::string want = locked && cli.find("engineId") ? str(cli, "engineId") : configured_cli_engine(ctx.bot_id);
+        for (const auto& h : installed) {
+            if (!h.installed) continue;
+            if (want != "auto" && h.id != want) continue;
+            if (sandbox_cli) {
+                if (h.sandbox_installed || h.platform == "wsl") return true;
+                continue;
+            }
+            if (global_policy == "host_only" || global_policy == "host_prefer") return true;
+            if (h.enforces_workspace_boundary || h.platform == "wsl" || h.sandbox_installed) return true;
+        }
+        return false;
+    }();
     const bool cli_broker_exclusive = options.provider_file.empty() &&
                                       ctx.group_id.empty() &&
-                                      allow_cli &&
-                                      has_installed_cli_harness("auto", sandbox_cli) &&
+                                      !readonly_override &&
+                                      cli_engine_boundary_ok &&
                                       plugin_adaptation_for(ctx).as_object().empty();
     std::vector<ModelTool> v{
         {"list_files", "列出文件，scope=task为本任务成果；scope=project为项目根及Linux /workspace", schema({{"path", string}, {"scope", file_scope}}, {})},
@@ -5610,14 +6178,19 @@ std::vector<ModelTool> Application::Impl::tool_specs(const RunExecutionContext &
                  {"scope", file_scope}}, {"pattern"})},
         {"verify_file", "核验工作区文件已真实落盘并返回用于 task_finish 的证据（常规核验仅传 path 即可，省略 expected 免重复输出全文；传入 expected 时额外做逐字节精确比对）",
          schema({{"path", string}, {"expected", string}, {"scope", file_scope}}, {"path"})}};
-    if (!cli_broker_exclusive) {
+    if (bot_allows_windows_host_inspect(ctx.bot_id) && plugin_adaptation_for(ctx).as_object().empty()) {
+        v.push_back(win_host_inspect_tool_spec());
+        v.push_back(sandbox_read_web_tool());
+        v.push_back(chat_web_lookup_tool());
+    }
+    if (!cli_broker_exclusive && !readonly_override) {
         v.push_back({"edit_file", "精准局部替换已有文件中的代码块（自带单文件并发锁与CRLF换行保持，修改已有代码优先使用本工具而非write_file）",
             schema({{"path", string}, {"target", string}, {"replacement", string},
                     {"replaceAll", boolean_schema}, {"instructionRevision", string}, {"scope", file_scope}}, {"path", "target", "replacement"})});
         v.push_back({"write_file", "创建新文件或整篇覆写UTF-8文件；桌面软件需打开的文件使用scope=project，对应Linux /workspace",
             schema({{"path", string}, {"content", string}, {"instructionRevision", string}, {"scope", file_scope}}, {"path", "content"})});
     }
-    if (native_win_mode && !cli_broker_exclusive) {
+    if (native_win_mode && !cli_broker_exclusive && !readonly_override) {
         v.push_back({"host_exec", "在绑定的本机Windows项目目录内执行原生PowerShell或CMD命令（项目内常规构建/测试/查询免弹窗直跑；删除或系统级修改需经审批）",
             schema({{"command", string}, {"cwd", string}, {"instructionRevision", string},
                     {"shell", O{{"type", "string"}, {"enum", A{"powershell", "cmd"}}}},
@@ -5629,7 +6202,8 @@ std::vector<ModelTool> Application::Impl::tool_specs(const RunExecutionContext &
         v.push_back({"plugin_adaptation_inspect", "仅检查本次授权适配任务的 project/adapted 包；保留来源、许可证和真实缺口。兼容通过不证明原插件功能已验证", schema({}, {})});
         v.push_back({"plugin_adaptation_install", "仅安装本任务最新检查的适配包，保持停用；不得用安装收据声称原插件功能已经测试", schema({{"planId",string}}, {"planId"})});
     }
-    if (desktops->available()) {
+    // Hide WSL Linux virtual desktop tools on Windows workstations so models never confuse WSL desktop with user Windows GUI!
+    if (desktops->available() && !native_win_mode) {
         v.push_back({"software_status", "查看公共Linux软件清单与真实安装状态", schema({}, {})});
         v.push_back({"software_install", "按用户要求在Linux沙盒安装指定Debian软件包，核验可执行文件后自动登记；不会安装到Windows",
             schema({{"package",string},{"appId",string},{"name",string},{"executable",string}}, {"package","appId","name","executable"})});
@@ -5637,14 +6211,14 @@ std::vector<ModelTool> Application::Impl::tool_specs(const RunExecutionContext &
         v.insert(v.end(), app_tools.begin(), app_tools.end());
         Json coordinate = O{{"type", "integer"}, {"minimum", 0}, {"maximum", 1279}};
         Json vertical = O{{"type", "integer"}, {"minimum", 0}, {"maximum", 799}};
-        v.push_back({"desktop_status", "查看本Bot桌面状态、软件清单和接管状态，不截图", schema({}, {})});
+        v.push_back({"desktop_status", "查看本Bot WSL 隔离桌面状态、软件清单和接管状态，不截图", schema({}, {})});
         v.push_back({"desktop_launch",
-                     "使用当前launchToken启动或再次打开公共软件并返回实际截图；应用可能仍在加载",
+                     "使用当前launchToken在 WSL 隔离桌面启动或再次打开公共软件并返回实际截图；应用可能仍在加载",
                      schema({{"appId", string}, {"launchToken", string}}, {"appId"})});
-        v.push_back({"desktop_observe", "观察本Bot当前真实图片并刷新observationId有效期；用户接管时暂停",
+        v.push_back({"desktop_observe", "观察本Bot WSL 隔离桌面当前真实图片并刷新observationId有效期；用户接管时暂停",
                      schema({}, {})});
         v.push_back(
-            {"desktop_action", "根据刚观察到的画面执行一次键鼠操作，返回新截图；不接受其他Bot编号",
+            {"desktop_action", "根据刚观察到的 WSL 隔离桌面画面执行一次键鼠操作，返回新截图；不接受其他Bot编号",
              schema({{"op", O{{"type", "string"}, {"enum", A{"click", "drag", "scroll", "type", "press"}}}},
                      {"observationId", string},
                      {"x", coordinate},
@@ -5657,7 +6231,7 @@ std::vector<ModelTool> Application::Impl::tool_specs(const RunExecutionContext &
                      {"key", string}},
                     {"op", "observationId"})});
         v.push_back({"desktop_capture",
-                     "保存本Bot当前真实PNG截图作为任务成果并返回图像；证据只核验文件和画面尺寸",
+                     "保存本Bot WSL 隔离桌面当前真实PNG截图作为任务成果并返回图像；证据只核验文件和画面尺寸",
                      schema({}, {})});
     }
     if (sandbox_executor->available() && !native_win_mode && !cli_broker_exclusive)
@@ -5793,7 +6367,8 @@ std::vector<ModelTool> Application::Impl::tool_specs(const RunExecutionContext &
             }
         }
     }
-    if (locked) std::erase_if(v,[&](const auto& tool) {
+    if (locked || readonly_override) std::erase_if(v,[&](const auto& tool) {
+        if (readonly_override && tool.name != "win_host_inspect" && tool.name != "task_finish" && tool.name != "ask_user_choice") return true;
         if (tool.name=="cli_agent_exec" || (tool.name=="dispatch_native_cli" && !allow_cli)) return true;
         if (tool.name=="delegate_work" || tool.name=="send_member_task")
             return !planned.find("jobs") || planned.at("jobs").as_array().empty();
@@ -5806,6 +6381,7 @@ ToolExecution Application::Impl::approved_tool(const ToolCall& call, const RunEx
                                                std::stop_token approval_stop) {
     // Risk comes from this trusted tool registry, never from model arguments.
     static const std::set<std::string> low_risk{
+        "win_host_inspect", "sandbox_read_web", "chat_web_lookup",
         "list_files", "read_file", "grep_files", "edit_file", "write_file", "verify_file", "sandbox_exec", "cli_agent_exec",
         "dispatch_native_cli", "send_member_task", "ask_user_choice",
         "list_harness_arsenal", "read_harness_skill", "call_harness_mcp",
@@ -6699,6 +7275,28 @@ ToolExecution Application::Impl::execute_tool(const ToolCall &call, const RunExe
         }
         return result;
     }
+    if (call.name == "sandbox_read_web") {
+        return {fetch_http_url_text(required_string(args,"url"), 15, 256 * 1024, stop), false};
+    }
+    if (call.name == "chat_web_lookup") {
+        const auto lookup = web_lookup->lookup(required_string(args,"query"), stop, 5500);
+        return {lookup.summary, !lookup.ok};
+    }
+    if (call.name == "win_host_inspect") {
+        if (!bot_allows_windows_host_inspect(ctx.bot_id)) {
+            return {"当前工位配置为沙盒，禁止调用 Windows 本机只读诊断探针。", true, O{{"no_side_effects", true}}};
+        }
+        const auto probe_res = run_windows_host_inspect_json(args);
+        result.result = probe_res.dump();
+        result.error = !flag(probe_res, "ok", true);
+        result.metadata = O{
+            {"probeType", "windows_structured_readonly"},
+            {"localRedactionEnforced", true},
+            {"windowsGuiControl", false}
+        };
+        result.verification = "Windows structured read-only probe completed (local redaction enforced, zero shell)";
+        return result;
+    }
     if (call.name == "ask_user_choice") {
         const auto question = required_string(args, "question");
         A opts;
@@ -6937,6 +7535,9 @@ ToolExecution Application::Impl::execute_tool(const ToolCall &call, const RunExe
         hreq.sandbox_distribution = options.sandbox_distribution;
         hreq.execution_policy = configured_cli_execution_policy();
         hreq.require_sandbox = need_sandbox_cli;
+        // Enforce workspace boundary unless user explicitly opted into host_prefer policy.
+        hreq.require_workspace_boundary = (hreq.execution_policy != "host_only" && hreq.execution_policy != "host_prefer");
+
 
         hreq.use_worktree = use_wt;
 
@@ -6951,6 +7552,13 @@ ToolExecution Application::Impl::execute_tool(const ToolCall &call, const RunExe
             if (pinned_cli.find("reasoningEffort")) {
                 hreq.work_slot_model.reasoning_effort=str(pinned_cli,"reasoningEffort");
                 if (!hreq.work_slot_model.reasoning_effort.empty()) hreq.work_slot_model.thinking_enabled=true;
+            }
+            const auto carrier = str(pinned_cli, "carrier");
+            if (carrier == "wsl_sandbox") {
+                hreq.require_sandbox = true;
+                hreq.approved_platform = "wsl";
+            } else if (carrier == "windows_host") {
+                hreq.approved_platform = "windows";
             }
             hreq.require_exact_engine = true;
         } else {
@@ -7313,7 +7921,7 @@ Json Application::Impl::work_quote(const Json& body, const std::string& bot_id,
     if (type == "run_queued" || type == "run_resumed") { actor = "user"; text = str(data, "input"); }
     else if (type == "input") { actor = "user"; text = str(data, "text"); }
     else if (type == "model_reply") { actor = "bot"; text = str(data, "text"); }
-    else if (type == "run_completed" || type == "run_failed" || type == "run_cancelled" || type == "run_interrupted") {
+    else if (type == "run_completed" || type == "run_failed" || type == "run_cancelled" || type == "run_interrupted" || type == "run_blocked") {
         actor = "bot"; text = str(data, "response");
     }
     if (text.empty()) throw ApiError(400, "该Work事件不是可引用的消息正文");
@@ -8623,6 +9231,8 @@ void Application::Impl::notify_run_event(const Json& event) {
         kind = "failed"; detail = text_preview(str(data, "detail", "任务执行失败，可查看原因"), 160);
     } else if (type == "run_interrupted") {
         kind = "takeover"; detail = text_preview(str(data, "detail", "任务已暂停，需要核对后明确继续"), 160);
+    } else if (type == "run_blocked") {
+        kind = "takeover"; detail = text_preview(str(data, "detail", "任务缺少必需能力或工位路线失效，等待切换工位"), 160);
     } else if (type == "approval_waiting") {
         kind = "takeover"; detail = "有操作等待你的批准";
     }
@@ -8637,7 +9247,7 @@ Json Application::Impl::run_event(const Json &e) {
     auto r = work->brief_json(id);
     O v{{"seq", num(e, "seq") * 2 - 1}, {"runId", id}, {"from", str(r, "botId")}, {"ts", str(e, "time")}};
     if (type == "input" || type == "model_reply" || type == "run_completed" || type == "run_failed" ||
-        type == "run_cancelled" || type == "run_interrupted" || type == "run_resumed")
+        type == "run_cancelled" || type == "run_interrupted" || type == "run_blocked" || type == "run_resumed")
         v["sourceRef"] = O{{"runId", id}, {"eventSeq", std::to_string(static_cast<std::uint64_t>(num(e, "seq")))}};
     if (const auto* context = d.find("context"); context && !context->is_null()) v["context"] = *context;
     A out;
@@ -8735,7 +9345,7 @@ Json Application::Impl::run_event(const Json &e) {
             out.push_back(input); v["seq"] = num(e, "seq") * 2;
         }
         if (type == "run_completed" || type == "run_failed" || type == "run_interrupted" ||
-            type == "run_cancelled") {
+            type == "run_blocked" || type == "run_cancelled") {
             auto first = v;
             first["kind"] = "result";
             first["taskId"] = id;
@@ -8784,6 +9394,14 @@ Json Application::Impl::run_view(const std::string &id, bool details, std::uint6
         } catch (...) {}
     }
     r["workspace"] = workspaces.describe(id, str(r, "botId"));
+    if (const auto* rp = r.find("routePlan"); rp && rp->is_object() && rp->find("preflight") && rp->at("preflight").is_object()) {
+        r["preflight"] = rp->at("preflight");
+    } else if (details && !str(r, "botId").empty()) {
+        try {
+            RunExecutionContext pf_ctx{id, str(r, "botId"), str(r, "groupId"), static_cast<unsigned>(num(r, "attempt", 1))};
+            r["preflight"] = build_work_preflight(pf_ctx, nullptr, false);
+        } catch (...) {}
+    }
     r["sourceRef"] = O{{"runId", id}, {"eventSeq", "1"}};
     if (const auto* context = r.find("inputContext"); context && !context->is_null()) r["context"] = *context;
     // Chat status reads this same durable RunService state. waiting-approval is
@@ -10700,6 +11318,7 @@ HttpResponse Application::Impl::route(const HttpRequest &req) {
                 {"ok", true},
                 {"pollOnly", true},
                 {"executionPolicy", configured_cli_execution_policy()},
+                {"defaultWorkspaceRoot", utf8(configured_default_workspace_root())},
                 {"registry", configured_cli_sandbox_registry()},
                 {"keepAliveEnabled", configured_cli_keep_alive()},
                 {"autoWarmOnStart", configured_cli_auto_warm()},
@@ -10717,6 +11336,7 @@ HttpResponse Application::Impl::route(const HttpRequest &req) {
             {"ok", true},
             {"environment", env.to_json()},
             {"executionPolicy", configured_cli_execution_policy()},
+            {"defaultWorkspaceRoot", utf8(configured_default_workspace_root())},
             {"registry", configured_cli_sandbox_registry()},
             {"keepAliveEnabled", configured_cli_keep_alive()},
             {"autoWarmOnStart", configured_cli_auto_warm()},
@@ -10782,12 +11402,31 @@ HttpResponse Application::Impl::route(const HttpRequest &req) {
         bool next_auto_warm = configured_cli_auto_warm();
         bool keep_alive_changed = false;
         bool autostart_enabled = query_windows_autostart_enabled();
+        std::string next_default_ws = str(obj(meta.get(), "cliSandboxPolicy"), "defaultWorkspaceRoot");
+        bool default_ws_updated = false;
 
+        if (const auto* dwr = body.find("defaultWorkspaceRoot")) {
+            if (!dwr->is_string()) throw ApiError(400, "默认临时工作区目录必须为字符串");
+            std::string raw_dir = dwr->as_string();
+            while (!raw_dir.empty() && (raw_dir.back() == ' ' || raw_dir.back() == '\t')) raw_dir.pop_back();
+            if (raw_dir.empty()) {
+                next_default_ws.clear();
+                default_ws_updated = true;
+            } else {
+                const fs::path p = path8(raw_dir).lexically_normal();
+                if (!p.is_absolute() || p == p.root_path() || p.root_name().wstring().starts_with(L"\\\\")) {
+                    throw ApiError(400, "默认临时工作区目录须为本机 Windows 绝对文件夹路径（不能为磁盘根或 UNC 路径）");
+                }
+                const auto validated = WorkspaceBindings::validate_project(p, true);
+                next_default_ws = utf8(validated);
+                default_ws_updated = true;
+            }
+        }
         if (const auto* ep = body.find("executionPolicy")) {
             if (!ep->is_string()) throw ApiError(400, "执行策略必须为字符串");
             const auto v = ep->as_string();
-            if (v != "sandbox_first" && v != "sandbox_only" && v != "host_prefer")
-                throw ApiError(400, "执行策略须为 sandbox_first、sandbox_only 或 host_prefer");
+            if (v != "host_only" && v != "sandbox_first" && v != "sandbox_only" && v != "host_prefer")
+                throw ApiError(400, "执行策略须为 host_only、sandbox_first、sandbox_only 或 host_prefer");
             next_policy = v;
         }
         if (const auto* rg = body.find("registry")) {
@@ -10821,8 +11460,15 @@ HttpResponse Application::Impl::route(const HttpRequest &req) {
             pol["registry"] = next_reg;
             pol["keepAlive"] = next_keep_alive;
             pol["autoWarmOnStart"] = next_auto_warm;
+            if (default_ws_updated) {
+                if (next_default_ws.empty()) pol.erase("defaultWorkspaceRoot");
+                else pol["defaultWorkspaceRoot"] = next_default_ws;
+            }
             m["cliSandboxPolicy"] = std::move(pol);
         });
+        if (default_ws_updated) {
+            try { workspaces.set_tasks_root(configured_default_workspace_root()); } catch (...) {}
+        }
         if (keep_alive_changed) {
             if (next_keep_alive && !options.sandbox_distribution.empty()) {
                 (void)cli_keepalive.start(options.wsl, options.sandbox_distribution);
@@ -10838,6 +11484,7 @@ HttpResponse Application::Impl::route(const HttpRequest &req) {
         return json(O{
             {"ok", true},
             {"executionPolicy", next_policy},
+            {"defaultWorkspaceRoot", utf8(configured_default_workspace_root())},
             {"registry", next_reg},
             {"keepAliveEnabled", next_keep_alive},
             {"autoWarmOnStart", next_auto_warm},
@@ -13505,6 +14152,73 @@ HttpResponse Application::Impl::route(const HttpRequest &req) {
         }
         if (action == "cancel" && method == "POST")
             return json(work->cancel(id));
+        if (action == "workspace-switch" && method == "POST") {
+            std::lock_guard submission(submission_mutex);
+            auto record = work->brief_json(id);
+            const auto bid = str(record, "botId");
+            const auto gid = str(record, "groupId");
+            if (!gid.empty()) require_group_member(gid, bid, Mode::Work);
+            else require_bot_roster(bid, Mode::Work);
+            if (!flag(record, "terminal", false) || flag(record, "executing", false)) {
+                throw ApiError(409, "请先等待当前步骤停止或完成后再切换工位");
+            }
+            const auto target = str(body, "target");
+            if (target != "wsl_sandbox" && target != "windows_temp" &&
+                target != "windows_readonly" && target != "windows_project") {
+                throw ApiError(400, "无效的工位目标，仅支持 wsl_sandbox / windows_temp / windows_readonly / windows_project");
+            }
+
+            if (target == "wsl_sandbox") {
+                if (!sandbox_executor || !sandbox_executor->available()) {
+                    throw ApiError(503, "WSL2 隔离沙盒执行助手当前不可用，无法切换到沙盒工位");
+                }
+                const auto existing_p = workspaces.peek_project(id, bid);
+                fs::path target_wsl;
+                if (is_local_windows_project(existing_p) && hybrid_workspaces) {
+                    const auto co = hybrid_workspaces->checkout(id, bid, existing_p);
+                    target_wsl = path8(str(co, "slotWindowsPath"));
+                } else {
+                    const auto d_set = desktops->set_settings(bid, O{{"projectCwd", Json()}});
+                    target_wsl = path8(str(obj(d_set, "settings"), "projectCwd"));
+                }
+                workspaces.rebind(id, bid, target_wsl);
+            } else if (target == "windows_temp" || target == "windows_readonly") {
+                const fs::path temp_dir = configured_default_workspace_root() / path8(id);
+                workspaces.rebind(id, bid, temp_dir);
+            } else if (target == "windows_project") {
+                const auto custom_path = str(body, "projectPath");
+                fs::path chosen = custom_path.empty()
+                    ? path8(str(obj(desktops->settings(bid), "settings"), "projectCwd"))
+                    : path8(custom_path);
+                if (!is_local_windows_project(chosen)) {
+                    throw ApiError(400, "请先选择有效的本机 Windows 项目目录");
+                }
+                workspaces.rebind(id, bid, chosen);
+            }
+            RunExecutionContext pf_ctx{id, bid, gid, static_cast<unsigned>(num(record, "attempt", 1))};
+            auto rp = obj(record, "routePlan").as_object();
+            rp["workspaceOverride"] = target;
+            // Temporarily persist override so build_work_preflight reads the switched target accurately
+            work->update_route_plan(id, O{{"workspaceOverride", target}});
+            auto next_pf = build_work_preflight(pf_ctx, nullptr, true);
+            if (next_pf.is_object()) {
+                auto pf_obj = next_pf.as_object();
+                if (auto* ws_p = pf_obj.find("workstation") != pf_obj.end() ? &pf_obj["workstation"] : nullptr; ws_p && ws_p->is_object()) {
+                    auto ws_o = ws_p->as_object();
+                    ws_o["locked"] = false;
+                    pf_obj["workstation"] = std::move(ws_o);
+                }
+                next_pf = std::move(pf_obj);
+            }
+            rp["preflight"] = std::move(next_pf);
+            const auto prev_phase = str(record, "planPhase");
+            std::optional<std::string> next_phase;
+            if (prev_phase == "waiting_workspace_switch" || prev_phase == "blocked") {
+                next_phase = "ready";
+            }
+            work->update_route_plan(id, std::move(rp), next_phase);
+            return json(O{{"ok", true}, {"run", run_view(id)}});
+        }
         if (action == "resume" && method == "POST") {
             std::lock_guard submission(submission_mutex);
             auto record = work->brief_json(id);

@@ -32,17 +32,18 @@ Json read(const fs::path& p){
     f.read(data.data(),static_cast<std::streamsize>(data.size()));if(!f&&size)throw std::runtime_error("工作区绑定无法读取");
     return Json::parse(data);
 }
-void write(const fs::path& p,const Json& j){
-    AtomicWriteOptions options;options.replace_existing=false;
+void write(const fs::path& p,const Json& j,bool replace_existing=false){
+    AtomicWriteOptions options;options.replace_existing=replace_existing;
     atomic_write_file(p,j.dump(),options);
 }
 std::string string(const Json& j,const char* key){auto p=j.find(key);if(!p||!p->is_string())throw std::runtime_error("工作区绑定字段无效");return p->as_string();}
 }
 struct WorkspaceBindings::Impl {
-    fs::path metadata,tasks;mutable std::mutex mutex;
+    fs::path metadata,tasks,preferred_tasks;mutable std::mutex mutex;
     mutable std::map<std::string,std::pair<std::string,fs::path>> binding_cache;
     Impl(fs::path m,fs::path t):metadata(std::move(m)),tasks(std::move(t)){
         metadata=WorkspaceBindings::validate_project(metadata);tasks=WorkspaceBindings::validate_project(tasks);
+        preferred_tasks=tasks;
     }
     fs::path raw_saved_unlocked(const std::string& run,const std::string& bot)const{
         id(run);
@@ -100,7 +101,18 @@ fs::path WorkspaceBindings::validate_project(const fs::path& input,bool create){
 fs::path WorkspaceBindings::bind(const std::string& run,const std::string& bot,const fs::path& project){
     if(bot.empty()||bot.size()>256)throw std::runtime_error("任务工作区Bot无效");
     std::lock_guard lock(impl_->mutex);const auto old=impl_->saved(run,bot);if(!old.empty())return old;
-    auto value=validate_project(project);write(impl_->metadata/path(run+".json"),O{{"version",1},{"run",run},{"bot",bot},{"project",text(value)}});
+    auto value=validate_project(project);write(impl_->metadata/path(run+".json"),O{{"version",1},{"run",run},{"bot",bot},{"project",text(value)}},false);
+    impl_->binding_cache.insert_or_assign(run,std::make_pair(bot,value));
+    return value;
+}
+fs::path WorkspaceBindings::rebind(const std::string& run,const std::string& bot,const fs::path& project){
+    if(bot.empty()||bot.size()>256)throw std::runtime_error("任务工作区Bot无效");
+    id(run);
+    std::lock_guard lock(impl_->mutex);
+    const auto old=impl_->raw_saved_unlocked(run,bot);
+    (void)old;
+    auto value=validate_project(project);
+    write(impl_->metadata/path(run+".json"),O{{"version",1},{"run",run},{"bot",bot},{"project",text(value)}},true);
     impl_->binding_cache.insert_or_assign(run,std::make_pair(bot,value));
     return value;
 }
@@ -110,7 +122,29 @@ fs::path WorkspaceBindings::project(const std::string& run,const std::string& bo
 fs::path WorkspaceBindings::peek_project(const std::string& run,const std::string& bot)const{
     try{std::lock_guard lock(impl_->mutex);return impl_->raw_saved_unlocked(run,bot);}catch(...){return {};}
 }
-fs::path WorkspaceBindings::task(const std::string& run)const{id(run);return impl_->tasks/path(run);}
+void WorkspaceBindings::set_tasks_root(const fs::path& preferred_tasks_root){
+    auto checked=validate_project(preferred_tasks_root,true);
+    std::lock_guard lock(impl_->mutex);
+    impl_->preferred_tasks=std::move(checked);
+}
+fs::path WorkspaceBindings::tasks_root()const{
+    std::lock_guard lock(impl_->mutex);
+    return impl_->preferred_tasks.empty()?impl_->tasks:impl_->preferred_tasks;
+}
+fs::path WorkspaceBindings::task(const std::string& run)const{
+    id(run);
+    fs::path legacy_dir,pref_dir;
+    {
+        std::lock_guard lock(impl_->mutex);
+        legacy_dir=impl_->tasks/path(run);
+        pref_dir=(impl_->preferred_tasks.empty()?impl_->tasks:impl_->preferred_tasks)/path(run);
+    }
+    if(legacy_dir!=pref_dir){
+        const auto attrs=GetFileAttributesW(native(legacy_dir).c_str());
+        if(attrs!=INVALID_FILE_ATTRIBUTES&&(attrs&FILE_ATTRIBUTE_DIRECTORY))return legacy_dir;
+    }
+    return pref_dir;
+}
 Json WorkspaceBindings::describe(const std::string& run,const std::string& bot)const{
     fs::path p;
     {std::lock_guard lock(impl_->mutex);p=impl_->raw_saved_unlocked(run,bot);}

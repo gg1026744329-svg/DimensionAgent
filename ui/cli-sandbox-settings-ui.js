@@ -2,8 +2,13 @@ import { CLI_META, CLI_ORDER } from './cli-engine-catalog.js';
 
 const POLICY_OPTIONS = [
   {
+    id: 'host_only',
+    label: '原系统 CLI（默认）',
+    hint: '网页资料由只读沙盒获取。项目任务交给 Windows 已安装的 CLI；缺少引擎时提示安装或更换工位。',
+  },
+  {
     id: 'sandbox_first',
-    label: '沙盒优先（推荐）',
+    label: '沙盒优先',
     hint: '已装进沙盒的 CLI 全部关在 Bubblewrap 内核沙盒中运行，仅可见当前项目目录（宿主机其他盘符完全不可见）；沙盒未装时平滑兼容宿主机已装 CLI。',
   },
   {
@@ -29,7 +34,8 @@ export function bindCliSandboxSettings({ api, host, onHarnessesChanged } = {}) {
   let state = {
     loading: false,
     environment: null,
-    executionPolicy: 'sandbox_first',
+    executionPolicy: 'host_only',
+    defaultWorkspaceRoot: '',
     registry: 'npmmirror',
     keepAliveEnabled: true,
     autoWarmOnStart: true,
@@ -84,6 +90,7 @@ export function bindCliSandboxSettings({ api, host, onHarnessesChanged } = {}) {
       const prevStatus = state.activeJob?.status;
       if (data?.environment) state.environment = data.environment;
       if (data?.executionPolicy) state.executionPolicy = data.executionPolicy;
+      if (typeof data?.defaultWorkspaceRoot === 'string') state.defaultWorkspaceRoot = data.defaultWorkspaceRoot;
       if (data?.registry) state.registry = data.registry;
       if (typeof data?.keepAliveEnabled === 'boolean') state.keepAliveEnabled = data.keepAliveEnabled;
       if (typeof data?.autoWarmOnStart === 'boolean') state.autoWarmOnStart = data.autoWarmOnStart;
@@ -143,6 +150,7 @@ export function bindCliSandboxSettings({ api, host, onHarnessesChanged } = {}) {
         body: JSON.stringify(patch),
       });
       if (data?.executionPolicy) state.executionPolicy = data.executionPolicy;
+      if (typeof data?.defaultWorkspaceRoot === 'string') state.defaultWorkspaceRoot = data.defaultWorkspaceRoot;
       if (data?.registry) state.registry = data.registry;
       if (typeof data?.keepAliveEnabled === 'boolean') state.keepAliveEnabled = data.keepAliveEnabled;
       if (typeof data?.autoWarmOnStart === 'boolean') state.autoWarmOnStart = data.autoWarmOnStart;
@@ -331,6 +339,34 @@ export function bindCliSandboxSettings({ api, host, onHarnessesChanged } = {}) {
     }
     regRow.append(regLabel, regPills);
     topCard.append(regRow);
+
+    // Default temporary task workspace root (e.g. L:\DimensionAgent\workspaces)
+    const wsBlock = document.createElement('div');
+    wsBlock.className = 'cs-cli-control-block';
+    const wsLabel = document.createElement('div');
+    wsLabel.className = 'cs-cli-control-label';
+    wsLabel.textContent = '新建临时任务默认目录';
+    const wsRow = document.createElement('div');
+    wsRow.className = 'cs-cli-inline-row';
+    const wsInput = document.createElement('input');
+    wsInput.type = 'text';
+    wsInput.className = 'cs-input';
+    wsInput.style.flex = '1';
+    wsInput.placeholder = '例如 L:\\DimensionAgent\\workspaces';
+    wsInput.value = state.defaultWorkspaceRoot || '';
+    const wsSaveBtn = document.createElement('button');
+    wsSaveBtn.type = 'button';
+    wsSaveBtn.className = 'cs-cli-btn is-ghost';
+    wsSaveBtn.textContent = '保存目录';
+    wsSaveBtn.onclick = () => {
+      void savePolicySettings({ defaultWorkspaceRoot: wsInput.value.trim() });
+    };
+    wsRow.append(wsInput, wsSaveBtn);
+    const wsHint = document.createElement('p');
+    wsHint.className = 'cs-note cs-cli-hint';
+    wsHint.textContent = '仅用于新建临时任务；已有项目继续用原选定目录，旧 WSL 任务续跑沿用原工位。全局 CLI 默认保持「沙盒优先」，本机排障由内置结构化只读探针直接提供。';
+    wsBlock.append(wsLabel, wsRow, wsHint);
+    topCard.append(wsBlock);
 
     root.append(topCard);
 
@@ -531,6 +567,13 @@ export function bindCliSandboxSettings({ api, host, onHarnessesChanged } = {}) {
       }
 
       if (sbInstalled || hostInstalled) {
+        const bnd = document.createElement('span');
+        const enforced = Boolean(desc.enforcesWorkspaceBoundary);
+        bnd.className = `cs-cli-badge ${enforced ? 'is-sandbox' : 'is-unauth'}`;
+        bnd.textContent = enforced ? '强制项目边界' : '宿主无强制边界';
+        bnd.title = desc.boundaryDetail || '';
+        titleLine.append(bnd);
+
         const authB = document.createElement('span');
         authB.className = `cs-cli-badge ${anyAuth ? 'is-auth' : 'is-unauth'}`;
         authB.textContent = anyAuth ? '✓ 已登入' : '未登入（可点右侧登入）';

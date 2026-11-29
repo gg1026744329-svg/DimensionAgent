@@ -59,6 +59,7 @@ const TOOL_LABELS = {
   list_harness_arsenal: '检索跨引擎工具与技能库',
   read_harness_skill: '装载跨引擎技能',
   call_harness_mcp: '调用跨引擎 MCP 工具',
+  win_host_inspect: 'Windows 只读诊断探针',
 };
 
 const isActive = status => ['queued', 'planning', 'running', 'waiting-approval'].includes(status);
@@ -77,10 +78,10 @@ const WORK_CONTINUE_TEXT = '请继续完成刚才的任务';
 function buildWorkErrorBanner(rawText, { status = 'failed', fallback = '任务执行中断或出错', onContinue } = {}) {
   const raw = String(rawText || '').trim() || fallback;
   const info = classifyWorkError(raw, status);
-  const box = el('div', 'work-inline-error is-rich');
+  const box = el('div', `work-inline-error is-rich${status === 'blocked' ? ' is-blocked' : ''}`);
   box.setAttribute('role', 'alert');
   const head = el('div', 'work-error-head');
-  head.append(el('span', 'work-error-icon', '⚠'), el('span', 'work-error-msg', info.message));
+  head.append(el('span', 'work-error-icon', status === 'blocked' ? '⏸' : '⚠'), el('span', 'work-error-msg', info.message));
   box.append(head);
   if (info.detail && info.detail !== info.message) {
     const more = el('details', 'work-error-detail');
@@ -125,6 +126,10 @@ function summarizeToolTarget(toolName, rawArgs) {
     if (!parsed || typeof parsed !== 'object') return '';
     if (toolName === 'delegate_work' && Array.isArray(parsed.jobs)) {
       return `${parsed.jobs.length} 项并行分工`;
+    }
+    if (toolName === 'win_host_inspect') {
+      const targetName = parsed.target || parsed.logPath || '本机状态';
+      return `${String(targetName).slice(0, 48)}（只读脱敏）`;
     }
     const target = parsed.path || parsed.relativePath || parsed.file || parsed.url || parsed.name || '';
     if (target) return String(target).slice(0, 64);
@@ -2795,21 +2800,152 @@ export function createWorkSessionUi({
     return cid || null;
   }
 
+  function buildPreflightPanel(record, pf, { showSwitchButtons = false, onSwitch } = {}) {
+    if (!pf || typeof pf !== 'object') return null;
+    const ws = pf.workstation || {};
+    const rec = pf.reception || {};
+    const ex = pf.executor || {};
+    const caps = pf.capabilities || {};
+    const blockers = Array.isArray(pf.blockers) ? pf.blockers : [];
+    const missing = Array.isArray(pf.missingCapabilities) ? pf.missingCapabilities : [];
+    const switchOpts = Array.isArray(pf.switchOptions) ? pf.switchOptions : [];
+    const waitingSwitch = record.status === 'blocked' || record.planPhase === 'waiting_workspace_switch';
+
+    const card = el('div', `work-preflight-card${waitingSwitch || blockers.length ? ' is-blocked' : ''}`);
+
+    const head = el('div', 'work-preflight-head');
+    const titleWrap = el('div', 'work-preflight-title');
+    titleWrap.append(
+      el('span', `work-preflight-badge${waitingSwitch ? ' is-warn' : ''}`, waitingSwitch ? '⏸ 等待切换工位' : '🔍 开工前能力检查'),
+      el('strong', 'work-preflight-ws', ws.label || 'Windows 工位')
+    );
+    if (ws.locked) {
+      titleWrap.append(el('span', 'work-preflight-lock', '已锁定目标'));
+    }
+    head.append(titleWrap);
+    card.append(head);
+
+    const grid = el('div', 'work-preflight-grid');
+    const addMeta = (k, v) => {
+      if (!v) return;
+      const row = el('div', 'work-preflight-row');
+      row.append(el('span', 'work-preflight-key', k), el('span', 'work-preflight-val', v));
+      grid.append(row);
+    };
+    addMeta('工作目录', ws.workspacePath || '');
+    addMeta('接待模型', rec.label || '');
+    addMeta('执行引擎', `${ex.engineName || '内置受控工具'}${ex.model ? ` · ${ex.model}` : ''}`);
+    addMeta('权限边界', ex.boundaryLabel || '');
+    card.append(grid);
+
+    const capRow = el('div', 'work-preflight-caps');
+    const addCap = (label, state) => {
+      const chip = el('span', `work-preflight-cap is-${state}`, label);
+      capRow.append(chip);
+    };
+    const winInspect = caps.windowsReadOnlyInspect || {};
+    addCap(`Windows 只读探针 ${winInspect.available ? '✓' : '✗'}`, winInspect.available ? 'ok' : 'off');
+
+    const projRw = caps.projectReadWrite || {};
+    if (projRw.enforced) {
+      addCap('项目内读写 ✓', 'ok');
+    } else if (projRw.available) {
+      addCap('宿主非隔离（未标项目内读写）', 'warn');
+    } else {
+      addCap('项目内读写 ✗', 'off');
+    }
+
+    const mcp = caps.softwareMcp || {};
+    const mcpServers = Array.isArray(mcp.servers) ? mcp.servers : [];
+    addCap(
+      mcp.available && mcpServers.length ? `软件 MCP: ${mcpServers.slice(0, 3).join(', ')}` : '软件 MCP: 未检测到',
+      mcp.available ? 'ok' : 'muted'
+    );
+
+    const gui = caps.windowsGuiControl || {};
+    addCap(`Windows GUI 控制 ${gui.available ? '✓' : '✗（无法代点按钮）'}`, gui.available ? 'ok' : 'warn');
+
+    const wslDesk = caps.wslSandboxDesktop || {};
+    if (!wslDesk.hidden) {
+      addCap(`WSL 隔离桌面 ${wslDesk.available ? '✓' : '✗'}`, wslDesk.available ? 'muted' : 'off');
+    }
+    card.append(capRow);
+
+    if (blockers.length) {
+      const blkBox = el('div', 'work-preflight-alert is-blocker', `⚠ ${blockers.join('；')}`);
+      card.append(blkBox);
+    } else if (missing.length) {
+      const missBox = el('div', 'work-preflight-alert is-note', `ℹ 缺失能力：${missing[0]}`);
+      card.append(missBox);
+    }
+
+    if (showSwitchButtons && switchOpts.length && typeof onSwitch === 'function') {
+      const swRow = el('div', 'work-preflight-switches');
+      swRow.append(el('span', 'work-preflight-switch-label', '显式切换工位：'));
+      for (const opt of switchOpts) {
+        const btn = el('button', 'claude-bar-btn work-preflight-switch-btn', opt.label || opt.id);
+        btn.type = 'button';
+        btn.dataset.workspaceTarget = opt.id;
+        btn.onclick = async () => {
+          btn.disabled = true;
+          try {
+            await onSwitch(opt.id);
+          } catch (err) {
+            btn.disabled = false;
+            showNotice(err?.message || '切换工位失败');
+          }
+        };
+        swRow.append(btn);
+      }
+      card.append(swRow);
+    }
+    return card;
+  }
+
+  async function switchWorkspaceForRun(record, target) {
+    const ticket = version;
+    const result = await api(`/api/dimension/work/runs/${encodeURIComponent(record.id)}/workspace-switch`, {
+      method: 'POST',
+      body: JSON.stringify({ target }),
+    });
+    if (ticket === version && result?.run) {
+      merge({ runs: [result.run] });
+      showNotice('已切换工位并重新校验能力，可确认后开工');
+    }
+  }
+
   function syncPlanButton(view, record) {
     let holder = view.root.querySelector('[data-action="work-plan-actions"]');
     const legacyBtn = view.root.querySelector('[data-action="approve-work-plan"]');
-    if (!['completed','interrupted'].includes(record.status) || record.planPhase !== 'ready') {
+    const isBlockedState = record.status === 'blocked' || record.planPhase === 'waiting_workspace_switch' || record.planPhase === 'blocked';
+    const isReadyState = ['completed', 'interrupted'].includes(record.status) && record.planPhase === 'ready';
+    if (!isReadyState && !isBlockedState) {
       holder?.remove();
       legacyBtn?.remove();
       return;
     }
     const rp = record.routePlan || {};
+    const pf = record.preflight || rp.preflight || null;
     const bpId = String(rp.blueprintCanvasId || '').trim();
     const attempt = String(record.attempt);
-    const sig = `${attempt}:${bpId}:${rp.blueprintNodeCount || 0}:${rp.blueprintEdgeCount || 0}`;
+    const wsKey = `${pf?.workstation?.kind || ''}:${pf?.workstation?.workspacePath || ''}:${pf?.executor?.engineId || ''}:${pf?.executor?.carrier || ''}:${record.status}:${record.planPhase}`;
+    const sig = `${attempt}:${bpId}:${rp.blueprintNodeCount || 0}:${rp.blueprintEdgeCount || 0}:${wsKey}`;
     if (holder?.dataset.planSig === sig) return;
     holder?.remove();
     legacyBtn?.remove();
+
+    if (isBlockedState) {
+      holder = el('div', 'work-blocked-plan-wrap');
+      holder.dataset.action = 'work-plan-actions';
+      holder.dataset.planSig = sig;
+      const pfNode = buildPreflightPanel(record, pf, {
+        showSwitchButtons: true,
+        onSwitch: target => switchWorkspaceForRun(record, target),
+      });
+      if (pfNode) holder.append(pfNode);
+      view.root.querySelector('.claude-timeline')?.after(holder);
+      return;
+    }
 
     const makeLinkCtx = () => ({
       workRunId: record.id,
@@ -2880,6 +3016,10 @@ export function createWorkSessionUi({
         actions.append(manual);
       }
       holder.append(head, desc);
+      const pfNode = buildPreflightPanel(record, pf, {
+        showSwitchButtons: false,
+      });
+      if (pfNode) holder.append(pfNode);
       if (chips.childElementCount) holder.append(chips);
       holder.append(actions);
       view.root.querySelector('.claude-timeline')?.after(holder);
@@ -2897,15 +3037,23 @@ export function createWorkSessionUi({
       return;
     }
 
-    // Solo Work default plan bar: Keep "按此计划开始" + optional "📐 转成蓝图微调"
-    holder = el('div', 'work-plan-btn-row');
+    // Solo Work default plan bar: Preflight Card + "按此计划开始" + optional "📐 转成蓝图微调"
+    holder = el('div', 'work-plan-stack');
     holder.dataset.action = 'work-plan-actions';
     holder.dataset.planSig = sig;
 
+    const pfNode = buildPreflightPanel(record, pf, {
+      showSwitchButtons: true,
+      onSwitch: target => switchWorkspaceForRun(record, target),
+    });
+    if (pfNode) holder.append(pfNode);
+
+    const btnRow = el('div', 'work-plan-btn-row');
     const button = el('button', 'claude-bar-btn is-accent', '按此计划开始');
     button.type = 'button';
     button.dataset.action = 'approve-work-plan';
     button.dataset.planAttempt = attempt;
+    button.disabled = Boolean(pf?.needsWorkspaceSwitch);
     button.onclick = async () => {
       button.disabled = true;
       const ticket = version;
@@ -2937,7 +3085,8 @@ export function createWorkSessionUi({
       }
     };
 
-    holder.append(button, toBpBtn);
+    btnRow.append(button, toBpBtn);
+    holder.append(btnRow);
     view.root.querySelector('.claude-timeline')?.after(holder);
   }
 

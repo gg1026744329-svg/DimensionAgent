@@ -4,6 +4,7 @@ import path from 'node:path';
 import {mkdir,mkdtemp,readFile,writeFile} from 'node:fs/promises';
 import {startNative} from './archive-export-api.mjs';
 
+const discussionTools = new Set(['win_host_inspect', 'sandbox_read_web', 'chat_web_lookup']);
 const [exe,root]=process.argv.slice(2);
 assert(exe && path.isAbsolute(root));
 await mkdir(root,{recursive:true});
@@ -54,7 +55,7 @@ const server=http.createServer(async(req,res)=>{
   const review=body.messages.some(m=>m.role==='system' && m.content?.startsWith('你是群主，审查刚刚交付'));
   const blocked=review && body.messages.some(m=>m.content?.includes('BLOCK_REVIEW'));
   const fencedReview = '审查结论如下：\n```json\n' + JSON.stringify({pass:!blocked,reason:blocked?'缺少浏览器验收':'已检查文本交付'}) + '\n```';
-  const delta=review?{content:fencedReview}:picking?{content:JSON.stringify(args)}:lead&&!body.messages.some(m=>m.role==='tool')?{tool_calls:[{index:0,id:'dispatch'+(++counter),type:'function',function:{name:tool,arguments:JSON.stringify(args)}}]}:soloCommander&&!body.messages.some(m=>m.role==='tool')?{tool_calls:[{index:0,id:'solo-cli-'+(++counter),type:'function',function:{name:'dispatch_native_cli',arguments:JSON.stringify({task:'按已确认计划实现并验证节日插件'})}}]}:{content:body.tools?.length?'已处理。':'先确定节日内容，再实现并测试。是否按此计划开始执行？'};
+  const delta=review?{content:fencedReview}:picking?{content:JSON.stringify(args)}:lead&&!body.messages.some(m=>m.role==='tool')?{tool_calls:[{index:0,id:'dispatch'+(++counter),type:'function',function:{name:tool,arguments:JSON.stringify(args)}}]}:soloCommander&&!body.messages.some(m=>m.role==='tool')?{tool_calls:[{index:0,id:'solo-cli-'+(++counter),type:'function',function:{name:'dispatch_native_cli',arguments:JSON.stringify({task:'按已确认计划实现并验证节日插件'})}}]}:{content:body.tools?.some(t=>!discussionTools.has(t.function?.name))?'已处理。':'先确定节日内容，再实现并测试。是否按此计划开始执行？'};
   res.writeHead(200,{'Content-Type':'text/event-stream'});
   res.end('data: '+JSON.stringify({choices:[{index:0,delta,finish_reason:delta.tool_calls?'tool_calls':'stop'}]})+'\n\ndata: [DONE]\n\n');
 });
@@ -85,7 +86,7 @@ try{
     assert.equal(discussionRun.status,'completed');
     assert.equal(discussionRun.assignments.length,0);
     const request=calls.findLast(x=>x.body.messages.some(m=>m.role==='user' && m.content===text));
-    assert(request && !request.body.tools?.length,'discussion exposed execution tools');
+    assert(request && (request.body.tools ?? []).every(t=>discussionTools.has(t.function?.name)),'discussion exposed execution tools');
   }
   assert.equal(discussionRun.planPhase,'ready');
   assert(discussionRun.answer.includes(ranked) && discussionRun.answer.includes('dispatch-member'));
@@ -95,6 +96,19 @@ try{
   await app.stop();
   app=await startNative({label:'restart-plan',executable:path.resolve(exe),ui:path.resolve('ui'),data:path.join(output,'data'),output});
   assert.deepEqual((await api('/api/dimension/work/runs/'+discussionId)).routePlan,persisted);
+  const groupCheck=(await api('/api/dimension/work/runs',{botId:'dispatch-lead',groupId:gid,text:idea,requestId:'group-lock-plan'})).run;
+  const checkPlan=await settled(groupCheck.id);
+  const changedProject=path.join(output,'other-project');
+  await mkdir(changedProject);
+  await api('/api/dimension/work/settings',{botId:'dispatch-lead',projectCwd:changedProject},'PATCH');
+  const beforeBlueprint=calls.length;
+  await api('/api/dimension/work/runs/'+groupCheck.id+'/execute-blueprint',{canvasId:checkPlan.routePlan.blueprintCanvasId,requestId:'changed-group-project'});
+  const gated=await settled(groupCheck.id);
+  assert.equal(gated.planPhase,'waiting_workspace_switch');
+  assert.equal(gated.status,'blocked');
+  assert.equal(calls.length,beforeBlueprint);
+  await api('/api/dimension/work/settings',{botId:'dispatch-lead',projectCwd:project},'PATCH');
+  console.log('PASS changed project blocks group blueprint before model execution');
   const approvedAt=calls.length;
   await api('/api/dimension/work/runs/'+discussionId+'/resume',{text:'开始做吧',requestId:'idea-start'});
   for(let i=0;i<100 && !calls.slice(approvedAt).some(x=>x.lead);i++) await new Promise(resolve=>setTimeout(resolve,100));
@@ -151,6 +165,8 @@ try{
   assert(calls.slice(holdOffset).filter(x=>x.lead).every(x=>x.body.model===held.routePlan.lead.model));
   assert(!interrupted.events.some(e=>e.kind==='tool'));
   console.log('PASS unavailable approved coordinator pauses without switching models');
+  // This fixture runs a private Windows CLI installed under the isolated test account.
+  await api('/api/dimension/cli-sandbox/settings',{executionPolicy:'host_prefer'},'PUT');
   await api('/api/dimension/work/settings',{botId:'dispatch-lead',cliEngine:'qwen-code',cliModelSource:'native',
     cliEngineConfig:{engineId:'qwen-code',modelSource:'native',model:'solo-fixture'}},'PATCH');
   const solo=(await api('/api/dimension/work/runs',{botId:'dispatch-lead',text:'创建一个节日插件',deliveryMode:'queue',requestId:'solo-plan'})).run;
@@ -166,9 +182,16 @@ try{
   assert(!proposal.events.some(e=>e.kind==='tool'||e.kind==='cli-step'));
   assert.equal(await readFile(marker,'utf8').catch(()=>''),'');
   await api('/api/dimension/work/runs/'+solo.id+'/resume',{text:'执行',planAttempt:String(proposal.attempt),requestId:'solo-go'});
+  const blockedCli=await settled(solo.id);
+  assert.equal(blockedCli.status,'blocked');
+  assert.equal(await readFile(marker,'utf8').catch(()=>''),'');
+  await api('/api/dimension/work/settings',{botId:'dispatch-lead',cliEngine:'qwen-code'},'PATCH');
+  const switched=await api('/api/dimension/work/runs/'+solo.id+'/workspace-switch',{target:'windows_project',projectPath:project});
+  await api('/api/dimension/work/runs/'+solo.id+'/resume',{text:'执行',planAttempt:String(switched.run.attempt),requestId:'solo-reconfirmed'});
   for(let i=0;i<150 && (await readFile(marker,'utf8').catch(()=>'' )).trim()!=='solo-fixture';i++)await new Promise(r=>setTimeout(r,100));
   assert.equal((await readFile(marker,'utf8')).trim(),'solo-fixture');
   console.log('PASS private CLI process starts only after explicit plan confirmation');
+  await api('/api/dimension/work/settings',{botId:'dispatch-lead',cliEngine:'builtin'},'PATCH');
   const inventory=await api('/api/dimension/work-models');
   assert(inventory.cliModels.some(m=>m.engineId===nativeEntry.engineId && m.model===nativeEntry.model));
   const custom={...nativeEntry,model:'private-version',custom:true};

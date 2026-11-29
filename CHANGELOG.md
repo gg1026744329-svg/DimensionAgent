@@ -1,3 +1,9 @@
+# v0.7.31
+
+默认由 Windows 已安装的 CLI 在选定项目中执行 Work 任务。网页搜索及资料读取使用 WSL 只读网页沙盒，缺少指定的 Windows CLI 时提示切换。讨论阶段增加 Windows 只读诊断。开工前复核项目目录、执行引擎与运行环境。
+
+网页读取需要已配置的 dimension-sandbox WSL 发行版及 Bubblewrap、Python 3。宿主 CLI 的文件访问范围取决于操作系统及 CLI 自身权限。
+
 # v0.7.30
 
 Work 群组任务按依赖顺序调度，上下文只包含当前任务依赖的步骤。优化了 Work 列表加载、交付物导出和预览。

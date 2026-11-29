@@ -502,7 +502,10 @@ Json CliHarnessDescriptor::to_json() const {
         {"hostNativeConfigured", host_native_configured},
         {"sandboxInstallable", sandbox_installable},
         {"sandboxInstallPackage", sandbox_install_package},
-        {"executionMode", execution_mode}
+        {"executionMode", execution_mode},
+        {"boundaryEnforcement", boundary_enforcement},
+        {"enforcesWorkspaceBoundary", enforces_workspace_boundary},
+        {"boundaryDetail", boundary_detail}
     };
 }
 
@@ -3128,9 +3131,9 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
         sb_snap = probe_sandbox_cli_snapshot(wsl_executable, sandbox_distribution, true);
     }
 
-    const std::string policy = (execution_policy == "sandbox_only" || execution_policy == "host_prefer")
+    const std::string policy = (execution_policy == "sandbox_only" || execution_policy == "host_prefer" || execution_policy == "sandbox_first")
         ? std::string(execution_policy)
-        : std::string("sandbox_first");
+        : std::string("host_only");
 
     for (auto& d : list) {
         d.host_installed = d.installed;
@@ -3159,6 +3162,8 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
         bool pick_host = false;
         if (policy == "sandbox_only") {
             pick_sandbox = d.sandbox_installed;
+        } else if (policy == "host_only") {
+            pick_host = d.host_installed;
         } else if (policy == "host_prefer") {
             pick_host = d.host_installed;
             if (!pick_host) pick_sandbox = d.sandbox_installed;
@@ -3188,6 +3193,9 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
             d.version = d.sandbox_version;
             d.native_configured = d.sandbox_native_configured;
             d.execution_mode = "sandbox";
+            d.boundary_enforcement = "sandbox_bwrap";
+            d.enforces_workspace_boundary = true;
+            d.boundary_detail = "Bubblewrap 内核沙盒强制目录隔离，可严格限定项目内读写";
             const bool agy_ready = (d.id == "antigravity") && sb_item &&
                 (sb_item->auth_verified || !sb_item->native_models.empty());
             d.native_status_label = d.id == "antigravity"
@@ -3205,6 +3213,9 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
             d.version = d.host_version;
             d.native_configured = d.host_native_configured;
             d.execution_mode = "host";
+            d.boundary_enforcement = "host_unconfined";
+            d.enforces_workspace_boundary = false;
+            d.boundary_detail = "Windows 宿主进程仅设定起始目录，无法强制限制跨目录访问与仓库脚本；首版不展示为项目内读写";
         } else {
             d.installed = false;
             d.platform = (policy == "sandbox_only") ? "wsl" : "windows";
@@ -3212,6 +3223,11 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
             d.version.clear();
             d.native_configured = false;
             d.execution_mode.clear();
+            d.boundary_enforcement = "unavailable";
+            d.enforces_workspace_boundary = false;
+            d.boundary_detail = (policy == "sandbox_only" && d.host_installed)
+                ? "仅宿主机已装，当前策略要求沙盒强制边界"
+                : "未安装";
             if (policy == "sandbox_only" && d.host_installed) {
                 d.native_status_label = "仅宿主机已装（当前策略要求沙盒，请在设置中下载到沙盒）";
             } else {
@@ -3719,7 +3735,7 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
                                              const std::vector<CliHarnessDescriptor>& provided_discovered) {
     const std::string effective_policy = req.require_sandbox
         ? std::string("sandbox_only")
-        : (req.execution_policy.empty() ? std::string("sandbox_first") : req.execution_policy);
+        : (req.execution_policy.empty() ? std::string("host_only") : req.execution_policy);
     const auto discovered = provided_discovered.empty()
         ? discover_cli_harnesses(req.app_root, req.wsl_executable, req.sandbox_distribution, effective_policy)
         : provided_discovered;
@@ -3727,6 +3743,11 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
     auto is_usable = [&](const CliHarnessDescriptor& d) {
         if (req.require_sandbox) {
             return (d.installed && d.platform == "wsl") || d.sandbox_installed;
+        }
+        if (effective_policy == "host_only" && (d.platform != "windows" || !d.installed)) return false;
+        if (req.require_workspace_boundary && effective_policy == "host_only") return d.enforces_workspace_boundary;
+        if (req.require_workspace_boundary) {
+            return d.installed && (d.enforces_workspace_boundary || d.platform == "wsl" || d.sandbox_installed);
         }
         return d.installed;
     };
@@ -3740,9 +3761,9 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
             }
         }
     }
-    if (!chosen && req.require_exact_engine) {
-        if (req.require_sandbox) {
-            throw std::runtime_error("当前工位要求沙盒隔离，但所选 CLI（" + req.engine_id + "）尚未下载到隔离沙盒；请前往「客户端设置 → 工坊 CLI 与沙盒」一键下载");
+    if (!chosen && (req.require_exact_engine || (effective_policy == "host_only" && !req.engine_id.empty() && req.engine_id != "auto"))) {
+        if (req.require_sandbox || req.require_workspace_boundary) {
+            throw std::runtime_error("所选 CLI（" + req.engine_id + "）在当前工位尚不具备强制目录边界隔离能力；请切至 WSL2 沙盒工位、下载沙盒版 CLI，或改用内置受控工具");
         }
         throw std::runtime_error("选定的 CLI 引擎不可用：" + req.engine_id);
     }
@@ -3755,8 +3776,9 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
         }
     }
     if (!chosen) {
-        if (req.require_sandbox) {
-            throw std::runtime_error("当前工位要求在 Bubblewrap 沙盒内运行 CLI，但沙盒中尚未下载任何官方 CLI；请前往「客户端设置 → 工坊 CLI 与沙盒」一键下载");
+        if (effective_policy == "host_only") throw std::runtime_error("未检测到可用的 Windows CLI，请先在原系统安装或选择其他工位");
+        if (req.require_sandbox || req.require_workspace_boundary) {
+            throw std::runtime_error("当前工位要求强制工作区边界隔离，但尚未检测到可用的沙盒隔离 CLI；请前往「客户端设置 → 工坊 CLI 与沙盒」一键下载，或切换工位使用受控内置工具");
         }
         throw std::runtime_error("未检测到可用的满血 CLI 引擎（可在「客户端设置 → 工坊 CLI 与沙盒」一键下载到沙盒）");
     }
@@ -3765,8 +3787,10 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
     inv.engine_id = chosen->id;
     inv.engine_name = chosen->name;
     const bool force_sandbox_carrier = req.require_sandbox || (chosen->platform == "wsl") ||
-        (effective_policy == "sandbox_only" && chosen->sandbox_installed);
+        (effective_policy != "host_only" && (req.require_workspace_boundary || effective_policy == "sandbox_only") && chosen->sandbox_installed);
     inv.platform = force_sandbox_carrier ? "wsl" : chosen->platform;
+    if (!req.approved_platform.empty() && req.approved_platform != inv.platform)
+        throw std::runtime_error("已确认的 CLI 运行平台发生变化，请重新确认执行路线");
     inv.binary_path = (force_sandbox_carrier && !chosen->sandbox_binary_path.empty())
         ? chosen->sandbox_binary_path
         : chosen->binary_path;
@@ -6770,7 +6794,7 @@ private:
                                                             const fs::path& wsl_executable,
                                                             const std::string& sandbox_distribution,
                                                             const std::string& execution_policy) {
-        const std::string policy = execution_policy.empty() ? std::string("sandbox_first") : execution_policy;
+        const std::string policy = execution_policy.empty() ? std::string("host_only") : execution_policy;
         const std::string cache_key = engine_id + "|" + policy + "|" + path_to_utf8(data_root) + "|" +
                                       path_to_utf8(app_root) + "|" + sandbox_distribution;
         const auto now = std::chrono::steady_clock::now();
@@ -7102,7 +7126,7 @@ ModelReply call_cli_as_work_lead(const ModelConfig& config,
     req.app_root = app_root;
     req.wsl_executable = wsl_executable;
     req.sandbox_distribution = sandbox_distribution;
-    req.execution_policy = execution_policy.empty() ? std::string("sandbox_first") : execution_policy;
+    req.execution_policy = execution_policy.empty() ? std::string("host_only") : execution_policy;
     req.require_exact_engine = true;
     req.read_only_reception = true;
     req.timeout_seconds = timeout_sec;

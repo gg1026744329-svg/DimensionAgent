@@ -83,6 +83,10 @@ const WORK_ERROR_RULES = [
 
 export function classifyWorkError(value, status = 'failed') {
   const detail = String(value || '').trim();
+  if (status === 'blocked') {
+    const clean = detail && detail.length <= 200 ? detail : '当前工位或执行能力受阻，等待切换工位或补充条件后再继续。';
+    return { message: clean, detail, resumable: false, blocked: true };
+  }
   if (status === 'interrupted') {
     return { message: '任务在执行途中被中断了，进度已保留。可以继续任务。', detail, resumable: true };
   }

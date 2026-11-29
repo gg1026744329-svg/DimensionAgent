@@ -53,9 +53,10 @@ void require(bool condition, const char* message) {
 }
 
 // Inverse of the Windows CRT CommandLineToArgvW-style backslash/quote rules.
-// Every argument is quoted, including empty strings and argv[0].
+// WSL parses flags before CRT-style quoting. Leave ordinary flags unquoted.
 std::wstring quote_argument(const std::wstring& value) {
     require(value.find(L'\0') == std::wstring::npos, "Worker arguments cannot contain NUL");
+    if (!value.empty() && value.find_first_of(L" \t\n\r\v\"") == std::wstring::npos) return value;
     std::wstring result = L"\"";
     std::size_t slashes = 0;
     for (const wchar_t character : value) {
