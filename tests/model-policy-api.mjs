@@ -190,14 +190,30 @@ try {
     assert.equal(contextView.limits.group, 32768);
     assert.equal(Object.hasOwn(contextView.limits, 'work'), false);
     assert.equal(Object.hasOwn(contextView.limits, 'complex'), false);
-    assert.equal(contextView.workPolicy?.customizable, false);
-    assert.equal(contextView.workPolicy?.mode, 'model-capability');
+    assert.equal(contextView.workPolicy?.customizable, true);
+    assert.equal(contextView.workPolicy?.mode, 'per-api-model');
     await api('/api/dimension/context-limits', { limits: contexts(1048576) }, 'PUT');
     await setPlan(plan());
     const before = fixture.catalogs.length;
     const view = await api('/api/dimension/work-models');
     assert.equal(fixture.catalogs.length, before);
     assert(view.models.some(model => model.providerId === provider && model.model === 'small'));
+  });
+  await check('per-model window bounds the actual Work request', async () => {
+    const endpoint = '/api/dimension/context-limits';
+    const edit = tokens => api(endpoint, { modelChanges: [{ providerId: provider, model: 'small', tokens }] }, 'PUT');
+    await setPlan({ enabled: true, routes: { simple: route('small'), standard: route('small'), complex: route('small') } });
+    try {
+      await edit(65536);
+      const tag = 'policy_budget_model_override';
+      await settled((await submit(tag)).id);
+      const calls = requests(tag);
+      assert(calls.length > 0);
+      assert(calls.every(r => r.maxTokens <= 32768 && r.maxTokens + r.inputReserve <= 65536));
+    } finally {
+      await edit(null);
+      await setPlan(plan());
+    }
   });
   await check('real GET catalogs refresh, support response endpoint bases, and retain manual selections', async () => {
     await setPlan({ ...plan(), routes: { ...plan().routes, complex: route('manual-special') } });

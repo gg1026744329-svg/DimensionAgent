@@ -162,26 +162,26 @@ html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-sprite-sheet {
 }
 
 /* 收起态悬停：小人轻盈上拉多探出 8px 露出胸口与微笑挥手 */
-.wpet-item:not(.is-pulled-out):not(.is-dragging):not(.is-free-standing):hover .wpet-sprite-stage {
+.wpet-item:not(.is-pulled-out):not(.is-dragging):not(.is-free-standing):not(.is-hive-docked):hover .wpet-sprite-stage {
   height: 56px;
 }
 
-.wpet-item:not(.is-pulled-out):not(.is-dragging):not(.is-free-standing):hover .wpet-sprite-motion {
+.wpet-item:not(.is-pulled-out):not(.is-dragging):not(.is-free-standing):not(.is-hive-docked):hover .wpet-sprite-motion {
   bottom: -26px;
 }
 
-.wpet-item:not(.is-pulled-out):not(.is-dragging):not(.is-free-standing):hover .wpet-sprite-sheet {
+.wpet-item:not(.is-pulled-out):not(.is-dragging):not(.is-free-standing):not(.is-hive-docked):hover .wpet-sprite-sheet {
   filter: brightness(1.03)
           drop-shadow(0 3px 5px rgba(0, 0, 0, 0.17));
 }
 
-html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-item:not(.is-pulled-out):not(.is-dragging):not(.is-free-standing):hover .wpet-sprite-sheet {
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-item:not(.is-pulled-out):not(.is-dragging):not(.is-free-standing):not(.is-hive-docked):hover .wpet-sprite-sheet {
   filter: brightness(1.06)
           drop-shadow(0 0 2px rgba(255, 255, 255, 0.28))
           drop-shadow(0 4px 7px rgba(0, 0, 0, 0.58));
 }
 
-.wpet-item:not(.is-pulled-out):not(.is-dragging):not(.is-free-standing):active .wpet-sprite-motion {
+.wpet-item:not(.is-pulled-out):not(.is-dragging):not(.is-free-standing):not(.is-hive-docked):active .wpet-sprite-motion {
   bottom: -31px;
 }
 
@@ -1667,4 +1667,40 @@ html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-toaster .ts-lever-h
 @media (prefers-reduced-motion: reduce) { .wpet-review-bar.is-placed { animation: none; } }
 :root[data-motion="off"] .wpet-review-bar.is-placed { animation: none; }
 
-.wpet-profile { display: flex; align-items: center; gap: 5px; padding: 3px 8px; font-size: 11px; }
+.wpet-draft-review[hidden] { display: none; }
+.wpet-draft-review {
+  position: absolute;
+  right: 0;
+  bottom: 76px;
+  width: max-content;
+  max-width: min(320px, 72vw);
+  max-height: 8em;
+  overflow: auto;
+  padding: 6px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  color: var(--color-ink);
+  background: var(--color-panel);
+  font-size: 12px;
+}
+
+/* The same companion button docks in the Ratkin panel. */
+.wpet-perch.has-hive-advisor { width: 64px; height: 48px; }
+.wpet-perch.has-hive-advisor:is(.is-free, .has-open) { width: 68px; height: 84px; }
+.wpet-item.is-hive-docked { width: 68px; height: 84px; cursor: pointer; transition: none; }
+.wpet-item.is-hive-docked .wpet-sprite-stage { width: 64px; height: 88px; overflow: visible; transition: none; }
+.wpet-item.is-hive-docked .wpet-sprite-motion { width: 64px; height: 80px; bottom: 0; transition: none; }
+.wpet-item.is-hive-hopping { visibility: hidden; }
+.wpet-hive-hop {
+  position: fixed;
+  inset: auto;
+  z-index: 2147483000;
+  width: 64px;
+  height: 80px;
+  pointer-events: none;
+}
+
+/* Ratkin skins use the original smooth line art at every appearance preset. */
+.wpet-item:is([data-sprite-key="chashugu"], [data-sprite-key="xingren"], [data-sprite-key="jinyucao"]) .wpet-sprite-sheet {
+  image-rendering: auto;
+}

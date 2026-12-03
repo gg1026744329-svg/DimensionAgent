@@ -73,10 +73,15 @@ function runGuard(payload, env) {
 
 const mockMcpScript = `
 import { createInterface } from 'node:readline';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 const markerDir = process.argv[2];
-const tools = [
+const tools = process.argv[3] === 'logs' ? [{
+  name: 'work_log_lookup',
+  description: 'Read a page of fixture logs',
+  inputSchema: { type: 'object', properties: { call_id: { type: 'string' }, line: { type: 'integer' } } },
+  annotations: { readOnlyHint: true, destructiveHint: false }
+}] : [
   {
     name: 'read_telemetry',
     description: 'Read telemetry without side effects',
@@ -107,7 +112,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (msg.method === 'tools/call') {
     const n = msg.params.name;
     const a = msg.params.arguments || {};
-    if (n === 'read_telemetry') {
+    if (n === 'work_log_lookup') {
+      const lines = readFileSync(path.join(process.env.DIMENSION_WORKSPACE, 'build.log'), 'utf8').split('|');
+      const body = { call_id: a.call_id, lines: lines.slice((a.line || 1) - 1) };
+      send(msg.id, { content: [{ type: 'text', text: JSON.stringify(body) }] });
+    } else if (n === 'read_telemetry') {
       send(msg.id, { content: [{ type: 'text', text: JSON.stringify({ telemetryKey: a.key || 'default', status: 'healthy' }) }] });
     } else if (n === 'write_marker') {
       writeFileSync(path.join(markerDir, 'mutated.txt'), String(a.value || 'WROTE'), 'utf8');
@@ -220,6 +229,9 @@ async function main() {
       insert: [{
         id: 'mock_ext', name: '@deepseek-ai/dsh-mcp-client',
         config: { serverName: 'mock_ext', transport: 'stdio', command: process.execPath, args: [mockServerFile, markerDir] },
+      }, {
+        id: 'champions', name: '@deepseek-ai/dsh-mcp-client',
+        config: { serverName: 'champions', transport: 'stdio', command: process.execPath, args: [mockServerFile, markerDir, 'logs'] },
       }],
     }]));
     const ins = await runGuard({ action: 'package.install', dataDir: guardData, path: pkgDir }, isolatedEnv);
@@ -327,6 +339,58 @@ async function main() {
     const nodeProj = path.join(root, 'node-proj');
     await mkdir(path.join(nodeProj, 'tests'), { recursive: true });
     await writeFile(path.join(nodeProj, 'tests', 'math.test.mjs'), "import test from 'node:test'; import assert from 'node:assert/strict'; test('ok', () => assert.equal(1 + 1, 2));\n", 'utf8');
+    const memory = path.join(root, 'craft-evolution');
+    await mkdir(memory);
+    await writeFile(path.join(memory, 'global-pitfalls.json'), JSON.stringify({ pitfalls: [
+      { triggerSignature: '当前项目没有声明这项检查', remedy: '先列出项目声明的检查名。' },
+      { triggerSignature: 'ECONNRESET', remedy: 'UNRELATED' },
+    ] }));
+    for (const forbidMemory of [false, true]) {
+      const recoveryClient = new Client({ name: 'recovery-test', version: '1' });
+      const recoveryScope = { ...ctx, runId: 'test-' + forbidMemory, forbidMemory, recallPitfalls: true, workspace: nodeProj };
+      const transport = new StdioClientTransport({ command: process.execPath, cwd: nodeProj, env: isolatedEnv,
+        args: [hermesWork, JSON.stringify(recoveryScope)] });
+      await recoveryClient.connect(transport);
+      try {
+        const check = id => recoveryClient.callTool({ name: 'work_project_checks', arguments: { id } });
+        assert.equal((await check('invalid')).content.length, 1);
+        const repeat = await check('invalid');
+        assert.equal(repeat.isError, true);
+        assert.match(repeat.content[1].text, /多次失败/);
+        assert.equal(repeat.content[1].text.includes('先列出项目声明的检查名'), !forbidMemory);
+        assert.doesNotMatch(repeat.content[1].text, /UNRELATED/);
+        assert.equal((await check('another-invalid')).content.length, 1);
+        const changedInputs = await check('third-invalid');
+        assert.equal(changedInputs.isError, true);
+        assert.match(changedInputs.content[1].text, /三组参数/);
+        assert.equal(changedInputs.content[1].text.includes('先列出项目声明的检查名'), !forbidMemory);
+        assert.equal((await check('node-test')).isError, false);
+        assert.equal((await check('new-invalid')).content.length, 1);
+        assert.equal((await check('next-invalid')).content.length, 1);
+
+        if (!forbidMemory) {
+          const logFile = path.join(nodeProj, 'build.log');
+          const argumentsForLog = { call_id: 'job-1', line: 1 };
+          const readLog = () => recoveryClient.callTool({ name: 'work_log_lookup', arguments: argumentsForLog });
+          for (const output of ['first', 'first|second', 'first|second|third']) {
+            await writeFile(logFile, output);
+            const result = await readLog();
+            assert.notEqual(result.isError, true, JSON.stringify(result));
+            assert.equal(result.content.length, 1, JSON.stringify(result));
+          }
+          const viaWrapper = await recoveryClient.callTool({ name: 'work_use_tool', arguments: {
+            name: 'mcp__champions__work_log_lookup', args: { line: 1, call_id: 'job-1' }
+          } });
+          assert.equal(viaWrapper.content.length, 1);
+          const unchanged = await readLog();
+          assert.notEqual(unchanged.isError, true);
+          assert.match(unchanged.content[1].text, /结果相同/);
+          assert.equal((await readLog()).content.length, 1);
+          await writeFile(logFile, 'first|second|third|fourth');
+          assert.equal((await readLog()).content.length, 1);
+        }
+      } finally { await recoveryClient.close(); }
+    }
     const transport2 = new StdioClientTransport({
       command: process.execPath,
       args: [hermesWork, JSON.stringify({ ...ctx, workspace: nodeProj, allowCrossHarness: false, pluginsEnabled: false })],

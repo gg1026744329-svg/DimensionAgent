@@ -6,6 +6,126 @@ import { fileURLToPath } from 'node:url';
 
 const runtime = path.dirname(fileURLToPath(import.meta.url));
 
+// The broker supplies a verbatim query file for scoped Work sessions.
+// On older clients it doesn't forward the memory policy separately.
+function allowPitfallRecall(args, scope) {
+  if (!scope.runId || scope.readOnly || scope.forbidMemory === true) return false;
+  const index = args.indexOf('--query-file');
+  if (index < 0) return false;
+  try {
+    const query = readFileSync(args[index + 1], 'utf8').trim();
+    return Boolean(query) && !/不要调用记忆|不调用记忆|不要查看以前的聊天|禁止调用记忆|禁用记忆|不用记忆|no memory|without memory/i.test(query);
+  } catch { return false; }
+}
+
+function canonical(key, value) {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]])) : value;
+}
+
+function fingerprint(value) {
+  return createHash('sha256').update(JSON.stringify(value, canonical)).digest('hex');
+}
+
+function remember(map, key, value) {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > 64) map.delete(map.keys().next().value);
+}
+
+const readGuidance = new Map([
+  ['mcp__champions__work_read_batch', '可以根据已读内容定位问题，或读取其他相关文件。'],
+  ['mcp__champions__work_log_lookup', '可以翻到下一页、换关键词，或先查看作业状态。'],
+  ['work_find_tools', '可以换关键词、翻页，或按已返回的工具名继续。'],
+  ['work_project_checks:list', '可以从已列出的检查中选一项执行。'],
+]);
+
+function recoveryTracker(scope, recall) {
+  const failures = new Map();
+  const failureGroups = new Map();
+  let lastRead;
+  function remedyFor(detail) {
+    if (!recall || !scope.dataDir) return '';
+    try {
+      const file = path.join(path.dirname(scope.dataDir), 'craft-evolution', 'global-pitfalls.json');
+      const { pitfalls } = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+      const words = text => new Set(text.toLowerCase().match(/[a-z][a-z0-9_.-]{2,}|[\u3400-\u9fff]{2}/g));
+      const observed = words(detail);
+      let best = '', bestScore = 0;
+      for (const p of pitfalls) {
+        if (typeof p.triggerSignature !== 'string' || typeof p.remedy !== 'string') continue;
+        const trigger = p.triggerSignature.trim().toLowerCase();
+        if (trigger.length < 4) continue;
+        const tokens = words(trigger);
+        const hits = [...tokens].filter(w => observed.has(w)).length;
+        const exact = detail.toLowerCase().includes(trigger);
+        const score = exact ? 2 + trigger.length / 1000 : hits >= 3 ? hits / tokens.size : 0;
+        if (score >= 0.6 && score > bestScore) { best = p.remedy.slice(0, 400); bestScore = score; }
+      }
+      return best;
+    } catch { return ''; }
+  }
+  return (params, result) => {
+    const args = params.arguments || {};
+    const wrapped = params.name === 'work_use_tool';
+    let tool = wrapped ? args.name : scope.builtinTools.has(params.name) ? params.name : 'mcp__champions__' + params.name;
+    let inputs = wrapped ? args.args : args;
+    if (params.name === 'work_harness_mcp') {
+      tool = JSON.stringify([params.name, args.serverName, args.action || 'list_tools', args.toolName]);
+      inputs = args.arguments ?? {};
+    }
+    const key = fingerprint([tool, inputs]);
+    const parts = result.content || [];
+    let body = result.structuredContent;
+    if (!body && parts[0]?.type === 'text') {
+      try { body = JSON.parse(parts[0].text); } catch {}
+    }
+    const withNote = text => ({ ...result, content: [...parts, { type: 'text', text }] });
+    if (!result.isError && body?.ok !== false) {
+      failures.delete(key);
+      failureGroups.delete(tool);
+      const read = tool === 'work_project_checks' && !args.id ? 'work_project_checks:list' : tool;
+      const guidance = readGuidance.get(read);
+      if (!guidance || !body) { lastRead = undefined; return result; }
+      const signature = fingerprint([key, body]);
+      const count = lastRead?.signature === signature ? lastRead.count + 1 : 1;
+      lastRead = { signature, count };
+      return count === 3 ? withNote('连续三次读取同一内容，结果相同。' + guidance) : result;
+    }
+    lastRead = undefined;
+    const detail = String(body?.failureSummary || body?.error?.message || body?.error ||
+      body?.recovery || parts.find(p => p.type === 'text')?.text || '');
+    const normalized = detail.trim().replace(/\s+/g, ' ');
+    // A redacted or empty error cannot establish a common cause across different inputs.
+    const genericError = normalized === 'MCP server reported an error. Upstream error content was redacted.' ||
+      normalized === 'MCP startup or request failed, timed out, or returned an invalid protocol result.';
+    const error = body?.code && body?.recovery
+      ? [body.code, body.field ?? '', body.recovery]
+      : !genericError && normalized.length <= 4000 && normalized;
+    let changedInputs = false;
+    if (error && !body?.stopped) {
+      const signature = fingerprint(error);
+      const previous = failureGroups.get(tool);
+      const keys = previous?.signature === signature ? previous.keys : new Set();
+      if (keys.size < 3 && !keys.has(key)) {
+        keys.add(key);
+        changedInputs = keys.size === 3;
+      }
+      remember(failureGroups, tool, { signature, keys });
+    } else {
+      failureGroups.delete(tool);
+    }
+    const repeated = failures.has(key);
+    remember(failures, key, true);
+    if (!repeated && !changedInputs) return { ...result, isError: true };
+    const guidance = changedInputs
+      ? '同一工具换过三组参数，仍返回同类错误。先核对工具要求、环境或权限，找到共同原因再试。'
+      : '相同工具和参数已多次失败。先核对报错、当前状态和上次操作的回执，再决定如何调整。';
+    const remedy = remedyFor(detail.slice(0, 4000));
+    return { ...withNote(guidance + (remedy ? '\n以往相似错误的处理经验（供核对）：' + remedy : '')), isError: true };
+  };
+}
+
 function hermesPython(binary) {
   const bin = path.dirname(binary);
   const adjacent = path.join(bin, 'python.exe');
@@ -28,6 +148,11 @@ if (process.argv[2] === '--session') {
   const env = { ...process.env };
   let command = binary, options = args;
   if (python) {
+    if (env.DIMENSION_WORK_PLUGIN_CONTEXT) {
+      const scope = JSON.parse(env.DIMENSION_WORK_PLUGIN_CONTEXT);
+      scope.recallPitfalls = allowPitfallRecall(args, scope);
+      env.DIMENSION_WORK_PLUGIN_CONTEXT = JSON.stringify(scope);
+    }
     command = python;
     options = ['-I', '-B', path.join(runtime, 'hermes-work-session.py'), binary, ...args];
   } else {
@@ -46,7 +171,7 @@ if (process.argv[2] === '--session') {
   const { handleRequest } = await import('./plugin-host-guard.mjs');
   const { checkProject } = await import('./hermes-project-checks.mjs');
   const context = JSON.parse(process.argv[2]);
-  const { pluginsEnabled = true, allowProjectChecks = false, allowCrossHarness = false, dshOfficeSkillsDir = '', ...scope } = context;
+  const { pluginsEnabled = true, allowProjectChecks = false, allowCrossHarness = false, dshOfficeSkillsDir = '', recallPitfalls = false, ...scope } = context;
   const server = new Server({ name: 'dimension-work', version: '1.2.0' }, {
     capabilities: { tools: {} },
     instructions: 'Follow a strict read -> edit -> verify loop: inspect relevant files first (prefer batched/verified reads and edits when available), then call work_project_checks after code edits to discover and run declared project checks. Inspect non-zero exit codes and failureSummary/output, fix the root cause, and rerun until passing. For domain workflows or external software MCP tools, use work_harness_arsenal, work_read_harness_skill, and work_harness_mcp when enabled. Use work_checkpoint to record verified receipts and next steps on long tasks, and avoid repeating failed attempts without a new hypothesis.'
@@ -74,6 +199,8 @@ if (process.argv[2] === '--session') {
     { name: 'work_harness_mcp', description: 'Inspect or invoke an external MCP server discovered by work_harness_arsenal. Pass action="list_tools" first to inspect schemas, then action="call_tool" with toolName and arguments.',
       inputSchema: schema({ serverName: string, action: { type: 'string', enum: ['list_tools', 'call_tool'] }, toolName: string, arguments: { type: 'object' } }, ['serverName', 'action']) }
   );
+  const observe = recoveryTracker({ ...scope, builtinTools: new Set(specs.map(s => s.name)) },
+    recallPitfalls && !!scope.runId && !scope.readOnly && !scope.forbidMemory);
   async function granted(action, fields = {}) {
     const result = await handleRequest({ ...scope, ...fields, action });
     if (!result.ok) throw Error(result.error?.message || '工具请求失败');
@@ -83,7 +210,7 @@ if (process.argv[2] === '--session') {
     if (!allowCrossHarness) throw Error('本轮没有启用跨引擎技能与外部 MCP 工具。');
     const { executeOneshotAction } = await import('./cross-harness-mcp.mjs');
     const result = await executeOneshotAction({ ...payload, dshOfficeSkillsDir });
-    if (!result?.ok) throw Error(result?.error || '跨引擎工具请求失败');
+    if (!result?.ok) throw Error(result?.error || result?.result?.find?.(part => part.type === 'text')?.text || '跨引擎工具请求失败');
     return result;
   }
   server.setRequestHandler(ListToolsRequestSchema, async () => {
@@ -92,7 +219,7 @@ if (process.argv[2] === '--session') {
       name: t.name.slice(prefix.length), description: t.description, inputSchema: t.parameters
     }))].sort((a,b) => a.name.localeCompare(b.name, 'en')) };
   });
-  server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
+  async function dispatch(params, signal) {
     const args = params.arguments ?? {};
     const reply = (value, isError = false) => ({ isError, content: [{ type: 'text', text: JSON.stringify(value) }] });
     try {
@@ -136,6 +263,10 @@ if (process.argv[2] === '--session') {
       if (typeof name !== 'string' || !name.startsWith('mcp__')) throw Error('请使用目录里的完整工具名。');
       return (await granted('tools.call', { name, args: lookup ? args.args : args })).result;
     } catch (err) { return reply({ error: err.message }, true); }
+  }
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
+    const result = await dispatch(params, signal);
+    return signal.aborted ? result : observe(params, result);
   });
   await server.connect(new StdioServerTransport());
 }

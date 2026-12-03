@@ -10,8 +10,6 @@ import subprocess
 import tempfile
 
 SOURCE = Path(__file__).resolve().parents[1]
-ROLES = "claude deepseek gemini glm gpt grok kimi qwen".split()
-UI_FILES = """DimensionAgent.ico THIRD_PARTY_NOTICES.txt anime-fx.js app-bridge-ui.js app-bridge.css app.js archived-work-ui.js attachment-library-ui.js boot-guard.js bot-archive-ui.js capability-status-ui.js change-diff-ui.js character-directory-example.json client-settings-ui.js cli-engine-catalog.js cli-reception-modal.css cli-reception-modal.js cli-sandbox-settings-ui.js codex-theme.css context-limits-ui.js context-usage-ui.js context-usage.css conversation-archive-ui.js conversation-archive.css conversation-services-ui.js design-polish.css dimension-bot-avatar.js dimension-bot.css dimensionagent-icon.png experience-drafts.js experience.css galgame-bgm.js galgame-stage.css galgame-stage.js galgame-voice.js global-search-ui.js group-invite-ui.js i18n-en.js i18n-en-backend.js i18n.js ui-refresh.css ui-refresh.js ui-tooltip.js group-invite.css group-message-ui.js group-relay-fx.js group-roster.js group-stream-state.js group-work-ui.js index.html living-memory-ui.js markdown-lite.js message-actions.css message-context-ui.js model-canvas-ui.js model-canvas.css model-catalog-view.js motion-fx.css motion-fx.js network-proxy-ui.js notification-inbox-ui.js p1-polish.css panels-p1.css paper-seal.js plugin-market-ui.css plugin-market-ui.js proactive-reminders-ui.js qq-bridge-settings-ui.js shared-capabilities-ui.js sidebar-state-ui.js skill-learning-ui.js splash.png startup-wordmark.png stickers.js story-theater-v3.css story-theater-v3.js studio-workstations-ui.js styles.css tarot-holo.js task-templates-ui.js task-templates.css thought-stream.js transcript-scroll.js ui-icons.js work-artifacts-dock.js work-cli-picker.js work-github-ui.js work-model-ui.js work-pet-companion.css work-pet-companion.js work-pet-detail.js work-pet-review.js work-pet-prompt-fx.js typing-fx.js work-rollup-stream.js work-roster-tree.js work-session-ui.js work-task-groups.js work-task-panel.css""".split()
 RUNTIME = "coplay-protocol.mjs cross-harness-mcp.mjs hermes-work.mjs hermes-project-checks.mjs hermes-work-session.py local-dsh-discovery.mjs plugin-host-guard.mjs plugin-host.mjs qq-bridge-sandbox.mjs".split()
 OPTIONAL_RUNTIME = "website-egress.mjs website-guide.mjs website-sandbox-proxy.mjs website-sandbox.mjs".split()
 LINUX = "dimension-desktop-helper dimension-exec-helper dimension-sandbox-root.sh dimension-software-helper dimension-userns.py dimension-workspace-root.py".split()
@@ -26,23 +24,20 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 def copy_public_ui(release_ui, dest_ui):
-    for name in UI_FILES + ["LICENSES/OpenMausBot-Apache-2.0.txt", "LICENSES/OpenMausBot-NOTICE.txt"]:
-        copy(release_ui/name,dest_ui/name)
-    reminder = dest_ui/"proactive-reminders-ui.js"
-    reminder.write_text(reminder.read_text(encoding="utf-8").replace(r"D:\\SampleProject",r"C:\\Projects\\MyApp"),encoding="utf-8")
-    for role in ROLES:
-        for name in ["default-avatars/"+role+".png", "pet-sprites/"+role+".png", "pet-sprites/"+role+"-sheet.png", "pet-sprites/"+role+"-prompt-sheet.png", "pet-sprites/"+role+"-detail.webp", "tarot-cards/"+role+".webp"]:
-            copy(release_ui/name,dest_ui/name)
-        folder = Path("gal-sprites")/("ai-"+role)
-        for f in (release_ui/folder).rglob("*.webp"):
-            copy(f,dest_ui/f.relative_to(release_ui))
-        if not (dest_ui/folder/"neutral.webp").exists():
-            raise ValueError(f"Missing portrait: {role}")
-    gemini = "gal-sprites/ai-gemini/manifest.json"
-    copy(release_ui/gemini,dest_ui/gemini)
-    for bg in ["ai-girls-group", "cafe", "classroom", "observatory", "study"]:
-        name="gal-bgs/"+bg+".webp"
-        copy(release_ui/name,dest_ui/name)
+    # Package the version-controlled client and the separately distributed Ratkin payload.
+    for asset in sorted(release_ui.rglob("*")):
+        if not asset.is_file():
+            continue
+        rel = asset.relative_to(release_ui)
+        resource = rel.parts[0] == "ratkin-assets" or (
+            rel.parts[0] == "pet-sprites" and re.fullmatch(r"(chashugu|xingren|jinyucao)(-(sheet|stand|prompt-sheet))?[.]png", asset.name))
+        if resource and asset.suffix not in {".json", ".png", ".webp"}:
+            raise ValueError(f"Unexpected Ratkin resource: {rel}")
+        if resource or (SOURCE / "ui" / rel).is_file():
+            copy(asset, dest_ui/rel)
+    for required in ["index.html", "ratkin-avatar-engine.js", "ratkin-assets/manifest.json"]:
+        if not (dest_ui/required).is_file():
+            raise ValueError(f"Missing client component: {required}")
 
 def package():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -89,14 +84,14 @@ def package():
     public={key:(prefix/path).as_posix() for key,path in {
         "backend":"native/DImensionagent-native.exe","ui":"ui","loader":"runtime/webview2/WebView2Loader.dll",
         "node":"runtime/node/node.exe","pluginHost":"runtime/plugin-host.mjs","icon":"ui/DimensionAgent.ico",
-        "splash":"ui/splash.png","desktopHelper":"linux/dimension-desktop-helper"}.items()}
-    public.update(data="data",sandboxDistribution="dimension-sandbox",desktopHomeRoot="/home/dimension")
+        "splash":"ui/splash.png"}.items()}
+    public["data"] = "data"
     (payload/"native-client.json").write_text(json.dumps(public,indent=2),encoding="utf-8")
     files=sorted(f for f in payload.rglob("*") if f.is_file())
     user_name = os.environ.get("USERNAME", "").strip()
-    local_parts = [rb"[A-Z]:[\\/]+" + re.escape(SOURCE.name).encode()]
+    local_parts = [rb"(?<![A-Za-z])[A-Z]:[\\/]+" + re.escape(SOURCE.name).encode()]
     if user_name:
-        local_parts.insert(0, rb"[A-Z]:[\\/]+Users[\\/]+" + re.escape(user_name).encode())
+        local_parts.insert(0, rb"(?<![A-Za-z])[A-Z]:[\\/]+Users[\\/]+" + re.escape(user_name).encode())
     forbidden = re.compile(
         b"(?i:(?:" + b"|".join(local_parts) + b"))|"
         rb"-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----[\r\n]+[A-Za-z0-9+/]{32}|"

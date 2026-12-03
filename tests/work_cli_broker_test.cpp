@@ -329,7 +329,7 @@ int wmain(int argc, wchar_t** argv) {
         check(ev.kind == "result" && ev.text == "任务已完成并通过验收。" && !ev.is_error,
               "DeepSeek Harness final normalized");
         check(parse_cli_json_event("hermes",
-            R"({"type":"tool_use","name":"read_file","tool_call_id":"c1","input":{"path":"D:/SampleProject/src/app.cpp"}})", ev),
+            R"({"type":"tool_use","name":"read_file","tool_call_id":"c1","input":{"path":"L:/DimensionAgent-src/src/app.cpp"}})", ev),
             "parse hermes tool_use");
         check(ev.kind == "tool_start" && ev.action_category == "read" && ev.display_verb == "阅读" && ev.display_target == "app.cpp",
               "read_file classified as 阅读 app.cpp");
@@ -704,8 +704,8 @@ int wmain(int argc, wchar_t** argv) {
 
     // 7. Bubblewrap (bwrap) sandbox path mapping, mount isolation & strict require_sandbox enforcement
     {
-        check(windows_path_to_wsl_path(fs::path(L"D:\\SampleProject\\demo"), "dimension-sandbox") ==
-              "/mnt/d/SampleProject/demo",
+        check(windows_path_to_wsl_path(fs::path(L"L:\\DimensionAgent-src\\demo"), "dimension-sandbox") ==
+              "/mnt/l/DimensionAgent-src/demo",
               "Windows drive path maps cleanly to /mnt/<drive>/...");
         check(windows_path_to_wsl_path(fs::path(L"\\\\wsl.localhost\\dimension-sandbox\\home\\dimension\\proj"), "dimension-sandbox") ==
               "/home/dimension/proj",
@@ -985,6 +985,121 @@ int wmain(int argc, wchar_t** argv) {
               wm->at("gpt-6.2-astra").as_number() == 272000.0 &&
               wm->at("gpt-6.2-sol").as_number() == 500000.0,
               "CliHarnessDescriptor::to_json exports probed nativeModelWindows accurately");
+    }
+
+    // 9. CLI subagent stream-json parsing & NormalizedCliEvent::to_json serialization
+    {
+        NormalizedCliEvent ev;
+        // 9a. Claude Code Agent tool_use
+        check(parse_cli_json_event("claude-code",
+            R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_sub_01","name":"Agent","input":{"subagent_type":"Explore","description":"Scan routing layer","prompt":"Inspect src/app.cpp routing hooks"}}]}})",
+            ev), "parse Claude Code Agent tool_use");
+        check(ev.kind == "tool_start" && ev.action_category == "subagent" &&
+              ev.subagent_id == "toolu_sub_01" &&
+              ev.subagent_role == "Explore" &&
+              ev.subagent_prompt.find("Inspect src/app.cpp") != std::string::npos,
+              "Claude Code Agent tool_use extracts subagent metadata cleanly");
+        const auto j1 = ev.to_json();
+        check(j1.at("actionCategory").as_string() == "subagent" &&
+              j1.at("subagentId").as_string() == "toolu_sub_01" &&
+              j1.at("subagentRole").as_string() == "Explore",
+              "NormalizedCliEvent::to_json includes subagent fields");
+
+        // 9b. Claude Code nested child tool_use with parent_tool_use_id
+        ev = {};
+        check(parse_cli_json_event("claude-code",
+            R"({"type":"assistant","parent_tool_use_id":"toolu_sub_01","message":{"content":[{"type":"tool_use","id":"toolu_child_01","name":"Read","input":{"file_path":"src/app.cpp"}}]}})",
+            ev), "parse Claude Code nested child tool_use");
+        check(ev.kind == "tool_start" && ev.parent_tool_call_id == "toolu_sub_01" &&
+              ev.tool_call_id == "toolu_child_01" && ev.action_category == "read",
+              "Claude Code nested child step preserves parent_tool_use_id");
+
+        // 9c. Claude Code array-typed tool_result for subagent
+        ev = {};
+        check(parse_cli_json_event("claude-code",
+            R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_sub_01","is_error":false,"content":[{"type":"text","text":"Found 3 routing hooks in app.cpp."}]}]}})",
+            ev), "parse Claude Code array-typed tool_result");
+        check(ev.kind == "tool_end" && ev.tool_call_id == "toolu_sub_01" &&
+              !ev.is_error && ev.output.find("Found 3 routing hooks") != std::string::npos,
+              "Claude Code array-typed tool_result extracts concatenated text cleanly");
+
+        // 9d. Claude Code system task_started / task_progress / task_notification
+        ev = {};
+        check(parse_cli_json_event("claude-code",
+            R"({"type":"system","subtype":"task_started","task_id":"task_99","tool_use_id":"toolu_sub_01","task_type":"Explore","description":"Audit IPC"})",
+            ev), "parse Claude Code system/task_started");
+        check(ev.kind == "subagent_event" && ev.subagent_status == "started" &&
+              ev.subagent_id == "toolu_sub_01" && ev.subagent_role == "Explore",
+              "Claude Code task_started normalizes into subagent_event");
+
+        ev = {};
+        check(parse_cli_json_event("claude-code",
+            R"({"type":"system","subtype":"task_progress","tool_use_id":"toolu_sub_01","description":"Checking desktop_host.cpp"})",
+            ev), "parse Claude Code system/task_progress");
+        check(ev.kind == "subagent_event" && ev.subagent_status == "progress" &&
+              ev.text.find("desktop_host.cpp") != std::string::npos,
+              "Claude Code task_progress normalizes into progress subagent_event");
+
+        ev = {};
+        check(parse_cli_json_event("claude-code",
+            R"({"type":"system","subtype":"task_notification","tool_use_id":"toolu_sub_01","status":"completed","summary":"IPC audit passed"})",
+            ev), "parse Claude Code system/task_notification");
+        check(ev.kind == "subagent_event" && ev.subagent_status == "completed" &&
+              ev.output.find("IPC audit passed") != std::string::npos,
+              "Claude Code task_notification normalizes into completed subagent_event");
+
+        // 9e. Codex collab_tool_call full 4 primitives (spawn_agent / send_input / wait / close_agent)
+        ev = {};
+        check(parse_cli_json_event("codex",
+            R"({"type":"item.started","item":{"id":"cx_sub_1","type":"collab_tool_call","tool":"spawn_agent","receiver_thread_ids":["thr_sec_1"],"arguments":{"nickname":"Security Auditor","agent_type":"explorer","prompt":"Check sandbox bounds"}}})",
+            ev), "parse Codex collab_tool_call spawn_agent started");
+        check(ev.kind == "tool_start" && ev.action_category == "subagent" &&
+              ev.subagent_id == "thr_sec_1" && ev.subagent_role == "Security Auditor" &&
+              ev.display_verb == "启动子智能体",
+              "Codex spawn_agent extracts receiver_thread_ids, nickname and verb");
+
+        ev = {};
+        check(parse_cli_json_event("codex",
+            R"({"type":"item.started","item":{"id":"cx_in_2","type":"collab_tool_call","tool":"send_input","receiver_thread_ids":["thr_sec_1"],"arguments":{"message":"Also verify work_cli_broker.cpp"}}})",
+            ev), "parse Codex collab_tool_call send_input");
+        check(ev.kind == "tool_start" && ev.action_category == "subagent" &&
+              ev.subagent_id == "thr_sec_1" && ev.display_verb == "向子智能体发送指令" &&
+              ev.subagent_prompt.find("work_cli_broker.cpp") != std::string::npos,
+              "Codex send_input preserves target receiver_thread_ids and message");
+
+        ev = {};
+        check(parse_cli_json_event("codex",
+            R"({"type":"item.completed","item":{"id":"cx_wait_3","type":"collab_tool_call","tool":"wait","status":"completed","agents_states":{"thr_sec_1":{"status":"completed","message":"No escape vectors found"}}}})",
+            ev), "parse Codex collab_tool_call wait completed");
+        check(ev.kind == "tool_end" && !ev.is_error && ev.display_verb == "等待子智能体" &&
+              ev.output.find("No escape vectors found") != std::string::npos,
+              "Codex wait extracts agents_states completion message");
+
+        ev = {};
+        check(parse_cli_json_event("codex",
+            R"({"type":"item.completed","item":{"id":"cx_cls_4","type":"collab_tool_call","tool":"close_agent","receiver_thread_ids":["thr_sec_1"],"status":"completed"}})",
+            ev), "parse Codex collab_tool_call close_agent");
+        check(ev.kind == "tool_end" && ev.action_category == "subagent" &&
+              ev.subagent_id == "thr_sec_1" && ev.display_verb == "关闭子智能体",
+              "Codex close_agent targets receiver_thread_ids cleanly");
+
+        // 9f. Antigravity agy step_update subagent
+        ev = {};
+        check(parse_cli_json_event("antigravity",
+            R"({"event":"step_update","step_update":{"step_index":7,"step_type":"subagent","state":"ACTIVE","tool_info":{"name":"invoke_subagent","parameters":{"role":"UI Inspector","prompt":"Verify tabs"}}}})",
+            ev), "parse Antigravity subagent step_update");
+        check(ev.kind == "tool_start" && ev.action_category == "subagent" &&
+              ev.subagent_id == "agy_step_7" && ev.subagent_role == "UI Inspector",
+              "Antigravity step_update subagent parsed with role and id");
+
+        // 9g. Hermes delegate_task tool_call
+        ev = {};
+        check(parse_cli_json_event("hermes",
+            R"({"type":"tool_call","call_id":"hm_sub_3","tool":"delegate_task","input":{"role":"Researcher","task":"Compare benchmarks"}})",
+            ev), "parse Hermes delegate_task tool_call");
+        check(ev.kind == "tool_start" && ev.action_category == "subagent" &&
+              ev.subagent_id == "hm_sub_3" && ev.subagent_role == "Researcher",
+              "Hermes delegate_task classified as subagent");
     }
     fs::remove_all(test_root, ec);
     std::cout << "work_cli_broker: " << g_checks << " checks passed\n";

@@ -18,6 +18,7 @@ const STEP_ICONS = {
   command: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.75" width="12" height="10.5" rx="1.6"/><path d="m5 6.25 2.25 1.75L5 9.75M8.5 10h2.75"/></svg>',
   search: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.25"/><path d="m10.2 10.2 3.3 3.3"/></svg>',
   notify: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M2.75 4A1.5 1.5 0 0 1 4.25 2.5h7.5a1.5 1.5 0 0 1 1.5 1.5v5.25a1.5 1.5 0 0 1-1.5 1.5H6.2L3.25 13v-2.25h-.5a1.5 1.5 0 0 1-1.5-1.5V4Z"/></svg>',
+  subagent: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="3.5" r="1.75"/><circle cx="12" cy="4.5" r="1.75"/><circle cx="12" cy="12" r="1.75"/><path d="M4 5.25v3.25a3.5 3.5 0 0 0 3.5 3.5h2.75"/><path d="M4 5.25V6a2 2 0 0 0 2 2h2.25A2 2 0 0 0 10.25 6V4.5"/></svg>',
   other: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v11M2.5 8h11"/></svg>',
   chevron: '<svg class="wrs-chev" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 6.25 3.5 3.5 3.5-3.5"/></svg>',
 };
@@ -86,6 +87,32 @@ export function classifyToolAction(toolName, rawArgs) {
     const target = String(queryVal || cleanBasename(pathVal) || parsed.url || '').slice(0, 56);
     return { category: 'search', verb, target, fileKey: '', parsed };
   }
+  if ([
+    'ratkin', 'swarm', 'subagent', 'spawn_agent', 'send_input', 'wait_agent', 'close_agent', 'resume_agent',
+    'spawn_subagent', 'invoke_subagent', 'call_subagent', 'run_subagent',
+    'sub_agent', 'agent', 'task',
+    'delegate_task', 'dispatch_agent', 'collab_tool_call', 'run_workflow',
+  ].includes(low)) {
+    let verb = (low === 'ratkin' || low === 'swarm') ? '蜂群协作' : '轻量子代理';
+    if ((low === 'ratkin' || low === 'swarm')) {
+      const act = String(parsed.action || '');
+      if (act === 'add') verb = '招募蜂群成员';
+      else if (act === 'post') verb = '蜂群留言板发言';
+      else if (act === 'wait') verb = '等待蜂群汇报';
+      else if (act === 'status') verb = '查看蜂群状态';
+      else if (act === 'kill') verb = '解散蜂群成员';
+      else if (act === 'title') verb = '命名蜂群';
+    } else if (low === 'send_input') verb = '向子智能体发送指令';
+    else if (low === 'wait_agent') verb = '等待子智能体';
+    else if (low === 'close_agent') verb = '关闭子智能体';
+    else if (low === 'resume_agent') verb = '恢复子智能体';
+    const target = Array.isArray(parsed.tasks) && parsed.tasks.length > 1
+      ? `${parsed.tasks.length} 个并行成员`
+      : (Array.isArray(parsed.ids) && parsed.ids.length
+        ? `${parsed.ids.length} 个子线程`
+        : String(parsed.name || parsed.nickname || parsed.role || parsed.agent_type || parsed.subagent_type || parsed.id || parsed.title || parsed.description || parsed.message || parsed.task || parsed.prompt || '').slice(0, 64));
+    return { category: 'subagent', verb, target, fileKey: '', parsed };
+  }
   if (['send_member_task', 'delegate_work', 'team_status', 'notify', 'message_teammate'].includes(low)) {
     const target = parsed.botName || parsed.botId
       || (Array.isArray(parsed.jobs) ? `${parsed.jobs.length} 项成员分工` : '');
@@ -107,6 +134,7 @@ export function formatBatchRollupSummary(stats, isRunning = false) {
   const readCnt = stats.readFiles.size;
   const cmdCnt = stats.commands;
   const searchCnt = stats.searches;
+  const subCnt = stats.subagents || 0;
   const notifyCnt = stats.notifications;
   const otherCnt = stats.others;
 
@@ -117,10 +145,11 @@ export function formatBatchRollupSummary(stats, isRunning = false) {
 
   if (cmdCnt > 0) primaryPair.push(`运行 ${cmdCnt} 个命令`);
 
-  if (primaryPair.length === 2 && searchCnt === 0 && notifyCnt === 0 && otherCnt === 0) {
+  if (primaryPair.length === 2 && searchCnt === 0 && subCnt === 0 && notifyCnt === 0 && otherCnt === 0) {
     return `${primaryPair[0]}和${primaryPair[1]}`;
   }
 
+  if (subCnt > 0) clauses.push(`调用 ${subCnt} 个子 Agent`);
   if (editCnt > 0) clauses.push(`已编辑 ${editCnt} 个文件`);
   if (readCnt > 0 && editCnt === 0) clauses.push(`已阅读 ${readCnt} 个文件`);
   else if (readCnt > 0 && editCnt > 0) clauses.push(`阅读 ${readCnt} 个文件`);
@@ -364,6 +393,7 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
         readFiles: new Set(),
         commands: 0,
         searches: 0,
+        subagents: 0,
         notifications: 0,
         others: 0,
         thoughts: 0,
@@ -671,6 +701,7 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
       else if (info.category === 'read') batch.stats.readFiles.add(info.fileKey || info.target);
       else if (info.category === 'command') batch.stats.commands += 1;
       else if (info.category === 'search') batch.stats.searches += 1;
+      else if (info.category === 'subagent') batch.stats.subagents += 1;
       else if (info.category === 'notify') batch.stats.notifications += 1;
       else batch.stats.others += 1;
 
@@ -769,6 +800,94 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
     }
   };
 
+  const subagentCards = new Map();
+  const formatSubDur = ms => {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    if (n < 1000) return `${Math.round(n)}ms`;
+    if (n < 60000) return `${(n / 1000).toFixed(1)}s`;
+    return `${Math.floor(n / 60000)}m ${Math.round((n % 60000) / 1000)}s`;
+  };
+  const upsertSubagentCard = (sub, onOpen) => {
+    if (!sub || !sub.id) return;
+    ensureHeaderVisible();
+    sealActiveThought();
+    sealCommentary();
+    sealCurrentBatch();
+    let card = subagentCards.get(sub.id);
+    if (!card) {
+      const btn = mk('button', 'wrs-subagent-card');
+      btn.type = 'button';
+      btn.dataset.subagentId = sub.id;
+      const dot = mk('span', 'wrs-subagent-dot');
+      const ico = mk('span', 'wrs-subagent-ico');
+      ico.innerHTML = STEP_ICONS.subagent;
+      const main = mk('span', 'wrs-subagent-main');
+      const top = mk('span', 'wrs-subagent-top');
+      const roleEl = mk('span', 'wrs-subagent-role');
+      const srcEl = mk('span', 'wrs-subagent-src');
+      const statusEl = mk('span', 'wrs-subagent-status');
+      top.append(roleEl, srcEl, statusEl);
+      const sublineEl = mk('span', 'wrs-subagent-subline');
+      main.append(top, sublineEl);
+      const cta = mk('span', 'wrs-subagent-cta', '子任务面板 ↗');
+      btn.append(dot, ico, main, cta);
+      btn.onclick = () => onOpen?.(sub.id);
+      feed.append(btn);
+      card = { btn, roleEl, srcEl, statusEl, sublineEl };
+      subagentCards.set(sub.id, card);
+    }
+    const st = sub.status || 'running';
+    card.btn.className = `wrs-subagent-card status-${st}`;
+    card.roleEl.textContent = sub.nickname || sub.role || '子智能体';
+    const typeTag = sub.agentType && sub.agentType !== 'cli' ? ` · ${sub.agentType}` : '';
+    card.srcEl.textContent = `${sub.sourceLabel || (sub.source === 'builtin' ? '内置子智能体' : (sub.source || '子智能体'))}${typeTag}`;
+    const stLabels = {
+      pending_init: '初始化中',
+      working: '工作中',
+      running: '运行中',
+      waiting: '待命',
+      completed: '已完成',
+      errored: '异常',
+      failed: '异常',
+      killed: '已解散',
+      shutdown: '已关闭',
+      cancelled: '已取消',
+    };
+    card.statusEl.textContent = stLabels[st] || '运行中';
+
+    const lastStep = Array.isArray(sub.steps) && sub.steps.length ? sub.steps[sub.steps.length - 1] : null;
+    const stepCount = Math.max(Number(sub.toolCount) || 0, Array.isArray(sub.steps) ? sub.steps.length : 0);
+    const dur = formatSubDur(sub.durationMs);
+    let line = '';
+    if (st === 'running' || st === 'working' || st === 'pending_init') {
+      if (lastStep) {
+        line = `${lastStep.verb || lastStep.toolName || '执行中'}${lastStep.target ? ` · ${lastStep.target}` : ''}`;
+      } else if (sub.progress) {
+        line = String(sub.progress).replace(/\s+/g, ' ').slice(0, 96);
+      } else if (sub.prompt) {
+        line = String(sub.prompt).replace(/\s+/g, ' ').slice(0, 96);
+      } else {
+        line = '正在执行子任务…';
+      }
+    } else if (st === 'errored' || st === 'failed' || st === 'cancelled') {
+      line = String(sub.error || (st === 'cancelled' ? '子任务已取消' : '执行异常')).replace(/\s+/g, ' ').slice(0, 96);
+    } else if (st === 'shutdown' || st === 'killed') {
+      const parts = [st === 'killed' ? '成员已解散' : '线程已关闭'];
+      if (stepCount > 0) parts.push(`${stepCount} 步操作`);
+      if (dur) parts.push(dur);
+      line = parts.join(' · ');
+    } else {
+      const parts = [];
+      if (stepCount > 0) parts.push(`${stepCount} 步操作`);
+      if (dur) parts.push(dur);
+      const preview = String(sub.text || '').replace(/\s+/g, ' ').trim().slice(0, 72);
+      if (preview) parts.push(preview);
+      line = parts.join(' · ') || '子任务已完成';
+    }
+    card.sublineEl.textContent = line;
+  };
+
   return {
     node: root,
     setActiveState,
@@ -833,6 +952,7 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
     sealCommentary,
     consumeTrailingAnswerPreview,
     upsertToolStep,
+    upsertSubagentCard,
     sealCurrentBatch,
     showProjectInstructions,
     renderBrokerEnrichment,

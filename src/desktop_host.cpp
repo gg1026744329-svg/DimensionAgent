@@ -148,7 +148,7 @@ struct Client {
     std::string active_browser_tab;
     RECT browser_bounds{0,0,0,0};
     bool browser_visible=false;
-    static constexpr std::size_t max_browser_tabs=12;
+    static constexpr std::size_t max_browser_tabs=24;
     HMODULE loader=nullptr;
     std::unique_ptr<Gdiplus::Image> wordmark;
     std::unique_ptr<Gdiplus::Image> splash;
@@ -1038,6 +1038,7 @@ struct Client {
     }
     void handle_browser_message(const Json& data,const std::string& action){
         if(action=="hello"||action=="ping"){
+            ensure_browser_env();
             post_browser_msg(Json(Json::Object{{"source","dimension-browser"},{"action","ready"},{"native",true}}));
             return;
         }
@@ -1081,6 +1082,9 @@ struct Client {
                 if(want_activate)active_browser_tab=id;
                 create_browser_tab_controller(id);
             }else if(it->second){
+                const auto act=data.find("activate");
+                const bool want_activate=(act&&act->is_bool())?act->as_bool():(action=="navigate");
+                if(want_activate)active_browser_tab=id;
                 it->second->pending_url=wurl;
                 if(it->second->webview){
                     it->second->loading=true;
@@ -1379,6 +1383,7 @@ struct Client {
                                     splash.reset();
                                     release_splash_surface();
                                     if(controller)controller->put_IsVisible(!IsIconic(window));
+                                    sync_browser_layout();
                                     InvalidateRect(window,nullptr,TRUE);notify_state();
                                     const auto injected=Json(Json::Object{{"source","dimension-settings"},{"action","hello"},
                                         {"language",pref_language},{"theme",pref_theme},{"petQuality",pref_pet_quality},

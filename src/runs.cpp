@@ -2854,11 +2854,13 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
                     std::string executor_pause;
                 };
                 std::vector<ParallelSlot> batch;
-                for (std::size_t k = call_index; k < reply.tool_calls.size() && batch.size() < 8; ++k) {
+                for (std::size_t k = call_index; k < reply.tool_calls.size() && batch.size() < 16; ++k) {
                     const auto& cand = reply.tool_calls[k];
                     if (cand.name == "task_finish" || (options_.enable_progress_tools && is_progress_tool(cand.name)) ||
                         !tool_names.contains(cand.name)) break;
-                    if (!callbacks_.is_read_only_tool || !callbacks_.is_read_only_tool(cand.name)) break;
+                    const bool parallel_ok = (callbacks_.is_read_only_tool && callbacks_.is_read_only_tool(cand.name))
+                        || cand.name == "subagent";
+                    if (!parallel_ok) break;
                     std::string fp;
                     try { fp = cand.name + "\n" + Json::parse(cand.arguments).dump(); }
                     catch (...) { break; }

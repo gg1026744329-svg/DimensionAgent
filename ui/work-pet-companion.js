@@ -28,6 +28,8 @@ const SHEET_FRAME_W = 64;
 const SHEET_FRAME_H = 80;
 const SHEET_FRAME_COUNT = 10;
 
+const PET_SKIN_STORAGE_KEY = 'dimension.workPet.skin.v1';
+
 const BUILTIN_SPRITE_KEYS = new Set([
   'claude',
   'deepseek',
@@ -37,6 +39,16 @@ const BUILTIN_SPRITE_KEYS = new Set([
   'grok',
   'kimi',
   'qwen',
+  'chashugu',
+  'xingren',
+  'jinyucao',
+]);
+
+const RATKIN_PET_SKINS = Object.freeze([
+  { key: '', label: '默认像素小人' },
+  { key: 'chashugu', label: '茶树菇' },
+  { key: 'xingren', label: '杏仁' },
+  { key: 'jinyucao', label: '金鱼草' },
 ]);
 
 /* ── 1. 单色像素风 Inline SVG 图标库（彻底杜绝任何廉价彩色系统 Emoji） ── */
@@ -184,6 +196,8 @@ const MOOD_TABLE = Object.freeze({
   jump:   { key: 'jump',   frame: 9, icon: 'notes',    cls: 'mood-jump' },
 });
 
+// The Ratkin mood sheets use profile or rear views for these four expressions.
+const RATKIN_FRONT_FRAMES = Object.freeze({ wink: 5, ponder: 0, sleepy: 0, wave: 1 });
 const MOOD_CLASSES = Object.values(MOOD_TABLE).map(m => m.cls);
 
 const IDLE_MOODS_COMPACT = [
@@ -1282,6 +1296,9 @@ export function createWorkPetCompanion({
   petBtn.className = 'wpet-item wpet-pullup is-active mood-idle';
   petBtn.setAttribute('aria-pressed', 'false');
 
+  let advisorSlot = null;
+  let advisorHop = null;
+
   const moodBubbleEl = document.createElement('span');
   moodBubbleEl.className = 'wpet-mood-bubble wpet-mood-badge';
   moodBubbleEl.setAttribute('aria-hidden', 'true');
@@ -1331,9 +1348,53 @@ export function createWorkPetCompanion({
   sendBtn.disabled = true;
   sendBtn.innerHTML = SEND_ARROW_SVG;
 
+  let selectedSkinKey = '';
+  try {
+    const savedSkin = localStorage.getItem(PET_SKIN_STORAGE_KEY);
+    if (savedSkin && BUILTIN_SPRITE_KEYS.has(savedSkin)) selectedSkinKey = savedSkin;
+  } catch {}
+
   inputBarEl.append(inputEl, sendBtn);
   popoverEl.append(messagesEl, inputBarEl);
   hostEl.append(perchEl, popoverEl);
+
+  function resolveEffectiveSpriteKey(bot) {
+    if (selectedSkinKey && BUILTIN_SPRITE_KEYS.has(selectedSkinKey)) return selectedSkinKey;
+    return resolveBuiltinSpriteKey(bot);
+  }
+
+  function setSkinKey(nextKey = '') {
+    const key = String(nextKey || '');
+    const clean = BUILTIN_SPRITE_KEYS.has(key) ? key : '';
+    const changed = clean !== selectedSkinKey;
+    selectedSkinKey = clean;
+    try { localStorage.setItem(PET_SKIN_STORAGE_KEY, clean); } catch {}
+    lastRenderedBotKey = '';
+    const botObj = findBotObject(ensureSelectedBotId());
+    applyPetVisual(botObj, { animateSwap: changed });
+    try {
+      window.dispatchEvent(new CustomEvent('dimension-pet-skin', { detail: { skinKey: selectedSkinKey } }));
+    } catch {}
+    return selectedSkinKey;
+  }
+
+  function getAdvisorInfo() {
+    const botObj = findBotObject(ensureSelectedBotId());
+    const defaultKey = resolveBuiltinSpriteKey(botObj) || 'claude';
+    const effKey = resolveEffectiveSpriteKey(botObj) || defaultKey;
+    const ratMeta = RATKIN_PET_SKINS.find(s => s.key === selectedSkinKey);
+    return {
+      skinKey: selectedSkinKey,
+      effectiveKey: effKey,
+      sheetUrl: (!lastBaseSheetSingle && lastBaseSheetUrl) || getBuiltinSheetUrl(effKey),
+      defaultKey,
+      name: ratMeta?.key ? ratMeta.label : selectedSkinKey === 'gemini' ? 'Gemini' : (botObj?.name || '像素小人'),
+      defaultName: botObj?.name || '像素小人',
+      portraitUrl: getBuiltinPortraitUrl(effKey),
+      defaultPortraitUrl: getBuiltinPortraitUrl(defaultKey),
+      isOpen: popoverOpen,
+    };
+  }
 
   let lastBaseSheetUrl = '';
   let lastBaseSheetSingle = false;
@@ -1343,7 +1404,7 @@ export function createWorkPetCompanion({
     perchEl,
     petBtn,
     sheetEl,
-    getSpriteKey: () => resolveBuiltinSpriteKey(findBotObject(ensureSelectedBotId())),
+    getSpriteKey: () => resolveEffectiveSpriteKey(findBotObject(ensureSelectedBotId())),
     onSpriteFrame: index => detailView.setFrame(10 + index),
     restoreBaseSheet: () => {
       detailView.setFrame(MOOD_TABLE[currentMoodKey]?.frame || 0);
@@ -1371,12 +1432,12 @@ export function createWorkPetCompanion({
       else { applyMood('idle', { showBadge: false }); scheduleNextIdleMood(); }
     },
   });
-  async function deliverDraft(ticket, text, token) {
-    if (!review.safe(ticket)) { promptDirector.abort(token); review.park(ticket, text); return false; }
+  async function deliverDraft(ticket, text, token, notes = []) {
+    if (!review.safe(ticket)) { promptDirector.abort(token); review.park(ticket, text, notes); return false; }
     const landed = await promptDirector.finishAndDeliver(text, token);
     if (destroyed) return false;
-    if (landed) return review.deliver(ticket, text);
-    review.park(ticket, text); return false;
+    if (landed) return review.deliver(ticket, text, notes);
+    review.park(ticket, text, notes); return false;
   }
 
   function hideMoodBadge() {
@@ -1415,6 +1476,12 @@ export function createWorkPetCompanion({
     }
   }
 
+  function syncMoodFrame() {
+    const mood = MOOD_TABLE[currentMoodKey] || MOOD_TABLE.idle;
+    const frontFrame = selectedSkinKey ? RATKIN_FRONT_FRAMES[mood.key] : undefined;
+    sheetEl.style.setProperty('--wpet-frame', String(frontFrame ?? mood.frame));
+  }
+
   function applyMood(moodKey, { iconOverride, showBadge = true, persistentBadge = false, durationMs = BADGE_DEFAULT_DURATION_MS } = {}) {
     if (destroyed || (holdingTranslation && moodKey !== 'proud')) return;
     if (promptDirector.isActing() && !persistentBadge) return;
@@ -1422,7 +1489,7 @@ export function createWorkPetCompanion({
     currentMoodKey = spec.key;
 
     petBtn.dataset.mood = spec.key;
-    sheetEl.style.setProperty('--wpet-frame', String(spec.frame));
+    syncMoodFrame();
     if (!promptDirector.isActing()) detailView.setFrame(spec.frame);
 
     petBtn.classList.remove(...MOOD_CLASSES);
@@ -1668,6 +1735,59 @@ export function createWorkPetCompanion({
     }
   }
 
+  function setAdvisorSlot(slot, previousRect) {
+    if (destroyed || slot === advisorSlot) return;
+    const wasDocked = Boolean(advisorSlot);
+    const from = advisorHop?.getBoundingClientRect() || previousRect || petBtn.getBoundingClientRect();
+    advisorHop?.remove();
+    advisorHop = null;
+    petBtn.classList.remove('is-hive-hopping');
+    const hadFocus = document.activeElement === petBtn;
+    advisorSlot = slot;
+    perchEl.classList.toggle('has-hive-advisor', Boolean(slot));
+    petBtn.classList.toggle('is-hive-docked', Boolean(slot));
+    (slot || perchEl).prepend(petBtn);
+    if (hadFocus) petBtn.focus({ preventScroll: true });
+    if (popoverOpen) scheduleArrowUpdate();
+    if (wasDocked === Boolean(slot) || !from.width || !from.height ||
+        document.documentElement.dataset.motion === 'off' || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+    const to = petBtn.getBoundingClientRect();
+    if (!to.width || !to.height) return;
+    const ghost = sheetEl.cloneNode(true);
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.classList.add('wpet-hive-hop');
+    if (!promptDirector.isActing() && !ghost.classList.contains('has-detail-atlas')) {
+      ghost.style.setProperty('--wpet-frame', '9');
+    }
+    const originalCanvas = sheetEl.querySelector('canvas');
+    if (originalCanvas?.width && originalCanvas.height) {
+      const copy = ghost.querySelector('canvas');
+      copy?.getContext('2d')?.drawImage(originalCanvas, 0, 0);
+    }
+    const startX = from.left + from.width / 2 - 32;
+    const startY = from.bottom - 80;
+    const dx = to.left + to.width / 2 - 32 - startX;
+    const dy = to.bottom - 80 - startY;
+    ghost.style.left = startX + 'px';
+    ghost.style.top = startY + 'px';
+    document.body.append(ghost);
+    advisorHop = ghost;
+    petBtn.classList.add('is-hive-hopping');
+    const height = Math.min(85, Math.max(26, Math.hypot(dx, dy) * .16));
+    const flight = ghost.animate([
+      { transform: 'translate(0, 0)' },
+      { transform: `translate(${dx * .46}px, ${dy * .46 - height}px)`, offset: .46 },
+      { transform: `translate(${dx}px, ${dy}px)` },
+    ], { duration: 440, easing: 'ease-in-out' });
+    flight.onfinish = () => {
+      if (advisorHop !== ghost) return;
+      ghost.remove();
+      advisorHop = null;
+      petBtn.classList.remove('is-hive-hopping');
+    };
+  }
+
   function updateArrowPosition() {
     if (destroyed || !popoverOpen || popoverEl.hidden) return;
     const vw = window.innerWidth || 1280;
@@ -1686,7 +1806,7 @@ export function createWorkPetCompanion({
     const petCenterX = petRect.left + petRect.width / 2;
     let petVisualTop = petRect.top;
     let petVisualBottom = petRect.bottom;
-    if (dockState.mode === 'edge' && hostRect.width > 0) {
+    if (!advisorSlot && dockState.mode === 'edge' && hostRect.width > 0) {
       petVisualBottom = hostRect.top + 1;
       petVisualTop = petVisualBottom - PET_FULL_H;
     } else {
@@ -1760,10 +1880,12 @@ export function createWorkPetCompanion({
     const bot = botObj || { id: ensureSelectedBotId(), name: ensureSelectedBotId() };
     const botId = String(bot.id || ensureSelectedBotId()).trim();
     const botName = String(bot.name || botId).trim();
-    const spriteKey = resolveBuiltinSpriteKey(bot);
+    const spriteKey = resolveEffectiveSpriteKey(bot);
     const customAvatarUrl = spriteKey ? '' : resolveCustomAvatarUrl(bot);
-    detailView.setActor(spriteKey, document.documentElement.dataset.petQuality || 'pixel');
-    const visualKey = `${botId}\u0000${botName}\u0000${spriteKey}\u0000${customAvatarUrl}`;
+    const isRatkinSkin = selectedSkinKey !== '';
+    syncMoodFrame();
+    detailView.setActor(isRatkinSkin ? '' : spriteKey, document.documentElement.dataset.petQuality || 'pixel');
+    const visualKey = `${botId}\u0000${botName}\u0000${selectedSkinKey}\u0000${spriteKey}\u0000${customAvatarUrl}`;
 
     petBtn.dataset.botId = botId;
     petBtn.dataset.spriteKey = spriteKey || 'custom';
@@ -1870,6 +1992,7 @@ export function createWorkPetCompanion({
 
     applyPetVisual(botObj, { animateSwap: false });
     syncPetStates();
+    review.select();
     if (popoverOpen) {
       scheduleArrowUpdate();
     }
@@ -1890,6 +2013,7 @@ export function createWorkPetCompanion({
     const botObj = findBotObject(cleanId);
     applyPetVisual(botObj, { animateSwap: changed });
     syncPetStates();
+    review.select();
 
     if (notify) {
       notifyBotChange(cleanId);
@@ -2117,7 +2241,7 @@ export function createWorkPetCompanion({
     btnEl.innerHTML = DRAFT_SPINNER_SVG;
     btnEl.dataset.dimTip = '正在书写提示词…';
 
-    const slice = Array.isArray(list) ? list.slice(0, msgIndex + 1) : [];
+    const slice = Array.isArray(list) ? list.filter((message, index) => index <= msgIndex || message?.role === 'user') : [];
     const messagesPayload = [];
     for (const item of slice) {
       if (!item || isTransientErrorMessage(item)) continue;
@@ -2143,7 +2267,7 @@ export function createWorkPetCompanion({
         body: JSON.stringify({
           ...(botId ? { botId } : {}),
           ...(rid ? { runId: rid } : {}),
-          messages: messagesPayload,
+          messages: messagesPayload, reviewDraft: true,
           requirements: review.requirements(), adaptModel: review.adapted(), workBotId: getWorkBot?.(),
           anchorText: cleanAnchor,
         }),
@@ -2155,7 +2279,7 @@ export function createWorkPetCompanion({
       }
 
       // 完稿后转身投纸，随后在输入框呈现草稿。
-      const inserted = await deliverDraft(ticket, prompt, promptSeq);
+      const inserted = await deliverDraft(ticket, prompt, promptSeq, Array.isArray(data.review) ? data.review : []);
 
       if (!destroyed && btnEl.isConnected) {
         btnEl.classList.remove('is-loading');
@@ -2654,7 +2778,7 @@ export function createWorkPetCompanion({
 
   /* ── 自由拖拽状态机 + 点击/双击事件绑定 ── */
   const onPetPointerDown = event => {
-    if (destroyed) return;
+    if (destroyed || advisorSlot) return;
     if (event.button !== undefined && event.button !== 0) return;
     clearSettleTimers();
     const petRect = petBtn.getBoundingClientRect();
@@ -2827,6 +2951,7 @@ export function createWorkPetCompanion({
   };
 
   const onPetDblClick = event => {
+    if (advisorSlot) return;
     if (destroyed) return;
     if (dockState.mode === 'edge' && (dockState.ratio === null || dockState.ratio === undefined)) {
       return;
@@ -2918,10 +3043,10 @@ export function createWorkPetCompanion({
     if (destroyed || !popoverOpen) return;
     const path = typeof event.composedPath === 'function' ? event.composedPath() : null;
     if (path) {
-      if (path.includes(popoverEl) || path.includes(perchEl)) return;
+      if (path.includes(popoverEl) || path.includes(perchEl) || path.includes(petBtn)) return;
     } else {
       const target = event.target;
-      if (target && (popoverEl.contains(target) || perchEl.contains(target))) return;
+      if (target && (popoverEl.contains(target) || perchEl.contains(target) || petBtn.contains(target))) return;
     }
     close();
   };
@@ -3025,6 +3150,8 @@ export function createWorkPetCompanion({
     review.destroy();
     detailView.destroy();
     promptDirector.destroy();
+    advisorHop?.remove();
+    petBtn.remove();
     perchEl.remove();
     popoverEl.remove();
     runCache.clear();
@@ -3046,6 +3173,10 @@ export function createWorkPetCompanion({
       const seqToken = promptDirector.beginWriting();
       return deliverDraft(review.take(), promptText, seqToken);
     },
+    getSkinKey: () => selectedSkinKey,
+    setSkinKey,
+    getAdvisorInfo,
+    setAdvisorSlot,
     getPromptFxState: () => promptDirector.getState(),
     destroy,
   };

@@ -24,6 +24,14 @@ const STATUS_LABELS = {
 };
 
 const TOOL_LABELS = {
+  subagent: '轻量子代理',
+  Ratkin: '鼠族协作',
+  swarm: '蜂群协作',
+  spawn_agent: '启动子智能体',
+  send_input: '向子智能体发送指令',
+  wait_agent: '等待子智能体完成',
+  close_agent: '关闭子智能体',
+  spawn_subagent: '调用子 Agent',
   delegate_work: '并行分派子任务',
   team_status: '汇总子任务进度与结论',
   delegate_app: '调用应用生成图片',
@@ -190,6 +198,40 @@ function summarizeToolTarget(toolName, rawArgs) {
   try {
     const parsed = typeof rawArgs === 'string' ? JSON.parse(rawArgs) : rawArgs;
     if (!parsed || typeof parsed !== 'object') return '';
+    if (toolName === 'spawn_agent') {
+      const nick = parsed.nickname || parsed.agent_type || '';
+      const msg = String(parsed.message || parsed.prompt || '').slice(0, 48);
+      return [nick, msg].filter(Boolean).join(' · ') || '独立子线程';
+    }
+    if (toolName === 'send_input') {
+      const target = parsed.id || '';
+      const msg = String(parsed.message || '').slice(0, 48);
+      return [target, msg].filter(Boolean).join(' ← ') || '追加指令';
+    }
+    if (toolName === 'wait_agent') {
+      const ids = Array.isArray(parsed.ids) ? parsed.ids : (parsed.id ? [parsed.id] : []);
+      return ids.length ? `等待 ${ids.length} 个子智能体` : '等待子智能体';
+    }
+    if (toolName === 'close_agent') {
+      return String(parsed.id || '子智能体').slice(0, 48);
+    }
+    if (toolName === 'subagent') {
+      return String(parsed.role || parsed.mode || parsed.prompt || '轻量子代理').slice(0, 64);
+    }
+    if (toolName === 'Ratkin' || toolName === 'swarm') {
+      const act = String(parsed.action || '');
+      const actMap = { add: '招募成员', post: '留言板发言', wait: '等待蜂群汇报', status: '查看蜂群状态', kill: '解散成员', title: '命名蜂群' };
+      const detail = Array.isArray(parsed.tasks) && parsed.tasks.length > 1
+        ? `${parsed.name || 'worker'} × ${parsed.tasks.length}`
+        : String(parsed.name || parsed.title || parsed.message || '').slice(0, 48);
+      return `${actMap[act] || act}${detail ? ` · ${detail}` : ''}`;
+    }
+    if (toolName === 'spawn_subagent') {
+      if (Array.isArray(parsed.tasks) && parsed.tasks.length > 1) {
+        return `${parsed.tasks.length} 个并行子 Agent`;
+      }
+      return String(parsed.role || parsed.task || '独立子任务').slice(0, 64);
+    }
     if (toolName === 'delegate_work' && Array.isArray(parsed.jobs)) {
       return `${parsed.jobs.length} 项并行分工`;
     }
@@ -232,7 +274,8 @@ function summarizeToolTarget(toolName, rawArgs) {
 function decorateToolForRollup(tool) {
   if (!tool || typeof tool !== 'object') return tool;
   const name = String(tool.name || '');
-  if (!name.startsWith('browser_') && name !== 'win_host_inspect') return tool;
+  const isSubTool = ['subagent', 'Ratkin', 'swarm', 'spawn_agent', 'send_input', 'wait_agent', 'close_agent', 'spawn_subagent'].includes(name);
+  if (!name.startsWith('browser_') && name !== 'win_host_inspect' && !isSubTool) return tool;
   const displayVerb = TOOL_LABELS[name] || name;
   const displayTarget = summarizeToolTarget(name, tool.args);
   let baseArgs = {};
@@ -248,7 +291,7 @@ function decorateToolForRollup(tool) {
     ...tool,
     args: JSON.stringify({
       ...baseArgs,
-      __actionCategory: name === 'win_host_inspect' ? 'read' : 'search',
+      __actionCategory: isSubTool ? 'subagent' : (name === 'win_host_inspect' ? 'read' : 'search'),
       __displayVerb: displayVerb,
       __displayTarget: displayTarget,
     }),
@@ -710,6 +753,159 @@ function createClaudeSoloThreadView(run, {
     }
   };
 
+  const subagentOrder = [];
+  const subagentStates = new Map();
+  const subagentParentCalls = new Set();
+  const swarmBoardPosts = [];
+  let swarmBoardTitle = '';
+  const recordSubagentEvent = (sub, ts) => {
+    if (!sub || typeof sub !== 'object') return;
+    if (String(sub.phase || '') === 'board') {
+      if (sub.boardTitle) swarmBoardTitle = String(sub.boardTitle);
+      const bp = sub.boardPost;
+      if (bp && typeof bp === 'object' && bp.message) {
+        const pid = String(bp.id || `post-${bp.seq || swarmBoardPosts.length + 1}`);
+        if (!swarmBoardPosts.some(x => x.id === pid)) {
+          swarmBoardPosts.push({ ...bp, id: pid });
+          if (swarmBoardPosts.length > 200) swarmBoardPosts.shift();
+        }
+      }
+      return;
+    }
+    const id = String(sub.subagentId || sub.agentId || sub.id || '').trim();
+    if (!id) return;
+    if (sub.parentCallId) subagentParentCalls.add(String(sub.parentCallId));
+    let cur = subagentStates.get(id);
+    if (!cur) {
+      cur = {
+        id,
+        runId: String(sub.runId || run.id || ''),
+        parentCallId: String(sub.parentCallId || ''),
+        kind: String(sub.kind || 'subagent'),
+        rosterName: String(sub.rosterName || ''),
+        workspaceMode: String(sub.workspaceMode || 'inherit'),
+        worktreeBranch: String(sub.worktreeBranch || ''),
+        worktreePath: String(sub.worktreePath || ''),
+        nickname: String(sub.nickname || sub.role || '子智能体'),
+        role: String(sub.nickname || sub.role || '子智能体'),
+        agentType: String(sub.agentType || sub.mode || 'default'),
+        source: String(sub.source || 'builtin'),
+        sourceLabel: String(sub.sourceLabel || ''),
+        mode: String(sub.agentType || sub.mode || 'default'),
+        model: String(sub.model || ''),
+        forkContext: Boolean(sub.forkContext),
+        interactive: sub.interactive !== undefined ? Boolean(sub.interactive) : (String(sub.source || 'builtin') === 'builtin'),
+        prompt: String(sub.prompt || ''),
+        status: String(sub.status || (sub.kind === 'swarm' ? 'working' : 'running')),
+        progress: '',
+        text: '',
+        error: '',
+        durationMs: Number(sub.durationMs) || 0,
+        toolCount: Number(sub.toolCount) || 0,
+        turnCount: Number(sub.turnCount || sub.roundCount) || 1,
+        artifacts: [],
+        inputs: [],
+        steps: [],
+        stepIndex: new Map(),
+      };
+      subagentStates.set(id, cur);
+      subagentOrder.push(id);
+    }
+    if (sub.runId) cur.runId = String(sub.runId);
+    if (sub.kind) cur.kind = String(sub.kind);
+    if (sub.rosterName) cur.rosterName = String(sub.rosterName);
+    if (sub.workspaceMode) cur.workspaceMode = String(sub.workspaceMode);
+    if (sub.worktreeBranch) cur.worktreeBranch = String(sub.worktreeBranch);
+    if (sub.worktreePath) cur.worktreePath = String(sub.worktreePath);
+    if (sub.parentCallId) cur.parentCallId = String(sub.parentCallId);
+    if (sub.nickname || sub.role) {
+      const nick = String(sub.nickname || sub.role);
+      cur.nickname = nick;
+      cur.role = nick;
+    }
+    if (sub.agentType) {
+      cur.agentType = String(sub.agentType);
+      cur.mode = cur.agentType;
+    } else if (sub.mode) {
+      cur.mode = String(sub.mode);
+    }
+    if (sub.source) cur.source = String(sub.source);
+    if (sub.sourceLabel) cur.sourceLabel = String(sub.sourceLabel);
+    if (sub.model) cur.model = String(sub.model);
+    if (typeof sub.forkContext === 'boolean') cur.forkContext = sub.forkContext;
+    if (typeof sub.interactive === 'boolean') cur.interactive = sub.interactive;
+    if (sub.prompt && (!cur.prompt || sub.prompt.length >= cur.prompt.length)) cur.prompt = String(sub.prompt);
+    if (Number.isFinite(Number(sub.durationMs)) && Number(sub.durationMs) > 0) cur.durationMs = Number(sub.durationMs);
+    if (Number.isFinite(Number(sub.toolCount)) && Number(sub.toolCount) > cur.toolCount) cur.toolCount = Number(sub.toolCount);
+    if (Number.isFinite(Number(sub.turnCount)) && Number(sub.turnCount) > cur.turnCount) cur.turnCount = Number(sub.turnCount);
+
+    const phase = String(sub.phase || '');
+    if (phase === 'started') {
+      if (cur.status !== 'completed' && cur.status !== 'errored' && cur.status !== 'failed' && cur.status !== 'shutdown') cur.status = 'running';
+    } else if (phase === 'input') {
+      cur.status = 'running';
+      cur.error = '';
+      const msg = String(sub.inputMessage || sub.message || '').trim();
+      if (msg) cur.inputs.push({ message: msg, fromUser: Boolean(sub.fromUser), turn: cur.turnCount });
+    } else if (phase === 'progress') {
+      if (sub.progress) cur.progress = String(sub.progress);
+      if (cur.status !== 'completed' && cur.status !== 'errored' && cur.status !== 'failed' && cur.status !== 'shutdown') cur.status = 'running';
+    } else if (phase === 'step' && sub.step && typeof sub.step === 'object') {
+      const st = sub.step;
+      const stepId = String(st.id || `step-${cur.steps.length + 1}`);
+      const ex = cur.stepIndex.get(stepId);
+      if (ex) {
+        if (st.toolName) ex.toolName = String(st.toolName);
+        if (st.actionCategory) ex.actionCategory = String(st.actionCategory);
+        if (st.verb) ex.verb = String(st.verb);
+        if (st.target) ex.target = String(st.target);
+        if (st.status) ex.status = String(st.status);
+        if (st.output) ex.output = String(st.output);
+        if (typeof st.isError === 'boolean') ex.isError = st.isError;
+      } else {
+        const rec = {
+          id: stepId,
+          kind: String(st.kind || 'tool_start'),
+          toolName: String(st.toolName || ''),
+          actionCategory: String(st.actionCategory || 'tool'),
+          verb: String(st.verb || '执行操作'),
+          target: String(st.target || st.toolName || ''),
+          status: String(st.status || (st.kind === 'tool_end' ? (st.isError ? 'failed' : 'completed') : 'running')),
+          output: String(st.output || ''),
+          isError: Boolean(st.isError),
+        };
+        cur.steps.push(rec);
+        cur.stepIndex.set(stepId, rec);
+        if (cur.steps.length > 120) {
+          const dropped = cur.steps.shift();
+          if (dropped) cur.stepIndex.delete(dropped.id);
+        }
+      }
+      if (cur.steps.length > cur.toolCount) cur.toolCount = cur.steps.length;
+    } else if (phase === 'completed') {
+      cur.status = String(sub.status || (cur.kind === 'swarm' ? 'waiting' : 'completed'));
+      if (sub.text) cur.text = String(sub.text);
+      cur.error = '';
+    } else if (phase === 'closed') {
+      cur.status = String(sub.status || (cur.kind === 'swarm' ? 'killed' : 'shutdown'));
+      cur.interactive = false;
+    } else if (phase === 'failed') {
+      cur.status = sub.status === 'cancelled' ? 'cancelled' : 'errored';
+      if (sub.error) cur.error = String(sub.error);
+      if (sub.text && !cur.text) cur.text = String(sub.text);
+    } else if (sub.status) {
+      cur.status = String(sub.status);
+      if (cur.status === 'shutdown' || cur.status === 'killed') cur.interactive = false;
+    }
+    if (Array.isArray(sub.artifacts)) {
+      for (const a of sub.artifacts) {
+        const s = String(a || '').trim();
+        if (s && !cur.artifacts.includes(s)) cur.artifacts.push(s);
+      }
+    }
+    ensureRollup(ts).upsertSubagentCard(cur, targetId => dock?.openSubagents?.(targetId));
+  };
+
   const accept = event => {
     if (!Number.isSafeInteger(event.seq) || event.seq <= lastSeq) return false;
     changeTranscript(transcript, () => {
@@ -726,16 +922,22 @@ function createClaudeSoloThreadView(run, {
       } else if (event.kind === 'broker-enriched' && event.broker) {
         direct = Boolean(event.broker.directDispatch); engine = event.broker.engineName || event.broker.engineId;
         if (!direct) ensureRollup(event.ts).renderBrokerEnrichment(event.broker);
+      } else if (event.kind === 'subagent' && event.subagent) {
+        recordSubagentEvent(event.subagent, event.ts);
       } else if (event.kind === 'cli-step' && event.step) {
         const rStream = ensureRollup(event.ts);
         const s = event.step;
-        if (s.kind === 'thinking') {
+        if (s.parentToolCallId || s.kind === 'subagent_event') {
+          // 子 Agent 内部步骤与通知已归档到右侧「子任务」面板，不在主线对话流重复刷屏
+        } else if (s.kind === 'thinking') {
           rStream.pushThinking(s.text);
         } else if (s.kind === 'commentary') {
           rStream.pushCommentaryDelta(s.text, direct);
         } else if (s.kind === 'tool_start' || s.kind === 'tool_end') {
           const stepStatus = s.kind === 'tool_start' ? 'running' : (s.isError ? 'failed' : 'completed');
-          if (!recordWebTool(s.toolName, s.toolCallId, s.args, s.output, stepStatus, event.ts, false)) {
+          if (s.actionCategory === 'subagent') {
+            // CLI 子 Agent 顶层调用已由标准化 subagent 卡片与子任务面板承载
+          } else if (!recordWebTool(s.toolName, s.toolCallId, s.args, s.output, stepStatus, event.ts, false)) {
             rStream.upsertToolStep({
               name: s.toolName,
               callId: s.toolCallId,
@@ -770,6 +972,8 @@ function createClaudeSoloThreadView(run, {
       } else if (event.kind === 'tool' && event.tool) {
         const t = event.tool;
         if (t.name === 'dispatch_native_cli' || t.name === 'ask_user_choice') {
+          ensureRollup(event.ts);
+        } else if ((t.name === 'subagent' || t.name === 'spawn_subagent' || t.name === 'spawn_agent') && t.callId && subagentParentCalls.has(t.callId)) {
           ensureRollup(event.ts);
         } else if (!recordWebTool(t.name, t.callId, t.args, t.result, t.status, event.ts, true)) {
           ensureRollup(event.ts).upsertToolStep(decorateToolForRollup(t), event.taskId || run.id);
@@ -875,6 +1079,12 @@ function createClaudeSoloThreadView(run, {
             }
           }
         }
+        const eventSeq = event.sourceRef?.eventSeq;
+        if (isTerminalFailure && eventSeq && event.canExplainResult) {
+          window.dispatchEvent(new CustomEvent('dimension:cli-reply-complete', {
+            detail: { run: run.id, id: 'event:' + eventSeq, eventSeq },
+          }));
+        }
         if (!isTerminalFailure && direct && callId && event.text) {
           window.dispatchEvent(new CustomEvent('dimension:cli-reply-complete', { detail: { run: run.id, id: callId } }));
         }
@@ -935,6 +1145,17 @@ function createClaudeSoloThreadView(run, {
     setConnected: val => { connected = val; update(status); },
     setHandoffAvailable: () => {},
     advanceCursor: seq => { if (Number.isSafeInteger(seq)) lastSeq = Math.max(lastSeq, seq); },
+    getSubagents: () => subagentOrder.map(id => {
+      const s = subagentStates.get(id);
+      if (!s) return null;
+      return {
+        ...s,
+        subagentId: s.id,
+        steps: s.steps.map(st => ({ ...st })),
+        artifacts: [...s.artifacts],
+      };
+    }).filter(Boolean),
+    getSwarmBoard: () => ({ title: swarmBoardTitle, posts: swarmBoardPosts.map(p => ({ ...p })) }),
     dispose: () => {
       if (liveArtTimer) { clearTimeout(liveArtTimer); liveArtTimer = null; }
       viewAbort.abort();
@@ -1389,6 +1610,10 @@ export function createWorkSessionUi({
       fresh.advanceCursor(record.lastSeq);
       fresh.update(record.status);
       setRootView(id, fresh);
+      if (id === focusedRootId && !newThreadMode) {
+        const b = fresh.getSwarmBoard?.() || { title: '', posts: [] };
+        dock?.setSubagents?.(fresh.getSubagents?.() || [], { runId: id, board: b.posts, boardTitle: b.title });
+      }
       streams.get(id)?.close();
       streams.delete(id);
       connectStream(record);
@@ -1471,7 +1696,7 @@ export function createWorkSessionUi({
     };
   };
 
-  const STAGE_SYNC_IMMEDIATE = new Set(['run-state', 'team', 'result', 'team-result', 'answer', 'input', 'approval', 'error', 'choice-prompt', 'browser-sync']);
+  const STAGE_SYNC_IMMEDIATE = new Set(['run-state', 'team', 'result', 'team-result', 'answer', 'input', 'approval', 'error', 'choice-prompt', 'browser-sync', 'subagent']);
   const STAGE_SYNC_MIN_GAP_MS = 150;
   let stageSyncRaf = 0;
   let stageSyncTimer = 0;
@@ -1488,11 +1713,38 @@ export function createWorkSessionUi({
     if (event.kind === 'blueprint-started' && event.canvasId && event.canvasRunId) {
       void dock?.attachCanvasRun?.(event.canvasId, event.canvasRunId, { reveal: true });
     }
+    if (event.kind === 'subagent' && event.subagent && record.id === focusedRootId && !newThreadMode) {
+      const ph = event.subagent.phase;
+      dock?.upsertSubagentEvent?.(event.subagent, { autoReveal: ph === 'started' || ph === 'board' });
+    }
+    if (event.kind === 'browser-sync' && event.url) {
+      dock?.syncAgentBrowser?.({
+        url: event.url,
+        title: event.title || '',
+        autoReveal: true,
+      });
+    } else if (event.kind === 'tool' && event.tool?.status === 'completed' && String(event.tool?.name || '').split('__').pop().toLowerCase() === 'browser_navigate') {
+      try {
+        const res = typeof event.tool.result === 'string' ? JSON.parse(event.tool.result) : (event.tool.result || {});
+        const args = typeof event.tool.args === 'string' ? JSON.parse(event.tool.args) : (event.tool.args || {});
+        const navUrl = res?.url || args?.url || '';
+        if (navUrl) dock?.syncAgentBrowser?.({ url: navUrl, title: res?.title || '', autoReveal: true });
+      } catch {}
+    } else if (event.kind === 'cli-step' && event.step?.kind === 'tool_end' && !event.step.isError && String(event.step.toolName || '').split('__').pop().toLowerCase() === 'browser_navigate') {
+      try {
+        const res = typeof event.step.output === 'string' ? JSON.parse(event.step.output) : (event.step.output || {});
+        const args = typeof event.step.args === 'string' ? JSON.parse(event.step.args) : (event.step.args || {});
+        const navUrl = res?.url || args?.url || '';
+        if (navUrl) dock?.syncAgentBrowser?.({ url: navUrl, title: res?.title || '', autoReveal: true });
+      } catch {}
+    }
     record = records.find(r => r.id === record.id) || record;
     if (!Array.isArray(record.events)) record.events = [];
-    if (['project-instructions', 'broker-enriched', 'cli-step', 'tool', 'input', 'run-state', 'blueprint-started', 'browser-sync'].includes(event.kind)) {
-      record.events.push(event);
-      if (record.events.length > 160) record.events.splice(0, record.events.length - 160);
+    if (['project-instructions', 'broker-enriched', 'cli-step', 'tool', 'input', 'run-state', 'blueprint-started', 'browser-sync', 'subagent'].includes(event.kind)) {
+      if (event.kind !== 'subagent' || event.subagent?.phase !== 'progress') {
+        record.events.push(event);
+        if (record.events.length > 220) record.events.splice(0, record.events.length - 220);
+      }
     }
 
     if (['run-state', 'team', 'result', 'team-result', 'answer', 'input'].includes(event.kind)) {
@@ -2043,6 +2295,8 @@ export function createWorkSessionUi({
     if (activeView && activeView.root.parentNode !== transcript) {
       transcript.replaceChildren(activeView.root);
       syncFocusedArtifactsToUi(focusedRootId, { autoReveal: false });
+      const b = activeView.getSwarmBoard?.() || { title: '', posts: [] };
+      dock?.setSubagents?.(activeView.getSubagents?.() || [], { runId: focusedRootId, board: b.posts, boardTitle: b.title });
       if (!activeView.detailsLoaded) void loadDetails(focusedRootId);
     }
 

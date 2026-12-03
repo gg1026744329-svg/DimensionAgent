@@ -75,6 +75,8 @@ html, body {
   max-height: var(--app-height, 100dvh);
   margin: 0;
   overflow: hidden;
+  overflow: clip;
+  overscroll-behavior-x: none;
 }
 
 /* 作者样式里的 display:flex 会盖掉 UA 对 hidden 的默认处理，关闭后窗口还留在屏幕上。 */
@@ -505,7 +507,9 @@ body {
 .transcript {
   min-width: 0;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden auto;
+  overscroll-behavior-x: none;
+  scrollbar-gutter: stable;
   padding: 12px 4px 16px;
   display: flex;
   flex-direction: column;
@@ -2576,11 +2580,6 @@ body {
 .context-fields label { display:grid; gap:5px; align-content:start; }
 .context-fields small,.context-status { color:var(--color-ink-muted,#756f63); }
 .context-fields input { width:100%; box-sizing:border-box; font:inherit; padding:8px 10px; border:1px solid var(--color-hairline); border-radius:8px; color:inherit; background:var(--color-raised); }
-.ctx-work-policy-card { margin-top:14px; padding:12px 14px; border:1px solid var(--color-hairline); border-radius:10px; background:color-mix(in srgb, var(--color-raised) 82%, transparent); }
-.ctx-work-policy-head { display:flex; align-items:center; justify-content:space-between; gap:10px; }
-.ctx-work-policy-head strong { font-size:13.5px; color:var(--color-ink); }
-.ctx-work-policy-badge { font-size:11px; padding:2px 8px; border-radius:999px; border:1px solid var(--color-hairline); color:var(--color-ink-secondary, var(--color-ink-muted)); background:var(--color-bg); white-space:nowrap; }
-.ctx-work-policy-desc { margin:6px 0 0; font-size:12.5px; line-height:1.55; color:var(--color-ink-muted,#756f63); }
 @media(max-width:500px) { .context-fields { grid-template-columns:1fr; } }
 .work-model-dialog p,.work-model-dialog label { font-size:13px; line-height:1.6; }
 .work-model-dialog button,.work-model-dialog select { font:inherit; padding:8px 10px; background:var(--color-raised); color:inherit; border:1px solid var(--color-hairline); border-radius:8px; }

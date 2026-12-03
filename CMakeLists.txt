@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 cmake_policy(SET CMP0091 NEW)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-project(DimensionAgentNative VERSION 0.7.32 LANGUAGES CXX)
+project(DimensionAgentNative VERSION 0.7.33 LANGUAGES CXX)
 # Some localized MSVC installations report a UTF-8 include prefix that
 # CMake decodes using the console code page during compiler detection.
 if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja" AND CMAKE_CL_SHOWINCLUDES_PREFIX MATCHES "^娉")
@@ -79,7 +79,7 @@ if(WIN32)
   add_custom_target(dimension_windows_computer DEPENDS "${computer_helper}")
   add_dependencies(DImensionagent-native dimension_windows_computer)
   enable_language(RC)
-  set(WEBVIEW2_SDK "${CMAKE_SOURCE_DIR}/third_party/webview2/1.0.4314.35" CACHE PATH "Microsoft WebView2 SDK")
+  set(WEBVIEW2_SDK "${CMAKE_SOURCE_DIR}/outputs/dependencies/webview2/1.0.4314.35" CACHE PATH "Microsoft WebView2 SDK")
   add_executable(DImensionagent WIN32 src/desktop_host.cpp src/json.cpp src/desktop_host.rc src/desktop_host.manifest)
   target_include_directories(DImensionagent PRIVATE include "${WEBVIEW2_SDK}/build/native/include")
   target_link_libraries(DImensionagent PRIVATE user32 shell32 ole32 gdiplus dwmapi)

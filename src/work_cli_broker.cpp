@@ -639,12 +639,17 @@ Json NormalizedCliEvent::to_json() const {
         {"sessionId", session_id},
         {"text", text},
         {"toolCallId", tool_call_id},
+        {"parentToolCallId", parent_tool_call_id},
         {"toolName", tool_name},
         {"actionCategory", action_category},
         {"displayVerb", display_verb},
         {"displayTarget", display_target},
         {"args", args_json},
         {"output", output},
+        {"subagentId", subagent_id},
+        {"subagentRole", subagent_role},
+        {"subagentPrompt", subagent_prompt},
+        {"subagentStatus", subagent_status},
         {"detectedDevUrl", detected_dev_url},
         {"durationMs", static_cast<double>(duration_ms)},
         {"isError", is_error},
@@ -2415,7 +2420,7 @@ std::string windows_path_to_wsl_path(const std::filesystem::path& win_path,
         }
         return norm.substr(slash);
     }
-    // Handle Windows drive letter e.g. D:/SampleProject -> /mnt/d/SampleProject
+    // Handle Windows drive letter e.g. L:/DimensionAgent-src -> /mnt/l/DimensionAgent-src
     if (norm.size() >= 2 && std::isalpha(static_cast<unsigned char>(norm[0])) && norm[1] == ':') {
         const char drive = static_cast<char>(std::tolower(static_cast<unsigned char>(norm[0])));
         std::string rest = (norm.size() > 2) ? norm.substr(2) : std::string{};
@@ -3772,6 +3777,81 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
     return list;
 }
 
+static bool is_subagent_tool_name(std::string_view raw_name) {
+    std::string low = ascii_lower(raw_name);
+    if (const auto pos = low.rfind("__"); pos != std::string::npos) low = low.substr(pos + 2);
+    if (const auto pos = low.rfind('.'); pos != std::string::npos) low = low.substr(pos + 1);
+    return low == "agent" || low == "task" || low == "subagent" || low == "sub_agent" ||
+           low == "spawn_subagent" || low == "invoke_subagent" || low == "call_subagent" ||
+           low == "run_subagent" || low == "spawn_agent" || low == "send_input" ||
+           low == "wait_agent" || low == "close_agent" || low == "resume_agent" ||
+           low == "delegate_task" || low == "dispatch_agent" || low == "collab_tool_call" ||
+           low == "run_workflow";
+}
+
+static std::string extract_tool_content_text(const Json& item) {
+    const auto* c = item.find("content");
+    if (!c || c->is_null()) return jstr(item, "output", jstr(item, "result"));
+    if (c->is_string()) return c->as_string();
+    if (c->is_array()) {
+        std::string out;
+        for (const auto& part : c->as_array()) {
+            if (part.is_string()) {
+                if (!out.empty()) out += "\n";
+                out += part.as_string();
+            } else if (part.is_object()) {
+                const auto txt = jstr(part, "text", jstr(part, "content"));
+                if (!txt.empty()) {
+                    if (!out.empty()) out += "\n";
+                    out += txt;
+                }
+            }
+        }
+        return out;
+    }
+    if (c->is_object()) return jstr(*c, "text", c->dump());
+    return {};
+}
+
+static void populate_subagent_metadata(NormalizedCliEvent& ev) {
+    if (ev.action_category != "subagent") return;
+    if (ev.subagent_id.empty()) ev.subagent_id = ev.tool_call_id;
+    Json parsed = O{};
+    if (!ev.args_json.empty()) {
+        try { parsed = Json::parse(ev.args_json); } catch (...) {}
+    }
+    if (parsed.is_object()) {
+        if (ev.subagent_role.empty()) {
+            ev.subagent_role = jstr(parsed, "nickname",
+                jstr(parsed, "role",
+                    jstr(parsed, "Role",
+                        jstr(parsed, "subagent_type",
+                            jstr(parsed, "subagentType",
+                                jstr(parsed, "agent_type",
+                                    jstr(parsed, "agentType",
+                                        jstr(parsed, "TypeName",
+                                            jstr(parsed, "description",
+                                                jstr(parsed, "name",
+                                                    jstr(parsed, "title", jstr(parsed, "tool"))))))))))));
+        }
+        if (ev.subagent_prompt.empty()) {
+            ev.subagent_prompt = jstr(parsed, "prompt",
+                jstr(parsed, "Prompt",
+                    jstr(parsed, "message",
+                        jstr(parsed, "task",
+                            jstr(parsed, "instruction", jstr(parsed, "description"))))));
+        }
+        if (ev.subagent_id.empty()) {
+            ev.subagent_id = jstr(parsed, "agent_id", jstr(parsed, "id", jstr(parsed, "task_id")));
+        }
+    }
+    if (ev.subagent_role.empty()) ev.subagent_role = ev.display_target.empty() ? "子 Agent" : ev.display_target;
+    if (ev.subagent_status.empty()) {
+        if (ev.kind == "tool_start") ev.subagent_status = "running";
+        else if (ev.kind == "tool_end") ev.subagent_status = ev.is_error ? "failed" : "completed";
+    }
+}
+
 void classify_tool_for_rollup(std::string_view tool_name,
                               std::string_view args_json,
                               std::string& out_category,
@@ -3789,6 +3869,27 @@ void classify_tool_for_rollup(std::string_view tool_name,
         jstr(parsed, "explanation", jstr(parsed, "summary", jstr(parsed, "reason"))));
     const std::string cmd_val = jstr(parsed, "command", jstr(parsed, "cmd", jstr(parsed, "script")));
     const std::string query_val = jstr(parsed, "pattern", jstr(parsed, "query", jstr(parsed, "regex", jstr(parsed, "url"))));
+
+    if (is_subagent_tool_name(tool_name)) {
+        out_category = "subagent";
+        out_verb = "调用子 Agent";
+        std::string label = jstr(parsed, "role",
+            jstr(parsed, "Role",
+                jstr(parsed, "description",
+                    jstr(parsed, "subagent_type",
+                        jstr(parsed, "subagentType",
+                            jstr(parsed, "agent_type",
+                                jstr(parsed, "name", jstr(parsed, "title"))))))));
+        if (label.empty()) {
+            const std::string p = jstr(parsed, "prompt", jstr(parsed, "Prompt", jstr(parsed, "task", jstr(parsed, "message"))));
+            if (!p.empty()) {
+                const auto nl = p.find('\n');
+                label = trim_copy(p.substr(0, nl));
+            }
+        }
+        out_target = !label.empty() ? safe_utf8_clip(trim_copy(label), 64) : std::string(tool_name);
+        return;
+    }
 
     if (low == "read_file" || low == "read" || low == "view_file" || low == "cat" || low == "read_many_files") {
         out_category = "read";
@@ -3883,6 +3984,8 @@ bool parse_cli_json_event(std::string_view engine_id,
     const std::string event_name = jstr(obj_val, "event");
     out_event.session_id = jstr(obj_val, "conversation_id",
                                 jstr(obj_val, "session_id", jstr(obj_val, "sessionId", jstr(obj_val, "thread_id"))));
+    out_event.parent_tool_call_id = jstr(obj_val, "parent_tool_use_id",
+                                         jstr(obj_val, "parentToolCallId", jstr(obj_val, "parent_call_id")));
 
     // 0. Antigravity CLI (`agy --output-format stream-json`): {"event":"init"|"step_update"|"result", ...}
     if (!event_name.empty()) {
@@ -3928,10 +4031,10 @@ bool parse_cli_json_event(std::string_view engine_id,
                 out_event.text = th;
                 return true;
             }
-            if (stype == "tool") {
+            if (stype == "tool" || stype == "subagent") {
                 out_event.kind = (state == "ACTIVE") ? "tool_start" : "tool_end";
                 out_event.tool_call_id = "agy_step_" + std::to_string(static_cast<int>(jnum(holder, "step_index", 0)));
-                out_event.tool_name = jstr(holder, "tool_name");
+                out_event.tool_name = jstr(holder, "tool_name", stype == "subagent" ? "invoke_subagent" : "");
                 if (const auto* ti = holder.find("tool_info"); ti && ti->is_object()) {
                     if (out_event.tool_name.empty()) out_event.tool_name = jstr(*ti, "name");
                     if (const auto* params = ti->find("parameters"); params && !params->is_null()) {
@@ -3945,6 +4048,7 @@ bool parse_cli_json_event(std::string_view engine_id,
                 }
                 classify_tool_for_rollup(out_event.tool_name, out_event.args_json,
                                          out_event.action_category, out_event.display_verb, out_event.display_target);
+                populate_subagent_metadata(out_event);
                 return true;
             }
             out_event.kind = "init";
@@ -3972,9 +4076,47 @@ bool parse_cli_json_event(std::string_view engine_id,
         }
     }
 
-    // 1. Init / Thread start / Meta envelopes (Hermes, DeepSeek Harness, Claude Code, Kimi Code 2.5+, Codex)
-    if ((type == "system" && jstr(obj_val, "subtype") == "init") || type == "thread.started" ||
-        type == "init" || type == "session" || role == "meta") {
+    // 1. Claude Code subagent lifecycle system envelopes (task_started / task_progress / task_notification)
+    if (type == "system") {
+        const std::string sub = jstr(obj_val, "subtype");
+        if (sub == "task_started" || sub == "task_progress" || sub == "task_notification") {
+            out_event.kind = "subagent_event";
+            out_event.action_category = "subagent";
+            out_event.display_verb = "调用子 Agent";
+            out_event.tool_call_id = jstr(obj_val, "tool_use_id", jstr(obj_val, "task_id"));
+            out_event.subagent_id = out_event.tool_call_id;
+            out_event.subagent_role = jstr(obj_val, "task_type", jstr(obj_val, "description", "子 Agent"));
+            out_event.subagent_prompt = jstr(obj_val, "prompt", jstr(obj_val, "description"));
+            out_event.display_target = safe_utf8_clip(out_event.subagent_role, 64);
+            if (sub == "task_started") {
+                out_event.subagent_status = "started";
+                out_event.text = jstr(obj_val, "description");
+            } else if (sub == "task_progress") {
+                out_event.subagent_status = "progress";
+                const std::string last_tool = jstr(obj_val, "last_tool_name");
+                out_event.tool_name = last_tool;
+                out_event.text = jstr(obj_val, "description", last_tool.empty() ? std::string{} : ("正在执行 " + last_tool));
+            } else {
+                const std::string st = ascii_lower(jstr(obj_val, "status"));
+                const bool cancelled = (st == "stopped" || st == "cancelled" || st == "canceled");
+                out_event.is_error = (st == "failed" || st == "error" || cancelled);
+                out_event.subagent_status = cancelled ? "cancelled" : (out_event.is_error ? "failed" : "completed");
+                out_event.text = jstr(obj_val, "summary", jstr(obj_val, "output"));
+                out_event.output = out_event.text;
+            }
+            if (const auto* usage = obj_val.find("usage"); usage && usage->is_object()) {
+                out_event.duration_ms = static_cast<std::int64_t>(jnum(*usage, "duration_ms", 0));
+            }
+            return true;
+        }
+        if (sub == "init") {
+            out_event.kind = "init";
+            return true;
+        }
+    }
+
+    // 1a. Init / Thread start / Meta envelopes (Hermes, DeepSeek Harness, Claude Code, Kimi Code 2.5+, Codex)
+    if (type == "thread.started" || type == "init" || type == "session" || role == "meta") {
         out_event.kind = "init";
         return true;
     }
@@ -3985,10 +4127,11 @@ bool parse_cli_json_event(std::string_view engine_id,
             out_event.kind = "tool_end";
             out_event.tool_call_id = jstr(obj_val, "tool_call_id", jstr(obj_val, "id"));
             out_event.tool_name = jstr(obj_val, "name");
-            out_event.output = jstr(obj_val, "content");
+            out_event.output = extract_tool_content_text(obj_val);
             out_event.is_error = jbool(obj_val, "is_error", false);
             classify_tool_for_rollup(out_event.tool_name, "",
                                      out_event.action_category, out_event.display_verb, out_event.display_target);
+            populate_subagent_metadata(out_event);
             return true;
         }
         if (role == "assistant") {
@@ -4029,6 +4172,7 @@ bool parse_cli_json_event(std::string_view engine_id,
                     }
                     classify_tool_for_rollup(out_event.tool_name, out_event.args_json,
                                              out_event.action_category, out_event.display_verb, out_event.display_target);
+                    populate_subagent_metadata(out_event);
                     return true;
                 }
             }
@@ -4079,7 +4223,8 @@ bool parse_cli_json_event(std::string_view engine_id,
     if (type == "tool_use" || type == "tool_call") {
         out_event.kind = "tool_start";
         out_event.tool_name = jstr(obj_val, "name", jstr(obj_val, "tool"));
-        out_event.tool_call_id = jstr(obj_val, "tool_call_id", jstr(obj_val, "callId", jstr(obj_val, "id", out_event.tool_name)));
+        out_event.tool_call_id = jstr(obj_val, "tool_call_id",
+            jstr(obj_val, "call_id", jstr(obj_val, "callId", jstr(obj_val, "id", out_event.tool_name))));
         if (const auto* inp = obj_val.find("input"); inp && !inp->is_null()) {
             out_event.args_json = inp->is_string() ? inp->as_string() : inp->dump();
         } else if (const auto* args = obj_val.find("arguments"); args && !args->is_null()) {
@@ -4087,6 +4232,7 @@ bool parse_cli_json_event(std::string_view engine_id,
         }
         classify_tool_for_rollup(out_event.tool_name, out_event.args_json,
                                  out_event.action_category, out_event.display_verb, out_event.display_target);
+        populate_subagent_metadata(out_event);
         return true;
     }
 
@@ -4094,12 +4240,14 @@ bool parse_cli_json_event(std::string_view engine_id,
     if (type == "tool_result") {
         out_event.kind = "tool_end";
         out_event.tool_name = jstr(obj_val, "name", jstr(obj_val, "tool"));
-        out_event.tool_call_id = jstr(obj_val, "tool_call_id", jstr(obj_val, "callId", jstr(obj_val, "id", out_event.tool_name)));
-        out_event.output = jstr(obj_val, "output", jstr(obj_val, "content", jstr(obj_val, "result")));
+        out_event.tool_call_id = jstr(obj_val, "tool_call_id",
+            jstr(obj_val, "call_id", jstr(obj_val, "callId", jstr(obj_val, "id", out_event.tool_name))));
+        out_event.output = extract_tool_content_text(obj_val);
         out_event.duration_ms = static_cast<std::int64_t>(jnum(obj_val, "duration_ms", 0));
         out_event.is_error = jbool(obj_val, "is_error", jbool(obj_val, "error", jstr(obj_val, "status") == "error"));
         classify_tool_for_rollup(out_event.tool_name, "",
                                  out_event.action_category, out_event.display_verb, out_event.display_target);
+        populate_subagent_metadata(out_event);
         return true;
     }
 
@@ -4120,6 +4268,7 @@ bool parse_cli_json_event(std::string_view engine_id,
                     }
                     classify_tool_for_rollup(out_event.tool_name, out_event.args_json,
                                              out_event.action_category, out_event.display_verb, out_event.display_target);
+                    populate_subagent_metadata(out_event);
                     return true;
                 }
                 if (itype == "thinking") {
@@ -4152,7 +4301,7 @@ bool parse_cli_json_event(std::string_view engine_id,
                     if (item.is_object() && jstr(item, "type") == "tool_result") {
                         out_event.kind = "tool_end";
                         out_event.tool_call_id = jstr(item, "tool_use_id", jstr(item, "id"));
-                        out_event.output = jstr(item, "content");
+                        out_event.output = extract_tool_content_text(item);
                         out_event.is_error = jbool(item, "is_error", false);
                         return true;
                     }
@@ -4187,6 +4336,63 @@ bool parse_cli_json_event(std::string_view engine_id,
             out_event.is_error = out_event.exit_code != 0;
             classify_tool_for_rollup(out_event.tool_name, out_event.args_json,
                                      out_event.action_category, out_event.display_verb, out_event.display_target);
+            return true;
+        }
+        if (itype == "collab_tool_call" || itype == "subagent" || itype == "agent_spawn" ||
+            itype == "mcp_tool_call" || itype == "function_call") {
+            out_event.kind = (type == "item.started") ? "tool_start" : "tool_end";
+            out_event.tool_call_id = jstr(*item, "id", jstr(*item, "call_id", itype));
+            out_event.tool_name = jstr(*item, "tool", jstr(*item, "name", itype));
+            out_event.args_json = item->dump();
+            const std::string st = ascii_lower(jstr(*item, "status"));
+            out_event.is_error = (st == "failed" || st == "error");
+            std::string out_txt = jstr(*item, "output", jstr(*item, "result"));
+            if (out_txt.empty()) {
+                if (const auto* states = item->find("agents_states"); states && states->is_object()) {
+                    for (const auto& [aid, astate] : states->as_object()) {
+                        if (!astate.is_object()) continue;
+                        const auto msg_txt = jstr(astate, "message");
+                        if (!msg_txt.empty()) {
+                            if (!out_txt.empty()) out_txt += "\n";
+                            out_txt += msg_txt;
+                        }
+                        if (out_event.subagent_id.empty()) out_event.subagent_id = aid;
+                    }
+                }
+            }
+            out_event.output = std::move(out_txt);
+            if (itype == "collab_tool_call" || itype == "subagent" || itype == "agent_spawn") {
+                out_event.action_category = "subagent";
+                const std::string low_tool = ascii_lower(out_event.tool_name);
+                if (low_tool == "send_input") out_event.display_verb = "向子智能体发送指令";
+                else if (low_tool == "wait" || low_tool == "wait_agent") out_event.display_verb = "等待子智能体";
+                else if (low_tool == "close_agent") out_event.display_verb = "关闭子智能体";
+                else if (low_tool == "resume_agent") out_event.display_verb = "恢复子智能体";
+                else out_event.display_verb = "启动子智能体";
+
+                if (const auto* rids = item->find("receiver_thread_ids"); rids && rids->is_array() && !rids->as_array().empty()) {
+                    if (rids->as_array().front().is_string() && !rids->as_array().front().as_string().empty()) {
+                        out_event.subagent_id = rids->as_array().front().as_string();
+                    }
+                }
+                const Json* nested_args = item->find("arguments");
+                const Json& arg_holder = (nested_args && nested_args->is_object()) ? *nested_args : *item;
+                out_event.subagent_prompt = jstr(*item, "prompt",
+                    jstr(*item, "message", jstr(arg_holder, "prompt",
+                        jstr(arg_holder, "message", jstr(arg_holder, "task")))));
+                out_event.subagent_role = jstr(*item, "nickname",
+                    jstr(arg_holder, "nickname",
+                        jstr(*item, "agent_type",
+                            jstr(*item, "role", jstr(arg_holder, "agent_type",
+                                jstr(arg_holder, "role", jstr(*item, "tool", "Codex 子智能体")))))));
+                out_event.display_target = safe_utf8_clip(
+                    out_event.subagent_role.empty() ? out_event.subagent_prompt : out_event.subagent_role, 64);
+                populate_subagent_metadata(out_event);
+            } else {
+                classify_tool_for_rollup(out_event.tool_name, out_event.args_json,
+                                         out_event.action_category, out_event.display_verb, out_event.display_target);
+                populate_subagent_metadata(out_event);
+            }
             return true;
         }
     }

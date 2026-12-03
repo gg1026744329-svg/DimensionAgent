@@ -25,11 +25,10 @@ export function createPetReview({ perch, panel, composer, scope, runId, botId, r
   bar.append(translate, dismiss); perch.append(bar, speech);
   const tray = make('div', 'wpet-draft-tray');
   const pins = make('div', 'wpet-pins');
-  const profile = make('label', 'wpet-profile');
-  const check = document.createElement('input'); check.type = 'checkbox';
-  check.checked = saved.adapt === true; check.onchange = save;
-  profile.append(check, document.createTextNode('按执行模型拟稿'));
-  panel.prepend(profile, pins);
+  const draftReview = make('div', 'wpet-draft-review');
+  draftReview.setAttribute('role', 'status');
+  panel.prepend(pins);
+  perch.append(draftReview);
   perch.append(tray);
 
   function state(key = scope()) {
@@ -38,7 +37,7 @@ export function createPetReview({ perch, panel, composer, scope, runId, botId, r
   }
   function save() {
     const records = [...sessions].filter(([, v]) => v.pins.length || v.drafts.length || v.dismissed);
-    try { localStorage.setItem(storage, JSON.stringify({ adapt: check.checked, sessions: Object.fromEntries(records), translation })); } catch {}
+    try { localStorage.setItem(storage, JSON.stringify({ adapt: saved.adapt === true, sessions: Object.fromEntries(records), translation })); } catch {}
   }
   function pin(text) {
     const list = state().pins;
@@ -47,11 +46,14 @@ export function createPetReview({ perch, panel, composer, scope, runId, botId, r
   }
   function render() {
     const st = state();
+    draftReview.hidden = !st.review?.length;
+    draftReview.replaceChildren(...(st.review || []).map(note => make('div', '', note)));
     const visible = translation?.run === runId() && Boolean(translation?.id) && !st.dismissed;
     bar.hidden = !visible;
     if (!visible) speech.hidden = true;
     tray.replaceChildren();
-    st.drafts.forEach((text, index) => {
+    st.drafts.forEach((draft, index) => {
+      const { text, notes } = typeof draft === 'string' ? { text: draft, notes: [] } : draft;
       const insert = make('button', 'wpet-draft-insert', '插入草稿');
       insert.title = text;
       insert.onclick = () => {
@@ -62,6 +64,7 @@ export function createPetReview({ perch, panel, composer, scope, runId, botId, r
         const prefix = start > 0 && field.value[start - 1] !== '\n' ? '\n' : '';
         field.setRangeText(prefix + text, start, end, 'end');
         field.dispatchEvent(new Event('input', { bubbles: true })); field.focus();
+        st.review = notes;
         st.drafts.splice(index, 1); save(); render();
       };
       const remove = make('button', 'wpet-draft-remove', '×');
@@ -88,15 +91,23 @@ export function createPetReview({ perch, panel, composer, scope, runId, botId, r
     return ticket.key && ticket.key === scope() && ticket.revision === revision && ticket.epoch === epoch &&
       ticket.value === (composer()?.value ?? '') && !ticket.value;
   }
-  function park(ticket, text) {
+  function park(ticket, text, notes = []) {
     tickets.delete(ticket);
     const drafts = state(ticket.key).drafts;
-    if (!drafts.includes(text)) drafts.push(text);
+    const index = drafts.findIndex(draft => (typeof draft === 'string' ? draft : draft.text) === text);
+    if (index < 0) drafts.push({ text, notes });
+    else drafts[index] = { text, notes };
     save(); render();
   }
-  function deliver(ticket, text) {
-    if (safe(ticket) && composer()) { tickets.delete(ticket); commit(text); return true; }
-    park(ticket, text); return false;
+  function deliver(ticket, text, notes = []) {
+    if (safe(ticket) && composer()) {
+      tickets.delete(ticket);
+      commit(text);
+      state(ticket.key).review = notes;
+      render();
+      return true;
+    }
+    park(ticket, text, notes); return false;
   }
   function stopPose() { clearTimeout(timer); timer = 0; bar.classList.remove('is-placed'); pose(false); }
   function select() {
@@ -109,11 +120,11 @@ export function createPetReview({ perch, panel, composer, scope, runId, botId, r
     render();
   }
   function completed(event) {
-    const { run, id } = event.detail || {};
+    const { run, id, eventSeq } = event.detail || {};
     if (!id || !run || run !== runId() || !scope()) return;
     if (translation?.run === run && translation.id === id) { render(); return; }
     const cache = translation?.run === run ? translation.cache : {};
-    translation = { run, id, cache };
+    translation = { run, id, eventSeq, cache };
     pending = null; translate.disabled = false; speech.hidden = true; stopPose(); render(); save();
     if (state().dismissed) return;
     bar.classList.add('is-placed'); pose(true); timer = setTimeout(stopPose, 5000);
@@ -127,9 +138,9 @@ export function createPetReview({ perch, panel, composer, scope, runId, botId, r
     speech.textContent = '正在解读…'; pending = token; translate.disabled = true;
     try {
       const res = await request('/api/dimension/work/runs/' + encodeURIComponent(row.run) + '/side-chat/explain',
-        { method: 'POST', body: JSON.stringify({ callId: id, botId: botId() }) });
+        { method: 'POST', body: JSON.stringify({ ...(row.eventSeq ? { eventSeq: row.eventSeq } : { callId: id }), botId: botId() }) });
       if (pending !== token || row !== translation || row.run !== runId() || state().dismissed) return;
-      if (res.callId !== id || res.runId !== row.run || !res.text) throw new Error('解释与这轮输出不匹配');
+      if ((row.eventSeq ? res.eventSeq !== row.eventSeq : res.callId !== id) || res.runId !== row.run || !res.text) throw new Error('解释与这轮输出不匹配');
       row.cache[id] = res.text; speech.textContent = res.text; save();
     } catch (err) {
       if (pending === token) speech.textContent = petRequestError(err, '这次没能解释清楚，点一下翻译可以重试。');
@@ -144,11 +155,14 @@ export function createPetReview({ perch, panel, composer, scope, runId, botId, r
     next.drafts = [...new Set([...next.drafts, ...previous.drafts])];
     sessions.delete(from); save(); render();
   }
-  composer()?.addEventListener('input', () => revision++, listen);
+  composer()?.addEventListener('input', () => {
+    revision++;
+    if (!composer()?.value && state().review?.length) { state().review = []; render(); }
+  }, listen);
   window.addEventListener('dimension:cli-reply-complete', completed, listen);
   speech.hidden = true; render();
-  return { take, safe, park, deliver, select, migrate, pin, abandon: ticket => tickets.delete(ticket), adapted: () => check.checked, requirements: () => [...state().pins],
-    destroy() { pending = null; controller.abort(); clearTimeout(timer); tickets.clear(); profile.remove(); bar.remove(); speech.remove(); tray.remove(); pins.remove(); } };
+  return { take, safe, park, deliver, select, migrate, pin, abandon: ticket => tickets.delete(ticket), adapted: () => saved.adapt === true, requirements: () => [...state().pins],
+    destroy() { pending = null; controller.abort(); clearTimeout(timer); tickets.clear();  draftReview.remove(); bar.remove(); speech.remove(); tray.remove(); pins.remove(); } };
 }
 export function petRequestError(error, fallback) {
   const detail = String(error?.message || '');

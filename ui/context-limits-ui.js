@@ -23,15 +23,20 @@ export function bindContextLimits({ api, dialog }) {
   const section = document.createElement('section');
   section.className = 'context-limits';
   section.innerHTML = `
-    <h3>Chat 自定义上下文容量</h3>
-    <p class="context-lead">仅 Chat 模式（单聊与群聊）可自定义上下文容量；Work 模式严格遵守所选模型的原生上下文窗口能力，自动适配且无需手动限制。</p>
-    <div class="context-gate-banner" id="ctxGateBanner">Chat 自定义范围：最低 4,096 (4K) tokens ～ 最高 2,097,152 (2M) tokens</div>
     <form class="context-form">
+      <section class="ctx-model-section" aria-label="Work 模型上下文">
+        <h3>Work 模型上下文</h3>
+        <div class="ctx-model-toolbar"><input class="ctx-model-filter" type="search" placeholder="搜索线路或模型" aria-label="搜索线路或模型">
+        <button class="ctx-model-refresh" type="button">刷新模型列表</button></div>
+        <div class="ctx-model-list"></div>
+        <p class="ctx-filter-empty" hidden>没有匹配的线路或模型。</p>
+      </section>
+      <h3>Chat 上下文</h3>
+      <div class="context-gate-banner" id="ctxGateBanner"></div>
       <div class="context-fields"></div>
-      <div class="ctx-work-policy-card" id="ctxWorkPolicyCard"></div>
       <p class="context-status" role="status"></p>
       <footer class="context-footer">
-        <button type="button" class="context-reset">填入推荐参考值</button>
+        <button type="button" class="context-reset">重置 Chat 推荐值</button>
         <button type="submit" class="context-save-btn">保存并立即生效</button>
       </footer>
     </form>`;
@@ -41,17 +46,31 @@ export function bindContextLimits({ api, dialog }) {
   const status = section.querySelector('.context-status');
   const fields = section.querySelector('.context-fields');
   const gateBanner = section.querySelector('#ctxGateBanner');
-  const workPolicyCard = section.querySelector('#ctxWorkPolicyCard');
+  const workPolicyCard = section.querySelector('.ctx-model-list');
 
   let version = 0;
   let busy = false;
   let snapshot;
 
   const lock = () => {
-    for (const ctrl of form.querySelectorAll('input,button')) {
+    for (const ctrl of form.querySelectorAll('input,button,select')) {
       ctrl.disabled = busy || !snapshot;
     }
   };
+
+  const filter = section.querySelector('.ctx-model-filter');
+  function filterRows() {
+    const query = filter.value.trim().toLowerCase();
+    let matches = 0;
+    for (const group of workPolicyCard.children) {
+      const rows = [...group.querySelectorAll('.ctx-model-row')];
+      for (const row of rows) row.hidden = !row.querySelector('select').getAttribute('aria-label').toLowerCase().includes(query);
+      group.hidden = rows.every(row => row.hidden);
+      if (!group.hidden) matches++;
+    }
+    section.querySelector('.ctx-filter-empty').hidden = !query || matches > 0 || !workPolicyCard.childElementCount;
+  }
+  filter.oninput = filterRows;
 
   const paint = (data) => {
     snapshot = data;
@@ -60,22 +79,75 @@ export function bindContextLimits({ api, dialog }) {
     if (gateBanner) {
       gateBanner.textContent = `Chat 自定义范围：最低 ${minVal.toLocaleString('zh-CN')} (${Math.round(minVal / 1024)}K) ～ 最高 ${maxVal.toLocaleString('zh-CN')} (${Math.round(maxVal / 1048576)}M) tokens`;
     }
-    if (workPolicyCard) {
-      const wp = data.workPolicy || {};
-      workPolicyCard.replaceChildren();
-      const head = document.createElement('div');
-      head.className = 'ctx-work-policy-head';
-      const title = document.createElement('strong');
-      title.textContent = wp.label || 'Work 模式上下文';
-      const tag = document.createElement('span');
-      tag.className = 'ctx-work-policy-badge';
-      tag.textContent = '严格遵守模型能力';
-      head.append(title, tag);
-      const desc = document.createElement('p');
-      desc.className = 'ctx-work-policy-desc';
-      desc.textContent = wp.reason || 'Work 模式严格遵守当前所选模型（内置 API 或本机 CLI）自身的原生上下文窗口能力，不接受人工截断或放大。';
-      workPolicyCard.append(head, desc);
+    workPolicyCard.replaceChildren();
+    let provider = '', group;
+    for (const model of data.modelWindows || []) {
+      if (!group || provider !== model.providerId) {
+        provider = model.providerId;
+        group = document.createElement('fieldset');
+        const legend = document.createElement('legend');
+        legend.textContent = provider;
+        group.append(legend);
+        workPolicyCard.append(group);
+      }
+      const row = document.createElement('div');
+      row.className = 'ctx-model-row';
+      const name = document.createElement('strong');
+      name.textContent = model.model;
+      const label = provider + ' / ' + model.model;
+      const select = document.createElement('select');
+      select.setAttribute('aria-label', label + ' 上下文窗口');
+      const id = model.model.split('/').pop().toLowerCase();
+      const official = ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp',
+        'deepseek-v4.1-flash-1017', 'deepseek-v4-pro-0813'].includes(id) && model.automatic === 1048576;
+      const known = model.source === 'provider' || official;
+      const limit = document.createElement('small');
+      limit.className = 'ctx-window-limit';
+      const capacity = formatTokenBadge(model.automatic);
+      limit.textContent = model.source === 'provider' ? '线路声明上限 · ' + capacity :
+        official ? '官方模型上限 · ' + capacity : '上限待确认 · 自动估算 ' + capacity;
+      const identity = document.createElement('div');
+      identity.className = 'ctx-model-identity';
+      identity.append(name, limit);
+      select.add(new Option('自动 · ' + capacity.split(' · ')[0], 'auto'));
+      for (const p of QUICK_PRESETS) select.add(new Option(p.label, String(p.tokens)));
+      select.add(new Option('自定义 tokens', 'custom'));
+      const exact = document.createElement('input');
+      exact.type = 'number';
+      exact.min = '8192';
+      exact.max = '4194304';
+      exact.step = '1';
+      exact.setAttribute('aria-label', label + ' 自定义 tokens');
+      exact.value = String(model.tokens ?? model.automatic);
+      select.value = model.tokens == null ? 'auto' :
+        QUICK_PRESETS.some(p => p.tokens === model.tokens) ? String(model.tokens) : 'custom';
+      const warning = document.createElement('small');
+      warning.className = 'ctx-window-warning';
+      warning.setAttribute('role', 'status');
+      const updateWarning = () => {
+        const n = Number(select.value === 'custom' ? exact.value : select.value);
+        const above = select.value !== 'auto' && n > model.automatic;
+        warning.hidden = !above;
+        warning.textContent = above ? (known ? '所选窗口超过标注上限，请核对线路支持的容量。' :
+          '所选窗口高于自动估算值，请核对线路支持的容量。') : '';
+      };
+      const sync = () => {
+        exact.hidden = select.value !== 'custom';
+        exact.required = !exact.hidden;
+        if (exact.hidden) exact.value = select.value === 'auto' ? model.automatic : select.value;
+        updateWarning();
+      };
+      select.onchange = sync;
+      exact.oninput = updateWarning;
+      sync();
+      const controls = document.createElement('div');
+      controls.className = 'ctx-window-controls';
+      controls.append(select, exact);
+      row.append(identity, controls, warning);
+      group.append(row);
     }
+    filterRows();
+    if (!group) workPolicyCard.textContent = '添加 API 线路并配置模型后，可在这里设置窗口。';
     fields.replaceChildren();
 
     for (const [id, item] of Object.entries(data.recommendations || {})) {
@@ -188,6 +260,44 @@ export function bindContextLimits({ api, dialog }) {
     }
   };
 
+  section.querySelector('.ctx-model-refresh').onclick = async () => {
+    if (busy || !snapshot) return;
+    const prior = snapshot;
+    const pending = [...workPolicyCard.querySelectorAll('.ctx-model-row')].map((row,i) => ({
+      model: prior.modelWindows[i], mode: row.querySelector('select').value, value: row.querySelector('input').value
+    }));
+    const chat = Object.fromEntries(Object.keys(prior.limits).map(id => [id, form.elements[id].value]));
+    const ticket = ++version;
+    busy = true;
+    lock();
+    status.textContent = '正在读取线路的模型列表…';
+    try {
+      const data = await api('/api/dimension/context-limits?refresh=1');
+      if (ticket !== version || !dialog.open) return;
+      paint(data);
+      const rows = workPolicyCard.querySelectorAll('.ctx-model-row');
+      const drafts = new Map(pending.map(x => [JSON.stringify([x.model.providerId,x.model.model]),x]));
+      data.modelWindows.forEach((model,i) => {
+        const prev = drafts.get(JSON.stringify([model.providerId,model.model]));
+        if (!prev) return;
+        const select = rows[i].querySelector('select');
+        select.value = prev.mode;
+        select.onchange();
+        const exact = rows[i].querySelector('input');
+        exact.value = prev.value;
+        exact.oninput();
+      });
+      for (const [id,value] of Object.entries(chat)) {
+        form.elements[id].value = value;
+        form.elements[id].oninput();
+      }
+      status.textContent = '已读取可用的模型列表。';
+    } catch (error) {
+      if (ticket === version) status.textContent = error.message;
+    } finally {
+      if (ticket === version) { busy = false; lock(); }
+    }
+  };
   dialog.addEventListener('close', () => {
     version++;
     busy = false;
@@ -211,6 +321,14 @@ export function bindContextLimits({ api, dialog }) {
     const limits = Object.fromEntries(
       Object.keys(snapshot.recommendations || {}).map((id) => [id, Math.round(Number(form.elements[id].value))])
     );
+    const modelChanges = [];
+    for (const [i, row] of [...workPolicyCard.querySelectorAll('.ctx-model-row')].entries()) {
+      const selected = row.querySelector('select').value;
+      const model = snapshot.modelWindows[i];
+      const tokens = selected === 'auto' ? null : Number(selected === 'custom' ? row.querySelector('input').value : selected);
+      if (tokens !== model.tokens) modelChanges.push({providerId: model.providerId, model: model.model, tokens});
+    }
+    for (const id of Object.keys(limits)) if (limits[id] === snapshot.limits[id]) delete limits[id];
     const ticket = ++version;
     busy = true;
     lock();
@@ -218,12 +336,12 @@ export function bindContextLimits({ api, dialog }) {
     try {
       const data = await api('/api/dimension/context-limits', {
         method: 'PUT',
-        body: JSON.stringify({ limits }),
+        body: JSON.stringify({ limits, modelChanges }),
       });
       window.dispatchEvent(new CustomEvent('dimension-context-limits-changed', { detail: data }));
       if (ticket !== version || !dialog.open) return;
       paint(data);
-      status.textContent = '已保存 Chat 上下文配置并立即生效；Work 模式将继续严格遵守所选模型的原生窗口能力。';
+      status.textContent = '已保存，下次模型请求使用新窗口。';
     } catch (error) {
       if (ticket === version) status.textContent = error.message;
     } finally {
@@ -245,7 +363,6 @@ export function bindContextDialog({ api, onHistory }) {
   dialog.className = 'context-dialog work-model-dialog';
   dialog.innerHTML = '<header><h2>上下文容量配置</h2><button type="button" class="context-close">关闭</button></header>';
   const context = bindContextLimits({ api, dialog });
-  dialog.querySelector('.context-limits h3')?.remove();
   if (onHistory) {
     const history = document.createElement('button');
     history.type = 'button';

@@ -6,6 +6,16 @@ import { createChangeDiff } from './change-diff-ui.js';
 import { copyMessageText, messageActionNotice } from './message-context-ui.js';
 import { renderRichMessage } from './markdown-lite.js';
 import { svgIcon } from './ui-icons.js';
+import {
+  USER_RATKIN_PETS,
+  getSelectedLeader,
+  cycleSelectedLeader,
+  getRatkinDisplayProfile,
+  applyRatkinAvatarToImg,
+  rerollRatkinSeed,
+  resolveRatkinMotion,
+} from './ratkin-avatar-engine.js';
+import { playRatkinPortal } from './work-pet-prompt-fx.js';
 
 const DOCK_SVG_PATHS = {
   windowPop: '<rect x="2.25" y="3" width="11.5" height="10" rx="1.75"/><path d="M2.25 6h11.5M5 4.5h.01M7 4.5h.01"/>',
@@ -123,6 +133,8 @@ export function createWorkArtifactsDock({
   api,
   onVisibilityChange,
   onLayoutChange,
+  onBrowserTabsChange,
+  onSubagentsChange,
   onCheckpointRestored,
   onManualRefresh,
   onPickProjectCwd,
@@ -136,6 +148,9 @@ export function createWorkArtifactsDock({
   getActiveBotId,
   getProjectCwd,
   getLatestUserInput,
+  getAdvisorInfo,
+  setAdvisorSlot,
+  onSelectAdvisorSkin,
   onBotPromoted,
   onNotify,
 } = {}) {
@@ -146,16 +161,19 @@ export function createWorkArtifactsDock({
       openSideChat: () => {}, setActiveRunId: () => {},
       openCanvas: () => {}, openCanvasGraph: async () => {}, attachCanvasRun: async () => {},
       ensureCanvasSaved: async () => true, setCanvasWorkLink: () => {}, refreshCanvasLibrary: () => {},
-      openDesktop: () => {}, openBrowserUrl: () => {}, openBrowserNewTab: () => {}, toggleBrowser: () => {},
+      openDesktop: () => {}, openBrowserUrl: () => {}, openBrowserNewTab: () => {}, openBrowserTab: () => {},
+      closeBrowserTab: () => {}, getBrowserTabs: () => [], toggleBrowser: () => {},
       syncAgentBrowser: () => {}, takeoverBrowserEngine: async () => ({ ok: false }),
       updateArtifacts: () => {}, updateOverview: () => {}, updateInspector: () => {},
       registerDevServerUrl: () => {}, openDevServerUrl: () => {},
       syncNativeOverlay: () => {},
-      close: () => {}, clear: () => {},
+      openSubagents: () => {}, toggleSubagents: () => false, upsertSubagentEvent: () => {}, setSubagents: () => {},
+      clearSubagents: () => {}, getSubagents: () => [],
+      close: () => {}, clearWorkState: () => {}, clear: () => {},
     };
   }
 
-  let shellTab = 'home'; // 'home' | 'canvas' | `web-<n>`
+  let shellTab = 'home'; // 'home' | 'subagents' | 'canvas' | `web-<n>`
   let activeTab = 'overview'; // sub-tab inside default Home page: 'overview' | 'artifacts' | 'inspector'
   let viewMode = 'preview'; // 'preview' | 'source' | 'changes' | 'sandbox' | 'devserver'
   let viewportMode = 'desktop'; // 'desktop' | 'mobile'
@@ -182,14 +200,82 @@ export function createWorkArtifactsDock({
   let lastRenderedSignature = '';
 
   // Embedded multi-tab native browser state
+  const MAX_WEB_TABS = 24;
   let nativeBrowserReady = false;
   let lastActivatedNativeTabId = '';
+  let lastWebTabId = '';
+  let lastSentBoundsKey = '';
   let webTabSeq = 0;
   const webTabs = []; // { id, url, title, loading, canGoBack, canGoForward, error, isAgentSync? }
   const pendingContextReqs = new Map();
   let takeoverBusy = false;
 
-  // Read saved widths (compact 440px default for Home page, wider 720px default for Blueprint & Browser)
+  // Subagents & Antigravity Swarm Ratkin QQ state
+  const subagentOrder = [];
+  const subagentMap = new Map();
+  const swarmBoardPosts = [];
+  let swarmBoardTitle = '';
+  let swarmBoardRunId = '';
+  const BOARD_VIEW_ID = '__swarm_board__';
+  let activeSubagentId = '';
+  let subagentViewMode = 'list'; // 'list' | 'thread' | 'board'
+  let subagentHasUnread = false;
+  let subagentRenderTimer = 0;
+  let showDismissedRatkins = false;
+  let hiveDemoToggle = false;
+  const recentMotionHints = new Map(); // id -> { type: 'dispatched'|'completed'|'posted', until: number }
+  let pendingPortalCue = null; // { mode: 'dispatch'|'receive', targetId: string }
+  let hivePortalCueTimer = 0;
+  let hiveDomRefs = { leaderStage: null, cellMap: new Map() };
+
+  function markMotionHint(id, type, ttlMs = 2600) {
+    if (!id) return;
+    recentMotionHints.set(String(id), { type, until: Date.now() + ttlMs });
+  }
+
+  function getMotionHint(id) {
+    const rec = recentMotionHints.get(String(id));
+    if (!rec) return {};
+    if (Date.now() > rec.until) {
+      recentMotionHints.delete(String(id));
+      return {};
+    }
+    return {
+      justDispatched: rec.type === 'dispatched',
+      justCompleted: rec.type === 'completed',
+      justPosted: rec.type === 'posted',
+    };
+  }
+
+  function queueHivePortalCue(mode, targetId = '') {
+    pendingPortalCue = { mode, targetId: String(targetId || '') };
+    if (hivePortalCueTimer) return;
+    hivePortalCueTimer = window.setTimeout(() => {
+      hivePortalCueTimer = 0;
+      const cue = pendingPortalCue;
+      pendingPortalCue = null;
+      if (!cue || host.hidden || shellTab !== 'subagents' || subagentViewMode !== 'list') return;
+      runHivePortalCue(cue.mode, cue.targetId);
+    }, 110);
+  }
+
+  async function runHivePortalCue(mode = 'dispatch', targetId = '') {
+    const leader = hiveDomRefs.leaderStage;
+    const stage = hiveDomRefs.cellMap.get(targetId)?.querySelector('.wb-hive-cell-stage');
+    if (mode === 'receive' && stage && await playRatkinPortal(stage, 'down')) {
+      return playRatkinPortal(hiveDomRefs.leaderStage, 'up');
+    }
+    return playRatkinPortal(mode === 'receive' ? leader : stage || leader, 'up');
+  }
+
+  // Sync advisor card whenever user switches side-chat pet skin from bottom companion bar
+  window.addEventListener('dimension-pet-skin', () => {
+    if (!host.hidden && shellTab === 'subagents' && subagentViewMode === 'list') {
+      renderSubagentsPane();
+    }
+  });
+
+  // Read saved widths (compact 440px default for Home & Subagents, wider 720px for Blueprint & Browser)
   let dockWidth = 440;
   let wideDockWidth = 720;
   try {
@@ -198,7 +284,7 @@ export function createWorkArtifactsDock({
     const savedWide = Number(localStorage.getItem(DOCK_WIDE_WIDTH_KEY));
     if (Number.isFinite(savedWide) && savedWide >= 420 && savedWide <= 1280) wideDockWidth = savedWide;
   } catch {}
-  const isWideShellTab = () => shellTab !== 'home';
+  const isWideShellTab = () => shellTab !== 'home' && shellTab !== 'subagents';
   const currentDockWidth = () => {
     const sidebarEl = document.querySelector('.sidebar');
     const sidebarW = sidebarEl && !document.getElementById('app')?.classList.contains('is-sidebar-collapsed')
@@ -226,6 +312,12 @@ export function createWorkArtifactsDock({
   homeShellBtn.title = '默认页：工坊任务概览、实时画布、Diff 与成员思路';
   homeShellBtn.innerHTML = `<span class="wb-tab-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 7.2 8 2.6l5.5 4.6v5.8a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V7.2Z"/><path d="M6.2 14V9.4h3.6V14"/></svg></span><span class="wb-tab-label">主页</span>`;
 
+  const subagentsShellBtn = el('button', 'wb-tab is-pinned is-tone-subagents');
+  subagentsShellBtn.type = 'button';
+  subagentsShellBtn.dataset.shellTab = 'subagents';
+  subagentsShellBtn.innerHTML = `<span class="wb-tab-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.5" cy="4.8" r="2.2"/><circle cx="11.5" cy="4.8" r="2.2"/><path d="M3.4 8.2a4.6 4.6 0 0 0 9.2 0c0-2-1.7-3.4-4.6-3.4S3.4 6.2 3.4 8.2Z"/></svg></span><span class="wb-tab-label">鼠族</span><span class="wb-tab-badge" hidden></span>`;
+  const subagentsBadgeEl = subagentsShellBtn.querySelector('.wb-tab-badge');
+
   const canvasShellBtn = el('button', 'wb-tab is-pinned is-tone-canvas');
   canvasShellBtn.type = 'button';
   canvasShellBtn.dataset.shellTab = 'canvas';
@@ -233,7 +325,7 @@ export function createWorkArtifactsDock({
   canvasShellBtn.innerHTML = `<span class="wb-tab-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.4" width="4.2" height="3.6" rx="1"/><rect x="10" y="2.4" width="4.2" height="3.6" rx="1"/><rect x="5.9" y="10.2" width="4.2" height="3.6" rx="1"/><path d="M6 4.2h4M8 4.2v6"/></svg></span><span class="wb-tab-label">蓝图</span>`;
 
   const dynamicTabsSlot = el('div', 'wb-dynamic-tabs');
-  browserTabsWrap.append(homeShellBtn, canvasShellBtn, dynamicTabsSlot);
+  browserTabsWrap.append(homeShellBtn, subagentsShellBtn, canvasShellBtn, dynamicTabsSlot);
 
   const newTabBtn = el('button', 'wb-newtab', '＋');
   newTabBtn.type = 'button';
@@ -254,7 +346,20 @@ export function createWorkArtifactsDock({
     return b;
   };
   const closeBtnHome = makeCloseBtn();
+  const closeBtnSubagents = makeCloseBtn();
   const closeBtnWeb = makeCloseBtn();
+
+  // --- Horizontal Browser Tab Strip (familiar top tabs when using built-in browser) ---
+  const browserTabStrip = el('div', 'wb-browser-tabstrip');
+  browserTabStrip.hidden = true;
+  browserTabStrip.setAttribute('role', 'tablist');
+  browserTabStrip.setAttribute('aria-label', '内置浏览器标签栏');
+  const browserTabStripList = el('div', 'wb-bstrip-list thin-scroll');
+  const browserTabStripNewBtn = el('button', 'wb-bstrip-new', '＋');
+  browserTabStripNewBtn.type = 'button';
+  browserTabStripNewBtn.title = '新建标签页 (Ctrl+T)';
+  browserTabStripNewBtn.setAttribute('aria-label', '新建浏览器标签页');
+  browserTabStrip.append(browserTabStripList, browserTabStripNewBtn);
 
   // --- Browser Navigation & Address Bar (shown when an embedded web tab is active) ---
   const navBar = el('div', 'wb-navbar');
@@ -278,7 +383,7 @@ export function createWorkArtifactsDock({
   takeoverBtn.type = 'button'; takeoverBtn.title = '弹出内置 WebView2 原生窗口接管（方便登录需扫码/验证码网站）';
   takeoverBtn.innerHTML = `${dockSvgIcon('windowPop', 12)}<span>接管窗口</span>`;
   const quoteCtxBtn = el('button', 'wb-tool-btn is-quote');
-  quoteCtxBtn.type = 'button'; quoteCtxBtn.title = '把当前网页标题、链接与选中内容发送至左侧 Work 输入框';
+  quoteCtxBtn.type = 'button'; quoteCtxBtn.title = '把当前网页标题、链接与选中内容发送到左侧输入框';
   quoteCtxBtn.innerHTML = `${svgIcon('sparkles', 12)}<span>引用</span>`;
   const devtoolsBtn = el('button', 'wb-tool-btn', '调试');
   devtoolsBtn.type = 'button'; devtoolsBtn.title = '打开 Chromium 开发者工具 (DevTools)';
@@ -366,6 +471,75 @@ export function createWorkArtifactsDock({
     setWorkLink: (linkCtx) => { if (canvasReal) canvasReal.setWorkLink(linkCtx); else pendingWorkLink = linkCtx; },
   };
 
+  // --- Pane A1: Ratkin QQ Collaboration Panel ---
+  const subagentsShellPane = el('div', 'wb-pane wb-pane-subagents');
+  subagentsShellPane.hidden = true;
+  const subagentsHeader = el('header', 'work-dock-head wb-sub-head');
+  const subagentsBackBtn = el('button', 'wb-sub-back-btn');
+  subagentsBackBtn.type = 'button';
+  subagentsBackBtn.hidden = true;
+  subagentsBackBtn.setAttribute('aria-label', '返回鼠族');
+  subagentsBackBtn.innerHTML = `<span aria-hidden="true">←</span><span>鼠族</span>`;
+  subagentsBackBtn.onclick = () => {
+    subagentViewMode = 'list';
+    renderSubagentsPane();
+  };
+  const subagentsTitleWrap = el('div', 'wb-sub-title-wrap');
+  const subagentsHeadAvatar = el('img', 'wb-sub-head-avatar');
+  subagentsHeadAvatar.alt = '';
+  subagentsHeadAvatar.hidden = true;
+  const subagentsTitleEl = el('div', 'wb-sub-title', '鼠族');
+  const subagentsSummaryEl = el('span', 'wb-sub-summary', '');
+  subagentsTitleWrap.append(subagentsHeadAvatar, subagentsTitleEl, subagentsSummaryEl);
+  const subagentsHeadActions = el('div', 'wb-sub-head-actions');
+  const subagentsHeadExtra = el('div', 'wb-sub-head-extra');
+  subagentsHeadActions.append(subagentsHeadExtra, closeBtnSubagents);
+  subagentsHeader.append(subagentsBackBtn, subagentsTitleWrap, subagentsHeadActions);
+
+  const subagentsTabStrip = el('div', 'wb-sub-quickbar thin-scroll');
+  subagentsTabStrip.hidden = true;
+  subagentsTabStrip.setAttribute('role', 'tablist');
+  subagentsTabStrip.setAttribute('aria-label', '切换子任务会话');
+  const subagentsBody = el('div', 'wb-sub-body thin-scroll');
+
+  // Minimal interactive composer pinned at bottom when viewing an active builtin subagent
+  const subComposerForm = el('form', 'wb-sub-composer');
+  subComposerForm.hidden = true;
+  const composerRow = el('div', 'composer-row');
+  const subComposerInput = el('textarea', 'wb-sub-composer-input thin-scroll');
+  subComposerInput.rows = 1;
+  subComposerInput.autocomplete = 'off';
+  subComposerInput.placeholder = '继续向该子智能体发送指令…';
+  subComposerInput.setAttribute('aria-label', '向子智能体发送指令');
+  const subInterruptLabel = el('label', 'wb-sub-interrupt-toggle');
+  subInterruptLabel.title = '立即打断当前轮次并优先执行新指令';
+  const subInterruptCheck = el('input');
+  subInterruptCheck.type = 'checkbox';
+  subInterruptLabel.append(subInterruptCheck, el('span', '', '打断'));
+  const subSendBtn = el('button', 'send-btn wb-sub-send-btn');
+  subSendBtn.setAttribute('aria-label', '发送');
+  subSendBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.75V3.5m-3.75 3.75L8 3.5l3.75 3.75"/></svg>';
+  subSendBtn.type = 'submit';
+  composerRow.append(subComposerInput, subInterruptLabel, subSendBtn);
+  subComposerForm.append(composerRow);
+  const subDrafts = new Map();
+  let subDraftKey = '', subSending = false;
+  function updateSubInput() {
+    subComposerInput.style.height = '';
+    const height = Math.min(160, subComposerInput.scrollHeight);
+    subComposerInput.style.height = Math.max(36, height) + 'px';
+    composerRow.classList.toggle('is-multiline', height > 40);
+    subSendBtn.disabled = subSending || !subComposerInput.value.trim();
+  }
+  subComposerInput.oninput = updateSubInput;
+  subComposerInput.onkeydown = event => {
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    if (!subSendBtn.disabled) subComposerForm.requestSubmit();
+  };
+
+  subagentsShellPane.append(subagentsHeader, subagentsTabStrip, subagentsBody, subComposerForm);
+
   // --- Pane B: Embedded Native WebView2 Browser Tab ---
   const webShellPane = el('div', 'wb-pane wb-pane-web');
   webShellPane.hidden = true;
@@ -379,7 +553,7 @@ export function createWorkArtifactsDock({
   webViewport.append(webFallback);
   webShellPane.append(webStatusBanner, webStartPage, webViewport);
 
-  shellMain.append(chromeSpacer, navBar, homeShellPane, canvasShellPane, webShellPane);
+  shellMain.append(chromeSpacer, browserTabStrip, navBar, homeShellPane, subagentsShellPane, canvasShellPane, webShellPane);
   host.append(resizer, bookmarkRail, shellMain);
 
   const postNativeBrowser = payload => {
@@ -389,21 +563,37 @@ export function createWorkArtifactsDock({
 
   const getActiveWebTab = () => webTabs.find(t => t.id === shellTab) || null;
 
+  const notifyBrowserTabs = () => {
+    if (!onBrowserTabsChange) return;
+    onBrowserTabsChange({
+      tabs: webTabs.map(t => ({
+        id: t.id,
+        url: t.url || '',
+        title: t.title || (t.url ? extractPortLabel(t.url) : '新标签页'),
+        loading: Boolean(t.loading),
+        isAgentSync: Boolean(t.isAgentSync),
+      })),
+      activeTabId: shellTab,
+      isOpen: !host.hidden,
+      isBrowserActive: !host.hidden && Boolean(getActiveWebTab()),
+    });
+  };
+
   const hasBlockingOverlay = () => {
     if (document.hidden || host.hidden) return true;
-    const appRoot = document.getElementById('app');
-    if (appRoot && !appRoot.classList.contains('is-work-shell')) return true;
     if (document.querySelector('dialog[open]')) return true;
     return Boolean(document.querySelector(
       '#clientSettings:not([hidden]), #modal:not([hidden]), #globalSearchModal:not([hidden]), ' +
       '#drawer:not([hidden]), #publicWorkbenchModal:not([hidden]), #chatImageLightbox:not([hidden]), .modal:not([hidden]), ' +
-      '#modelMenu:not([hidden]), #reviewMenu:not([hidden]), .hcp-popover:not([hidden]), ' +
-      '.work-cli-popover:not([hidden]), [data-cli-picker-open="true"], .context-menu:not([hidden])'
+      '#modelMenu:not([hidden]), #reviewMenu:not([hidden]), #brandModeMenu:not([hidden]), #createMenu:not([hidden]), ' +
+      '#sidebarFilterMenu:not([hidden]), #workPlusMenu:not([hidden]), #workEngineBar:not([hidden]), #workPersonaMenu:not([hidden]), ' +
+      '#botContextMenu:not([hidden]), #botGroupMenu:not([hidden]), ' +
+      '.hcp-popover:not([hidden]), .work-cli-popover:not([hidden]), [data-cli-picker-open="true"], .context-menu:not([hidden])'
     ));
   };
 
   let boundsRaf = 0;
-  const syncNativeBrowserBoundsNow = () => {
+  const syncNativeBrowserBoundsNow = (force = false) => {
     boundsRaf = 0;
     const activeWeb = getActiveWebTab();
     const wantVisible = Boolean(
@@ -416,30 +606,44 @@ export function createWorkArtifactsDock({
     );
     if (!wantVisible) {
       if (nativeBrowserReady) {
-        postNativeBrowser({ action: 'set-bounds', id: activeWeb?.id || '', x: 0, y: 0, width: 0, height: 0, visible: false });
+        const key = `0:${activeWeb?.id || ''}`;
+        if (force || lastSentBoundsKey !== key) {
+          lastSentBoundsKey = key;
+          postNativeBrowser({ action: 'set-bounds', id: activeWeb?.id || '', x: 0, y: 0, width: 0, height: 0, visible: false });
+        }
       }
       return;
     }
     const rect = webViewport.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
+    const x = Math.round(rect.left * dpr);
+    const y = Math.round(rect.top * dpr);
     const w = Math.max(0, Math.round(rect.width * dpr));
     const h = Math.max(0, Math.round(rect.height * dpr));
     if (w < 16 || h < 16) {
-      postNativeBrowser({ action: 'set-bounds', id: activeWeb.id, x: 0, y: 0, width: 0, height: 0, visible: false });
+      const key = `0:${activeWeb.id}`;
+      if (force || lastSentBoundsKey !== key) {
+        lastSentBoundsKey = key;
+        postNativeBrowser({ action: 'set-bounds', id: activeWeb.id, x: 0, y: 0, width: 0, height: 0, visible: false });
+      }
       return;
     }
+    const key = `1:${activeWeb.id}:${x},${y},${w},${h}`;
+    if (!force && lastSentBoundsKey === key) return;
+    lastSentBoundsKey = key;
     postNativeBrowser({
       action: 'set-bounds',
       id: activeWeb.id,
-      x: Math.round(rect.left * dpr),
-      y: Math.round(rect.top * dpr),
+      x,
+      y,
       width: w,
       height: h,
       visible: true,
     });
   };
-  const scheduleNativeBoundsSync = () => {
-    if (!boundsRaf) boundsRaf = requestAnimationFrame(syncNativeBrowserBoundsNow);
+  const scheduleNativeBoundsSync = (force = false) => {
+    if (force) lastSentBoundsKey = '';
+    if (!boundsRaf) boundsRaf = requestAnimationFrame(() => syncNativeBrowserBoundsNow(force));
   };
 
   // Listen to native WebView2 embedded browser bridge
@@ -449,6 +653,7 @@ export function createWorkArtifactsDock({
       if (!msg || msg.source !== 'dimension-browser') return;
       if (msg.action === 'ready' && msg.native) {
         nativeBrowserReady = true;
+        lastSentBoundsKey = '';
         for (const t of webTabs) {
           if (t.url) {
             t.loading = true;
@@ -456,7 +661,7 @@ export function createWorkArtifactsDock({
           }
         }
         renderActiveWebPane();
-        scheduleNativeBoundsSync();
+        scheduleNativeBoundsSync(true);
         return;
       }
       if (msg.action === 'tab-state') {
@@ -487,11 +692,19 @@ export function createWorkArtifactsDock({
     postNativeBrowser({ action: 'hello' });
   }
 
-  // Keep native child WebView2 cleanly aligned and hidden behind any modal/popover
+  // Keep native child WebView2 cleanly aligned (including when sidebar collapses/resizes and shifts rect.left)
   const viewportResizeObserver = typeof ResizeObserver === 'function'
     ? new ResizeObserver(() => scheduleNativeBoundsSync())
     : null;
   viewportResizeObserver?.observe(webViewport);
+  const sidebarElForBounds = document.getElementById('sidebar');
+  if (sidebarElForBounds) viewportResizeObserver?.observe(sidebarElForBounds);
+  document.getElementById('app')?.addEventListener('transitionend', event => {
+    if (event.propertyName === 'grid-template-columns') scheduleNativeBoundsSync();
+  });
+  document.getElementById('workspace')?.addEventListener('transitionend', event => {
+    if (event.propertyName === 'grid-template-columns') scheduleNativeBoundsSync();
+  });
   const overlayObserver = typeof MutationObserver === 'function'
     ? new MutationObserver(() => scheduleNativeBoundsSync())
     : null;
@@ -508,7 +721,9 @@ export function createWorkArtifactsDock({
   const notifyVisibility = open => {
     onVisibilityChange?.(open);
     onLayoutChange?.(open);
+    notifyBrowserTabs();
     scheduleNativeBoundsSync();
+    if (open) setTimeout(() => scheduleNativeBoundsSync(), 260);
   };
 
   const cleanupPreviewHost = () => {
@@ -526,7 +741,9 @@ export function createWorkArtifactsDock({
     const workspace = document.getElementById('workspace');
     if (!workspace) return;
     const open = !host.hidden;
-    const overlay = window.innerWidth <= 920;
+    const ratkinOverlay = shellTab === 'subagents';
+    const overlay = ratkinOverlay || window.innerWidth <= 920;
+    workspace.classList.toggle('ratkin-dock-overlay', open && ratkinOverlay);
     const activeWidth = currentDockWidth();
     workspace.classList.toggle('has-work-dock', open && !overlay);
     workspace.classList.toggle('work-dock-overlay', open && overlay);
@@ -537,7 +754,7 @@ export function createWorkArtifactsDock({
 
   // Drag resizer (remembers compact width for Home and wide width for Browser / Desktop tabs)
   resizer.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || window.innerWidth <= 980) return;
+    if (event.button !== 0 || shellTab === 'subagents' || window.innerWidth <= 980) return;
     event.preventDefault();
     resizer.setPointerCapture(event.pointerId);
     const startX = event.clientX;
@@ -607,21 +824,29 @@ export function createWorkArtifactsDock({
 
   function renderBrowserTabBar() {
     homeShellBtn.classList.toggle('is-active', shellTab === 'home');
+    subagentsShellBtn.classList.toggle('is-active', shellTab === 'subagents');
     canvasShellBtn.classList.toggle('is-active', shellTab === 'canvas');
+    updateSubagentsBadge();
     dynamicTabsSlot.replaceChildren();
+    browserTabStripList.replaceChildren();
     for (let i = 0; i < webTabs.length; i++) {
       const tab = webTabs[i];
+      const active = shellTab === tab.id;
       const toneClass = `is-tone-web-${i % 3}`;
-      const btn = el('button', `wb-tab is-web ${toneClass}${shellTab === tab.id ? ' is-active' : ''}`);
+      const labelText = tab.title || (tab.url ? extractPortLabel(tab.url) : '新标签页');
+      const tipText = tab.url ? `${tab.title || tab.url}\n${tab.url}` : '新标签页';
+
+      // 1) Left-edge bookmark strip
+      const btn = el('button', `wb-tab is-web ${toneClass}${active ? ' is-active' : ''}`);
       btn.type = 'button';
       btn.dataset.shellTab = tab.id;
-      btn.title = tab.url ? `${tab.title || tab.url}\n${tab.url}` : '新建网页书签';
+      btn.title = tipText;
       const dot = el('span', `wb-tab-dot${tab.loading ? ' is-loading' : ''}`);
-      const label = el('span', 'wb-tab-label', tab.title || (tab.url ? extractPortLabel(tab.url) : '新网页'));
+      const label = el('span', 'wb-tab-label', labelText);
       const closeX = el('span', 'wb-tab-x', '×');
-      closeX.title = '撕掉此书签（关闭标签）';
+      closeX.title = '关闭标签页';
       closeX.setAttribute('role', 'button');
-      closeX.setAttribute('aria-label', `关闭 ${label.textContent}`);
+      closeX.setAttribute('aria-label', `关闭 ${labelText}`);
       closeX.onclick = e => {
         e.stopPropagation();
         closeWebTab(tab.id);
@@ -632,7 +857,35 @@ export function createWorkArtifactsDock({
       };
       btn.append(dot, label, closeX);
       dynamicTabsSlot.append(btn);
+
+      // 2) Top horizontal browser tab strip
+      const hTab = el('button', `wb-bstrip-tab ${toneClass}${active ? ' is-active' : ''}`);
+      hTab.type = 'button';
+      hTab.setAttribute('role', 'tab');
+      hTab.setAttribute('aria-selected', String(active));
+      hTab.dataset.webTabId = tab.id;
+      hTab.title = tipText;
+      const hDot = el('span', `wb-bstrip-dot${tab.loading ? ' is-loading' : ''}`);
+      const hTitle = el('span', 'wb-bstrip-title', labelText);
+      const hClose = el('span', 'wb-bstrip-close', '×');
+      hClose.title = '关闭标签页';
+      hClose.setAttribute('role', 'button');
+      hClose.setAttribute('aria-label', `关闭 ${labelText}`);
+      hClose.onclick = e => {
+        e.stopPropagation();
+        closeWebTab(tab.id);
+      };
+      hTab.onclick = () => setShellTab(tab.id);
+      hTab.onauxclick = e => {
+        if (e.button === 1) { e.preventDefault(); closeWebTab(tab.id); }
+      };
+      hTab.append(hDot, hTitle, hClose);
+      browserTabStripList.append(hTab);
+      if (active) {
+        requestAnimationFrame(() => hTab.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }));
+      }
     }
+    notifyBrowserTabs();
   }
 
   function renderStartPage(tab) {
@@ -766,31 +1019,49 @@ export function createWorkArtifactsDock({
       tab.title = extractPortLabel(normalized);
     }
     if (nativeBrowserReady) {
-      postNativeBrowser({ action: 'navigate', id: tab.id, url: normalized });
+      postNativeBrowser({ action: 'navigate', id: tab.id, url: normalized, activate: shellTab === tab.id });
     }
     renderBrowserTabBar();
     if (shellTab === tab.id) renderActiveWebPane();
   }
 
-  function openBrowserTabWithUrl(rawUrl = '') {
+  function ensureWebTabCapacity() {
+    while (webTabs.length >= MAX_WEB_TABS) {
+      const victim = webTabs.find(t => t.id !== shellTab) || webTabs[0];
+      if (!victim) break;
+      const idx = webTabs.indexOf(victim);
+      if (idx >= 0) webTabs.splice(idx, 1);
+      if (lastActivatedNativeTabId === victim.id) lastActivatedNativeTabId = '';
+      if (lastWebTabId === victim.id) lastWebTabId = '';
+      if (nativeBrowserReady) postNativeBrowser({ action: 'close', id: victim.id });
+    }
+  }
+
+  function openBrowserTabWithUrl(rawUrl = '', { activate = true, title = '', isAgentSync = false } = {}) {
     const cleanUrl = rawUrl ? normalizeBrowserInput(rawUrl) : '';
+    ensureWebTabCapacity();
     const id = `web-${++webTabSeq}`;
     const tab = {
       id,
       url: cleanUrl,
-      title: cleanUrl ? extractPortLabel(cleanUrl) : '新标签页',
+      title: String(title || '').trim() || (cleanUrl ? extractPortLabel(cleanUrl) : '新标签页'),
       loading: Boolean(cleanUrl && nativeBrowserReady),
       canGoBack: false,
       canGoForward: false,
       error: '',
+      isAgentSync: Boolean(isAgentSync),
     };
     webTabs.push(tab);
     if (cleanUrl && nativeBrowserReady) {
-      postNativeBrowser({ action: 'create', id, url: cleanUrl, activate: true });
+      postNativeBrowser({ action: 'create', id, url: cleanUrl, activate: Boolean(activate) });
     }
-    openShellTab(id);
-    if (!cleanUrl) {
-      setTimeout(() => { urlInput.focus(); urlInput.select(); }, 30);
+    if (activate) {
+      openShellTab(id);
+      if (!cleanUrl) {
+        setTimeout(() => { urlInput.focus(); urlInput.select(); }, 30);
+      }
+    } else {
+      renderBrowserTabBar();
     }
     return id;
   }
@@ -800,10 +1071,25 @@ export function createWorkArtifactsDock({
     if (idx < 0) return;
     webTabs.splice(idx, 1);
     if (lastActivatedNativeTabId === tabId) lastActivatedNativeTabId = '';
+    if (lastWebTabId === tabId) lastWebTabId = webTabs[idx]?.id || webTabs[idx - 1]?.id || '';
     if (nativeBrowserReady) postNativeBrowser({ action: 'close', id: tabId });
     if (shellTab === tabId) {
       const next = webTabs[idx] || webTabs[idx - 1];
-      setShellTab(next ? next.id : 'home');
+      if (next) {
+        setShellTab(next.id);
+      } else if (!document.getElementById('app')?.classList.contains('is-work-shell')) {
+        // Chat 模式下关掉最后一个网页标签时直接收起右侧栏，避免停在空 Work 主页
+        shellTab = 'home';
+        homeShellPane.hidden = false;
+        canvasShellPane.hidden = true;
+        webShellPane.hidden = true;
+        browserTabStrip.hidden = true;
+        navBar.hidden = true;
+        renderBrowserTabBar();
+        close({ byUser: true });
+      } else {
+        setShellTab('home');
+      }
     } else {
       renderBrowserTabBar();
     }
@@ -824,38 +1110,36 @@ export function createWorkArtifactsDock({
     const cleanUrl = normalizeBrowserInput(rawUrl);
     if (!cleanUrl) return '';
     const autoReveal = Boolean(options.autoReveal || options.open);
+    const forceNewTab = Boolean(options.newTab);
 
-    let tab = webTabs.find(t => t.isAgentSync) || webTabs.find(t => t.url === cleanUrl);
+    // 同一网址复用已有标签页；不同新网址自动新建独立标签页（不再覆盖旧网页）
+    let tab = forceNewTab ? null : webTabs.find(t => t.url === cleanUrl);
+    if (!tab && !forceNewTab) {
+      // 如果当前正停在一个空白新标签页，优先填入这个空白页，避免留下多余空白标签
+      const activeBlank = webTabs.find(t => t.id === shellTab && !t.url);
+      if (activeBlank) tab = activeBlank;
+    }
+
     if (!tab) {
-      const id = `web-${++webTabSeq}`;
-      tab = {
-        id,
-        url: cleanUrl,
-        title: String(rawTitle || '').trim() || extractPortLabel(cleanUrl),
-        loading: Boolean(nativeBrowserReady),
-        canGoBack: false,
-        canGoForward: false,
-        error: '',
+      return openBrowserTabWithUrl(cleanUrl, {
+        activate: autoReveal,
+        title: rawTitle,
         isAgentSync: true,
-      };
-      webTabs.push(tab);
-      if (nativeBrowserReady) {
-        postNativeBrowser({ action: 'create', id, url: cleanUrl, activate: autoReveal });
-      }
-    } else {
-      const urlChanged = tab.url !== cleanUrl;
-      tab.url = cleanUrl;
-      tab.error = '';
-      tab.isAgentSync = true;
-      if (String(rawTitle || '').trim()) {
-        tab.title = String(rawTitle).trim();
-      } else if (urlChanged) {
-        tab.title = extractPortLabel(cleanUrl);
-      }
-      if (urlChanged && nativeBrowserReady) {
-        tab.loading = true;
-        postNativeBrowser({ action: 'navigate', id: tab.id, url: cleanUrl });
-      }
+      });
+    }
+
+    const urlChanged = tab.url !== cleanUrl;
+    tab.url = cleanUrl;
+    tab.error = '';
+    tab.isAgentSync = true;
+    if (String(rawTitle || '').trim()) {
+      tab.title = String(rawTitle).trim();
+    } else if (urlChanged || !tab.title || tab.title === '新标签页') {
+      tab.title = extractPortLabel(cleanUrl);
+    }
+    if (urlChanged && nativeBrowserReady) {
+      tab.loading = true;
+      postNativeBrowser({ action: 'navigate', id: tab.id, url: cleanUrl, activate: autoReveal || shellTab === tab.id });
     }
 
     renderBrowserTabBar();
@@ -871,10 +1155,13 @@ export function createWorkArtifactsDock({
     const prev = shellTab;
     if (nextShellTab === 'canvas') {
       shellTab = 'canvas';
+    } else if (nextShellTab === 'subagents') {
+      shellTab = 'subagents';
     } else if (nextShellTab === 'home') {
       shellTab = 'home';
     } else if (webTabs.some(t => t.id === nextShellTab)) {
       shellTab = nextShellTab;
+      lastWebTabId = nextShellTab;
     } else {
       shellTab = 'home';
     }
@@ -887,9 +1174,16 @@ export function createWorkArtifactsDock({
     }
 
     homeShellPane.hidden = shellTab !== 'home';
+    if (prev === 'subagents' && shellTab !== 'subagents') setAdvisorSlot?.(null);
+    subagentsShellPane.hidden = shellTab !== 'subagents';
     canvasShellPane.hidden = shellTab !== 'canvas';
-    webShellPane.hidden = shellTab === 'home' || shellTab === 'canvas';
+    webShellPane.hidden = shellTab === 'home' || shellTab === 'subagents' || shellTab === 'canvas';
+    browserTabStrip.hidden = webShellPane.hidden;
     navBar.hidden = webShellPane.hidden;
+
+    if (shellTab === 'subagents') {
+      subagentHasUnread = false;
+    }
 
     renderBrowserTabBar();
     syncWidthVar();
@@ -899,6 +1193,10 @@ export function createWorkArtifactsDock({
       if (activeTab === 'overview') renderOverviewPane();
       else if (activeTab === 'artifacts') renderArtifactsPane();
       else renderInspectorPane();
+      scheduleNativeBoundsSync();
+    } else if (shellTab === 'subagents') {
+      lastActivatedNativeTabId = '';
+      renderSubagentsPane();
       scheduleNativeBoundsSync();
     } else if (shellTab === 'canvas') {
       lastActivatedNativeTabId = '';
@@ -920,8 +1218,13 @@ export function createWorkArtifactsDock({
   }
 
   homeShellBtn.onclick = () => setShellTab('home');
+  subagentsShellBtn.onclick = () => setShellTab('subagents');
   canvasShellBtn.onclick = () => setShellTab('canvas');
   newTabBtn.onclick = () => openBrowserTabWithUrl('');
+  browserTabStripNewBtn.onclick = () => openBrowserTabWithUrl('');
+  browserTabStrip.addEventListener('dblclick', e => {
+    if (e.target === browserTabStrip || e.target === browserTabStripList) openBrowserTabWithUrl('');
+  });
   takeoverBtn.onclick = () => void takeoverBrowserEngine();
   navBackBtn.onclick = () => { const t = getActiveWebTab(); if (t) postNativeBrowser({ action: 'go-back', id: t.id }); };
   navFwdBtn.onclick = () => { const t = getActiveWebTab(); if (t) postNativeBrowser({ action: 'go-forward', id: t.id }); };
@@ -1028,21 +1331,46 @@ export function createWorkArtifactsDock({
     if (shellTab === 'canvas') modelCanvasCtrl.deactivate();
     lastActivatedNativeTabId = '';
     cleanupPreviewHost();
+    setAdvisorSlot?.(null);
     host.hidden = true;
     syncWidthVar();
     scheduleNativeBoundsSync();
+    updateSubagentsBadge();
   };
   closeBtnHome.onclick = () => close();
+  closeBtnSubagents.onclick = () => close();
   closeBtnWeb.onclick = () => close();
 
   const hasOpenPopover = () => !!document.querySelector(
     '.hcp-popover:not([hidden]), .work-cli-popover:not([hidden]), [data-cli-picker-open="true"]'
   );
   document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || event.defaultPrevented) return;
-    if (hasOpenPopover()) return;
-    if (!host.hidden && !document.querySelector('dialog[open]') && document.getElementById('modal')?.hidden !== false) {
-      close();
+    if (event.defaultPrevented) return;
+    const noModal = !document.querySelector('dialog[open]')
+      && document.getElementById('modal')?.hidden !== false
+      && document.getElementById('clientSettings')?.hidden !== false;
+    if (event.key === 'Escape') {
+      if (hasOpenPopover()) return;
+      if (!host.hidden && noModal) {
+        close();
+      }
+      return;
+    }
+    // 内置浏览器激活时提供熟悉的 Ctrl+T 新建标签 / Ctrl+W 关闭当前标签 / Ctrl+L 聚焦地址栏
+    if (!host.hidden && noModal && getActiveWebTab() && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && !event.repeat) {
+      const k = event.key.toLowerCase();
+      if (k === 't') {
+        event.preventDefault();
+        openBrowserTabWithUrl('');
+      } else if (k === 'w') {
+        event.preventDefault();
+        const active = getActiveWebTab();
+        if (active) closeWebTab(active.id);
+      } else if (k === 'l') {
+        event.preventDefault();
+        urlInput.focus();
+        urlInput.select();
+      }
     }
   });
 
@@ -2122,6 +2450,1239 @@ export function createWorkArtifactsDock({
     }
   }
 
+  function formatSubagentDuration(ms) {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    if (n < 1000) return `${Math.round(n)}ms`;
+    if (n < 60000) return `${(n / 1000).toFixed(1)}s`;
+    const mins = Math.floor(n / 60000);
+    const secs = Math.round((n % 60000) / 1000);
+    return `${mins}m ${secs}s`;
+  }
+
+  function subagentSourceLabel(source, fallback = '') {
+    const k = String(source || '').trim().toLowerCase();
+    const map = {
+      builtin: '内置子智能体',
+      'claude-code': 'Claude Code',
+      codex: 'Codex',
+      antigravity: 'Antigravity',
+      hermes: 'Hermes',
+      'deepseek-harness': 'DeepSeek Harness',
+      'kimi-code': 'Kimi Code',
+      opencode: 'OpenCode',
+      'qwen-code': 'Qwen Code',
+      'gemini-cli': 'Gemini CLI',
+    };
+    return map[k] || fallback || source || '子智能体';
+  }
+
+  function isSubagentBusy(status) {
+    return status === 'running' || status === 'working' || status === 'pending_init';
+  }
+
+  function isSubagentDead(status) {
+    return status === 'shutdown' || status === 'killed';
+  }
+
+  function subagentStatusLabel(status) {
+    if (status === 'pending_init') return '初始化中';
+    if (status === 'working') return '工作中';
+    if (status === 'running') return '运行中';
+    if (status === 'waiting') return '待命';
+    if (status === 'completed') return '已完成';
+    if (status === 'killed') return '已解散';
+    if (status === 'shutdown') return '已关闭';
+    if (status === 'cancelled') return '已取消';
+    if (status === 'errored' || status === 'failed') return '异常';
+    return '待命';
+  }
+
+  function subagentModeLabel(mode) {
+    const m = String(mode || '').toLowerCase();
+    if (m === 'explorer') return 'explorer · 只读探索';
+    if (m === 'worker') return 'worker · 工程实现';
+    if (m === 'default') return 'default · 通用';
+    if (m === 'research') return '只读调研';
+    if (m === 'cli') return 'CLI 子代理';
+    return mode || '独立子线程';
+  }
+
+  function subagentStepIconName(cat) {
+    const c = String(cat || '').toLowerCase();
+    if (c === 'read' || c === 'list') return 'file';
+    if (c === 'search') return 'search';
+    if (c === 'edit' || c === 'write') return 'edit';
+    if (c === 'exec' || c === 'command') return 'terminal';
+    if (c === 'web' || c === 'browser') return 'globe';
+    if (c === 'subagent') return 'sparkles';
+    return 'wrench';
+  }
+
+  function getSubagentsList() {
+    return subagentOrder.map(id => subagentMap.get(id)).filter(Boolean);
+  }
+
+  function updateSubagentsBadge() {
+    const list = getSubagentsList();
+    const total = list.length;
+    const running = list.filter(s => isSubagentBusy(s.status)).length;
+    const hasAny = total > 0 || swarmBoardPosts.length > 0;
+    subagentsShellBtn.classList.toggle('has-items', hasAny);
+    subagentsShellBtn.classList.toggle('has-running', running > 0);
+    subagentsShellBtn.classList.toggle('has-unread', subagentHasUnread && shellTab !== 'subagents');
+    if (subagentsBadgeEl) {
+      if (total > 0) {
+        subagentsBadgeEl.hidden = false;
+        subagentsBadgeEl.textContent = running > 0 ? String(running) : String(total);
+        subagentsBadgeEl.classList.toggle('is-running', running > 0);
+      } else {
+        subagentsBadgeEl.hidden = true;
+        subagentsBadgeEl.textContent = '';
+        subagentsBadgeEl.classList.remove('is-running');
+      }
+    }
+    if (total === 0) {
+      subagentsSummaryEl.textContent = '';
+    } else if (running > 0) {
+      subagentsSummaryEl.textContent = `${running} 运行中 · 共 ${total}`;
+    } else {
+      subagentsSummaryEl.textContent = `共 ${total}`;
+    }
+    if (onSubagentsChange) {
+      onSubagentsChange({
+        total,
+        running,
+        isOpen: !host.hidden,
+        isSubagentsActive: !host.hidden && shellTab === 'subagents',
+        hasUnread: subagentHasUnread && shellTab !== 'subagents',
+      });
+    }
+  }
+
+  function scheduleRenderSubagents() {
+    updateSubagentsBadge();
+    if (host.hidden || shellTab !== 'subagents') return;
+    if (subagentRenderTimer) return;
+    subagentRenderTimer = window.setTimeout(() => {
+      subagentRenderTimer = 0;
+      if (!host.hidden && shellTab === 'subagents') renderSubagentsPane();
+    }, 60);
+  }
+
+  function mergeSwarmBoardPost(rawPost, { boardTitle = '', runId = '' } = {}) {
+    if (runId) swarmBoardRunId = String(runId);
+    if (boardTitle) swarmBoardTitle = String(boardTitle);
+    if (!rawPost || typeof rawPost !== 'object') return false;
+    const postId = String(rawPost.id || `post-${rawPost.seq || swarmBoardPosts.length + 1}`).trim();
+    const msg = String(rawPost.message || '').trim();
+    if (!msg) return false;
+    if (swarmBoardPosts.some(p => p.id === postId)) return false;
+    swarmBoardPosts.push({
+      id: postId,
+      seq: Number(rawPost.seq) || (swarmBoardPosts.length + 1),
+      author: String(rawPost.author || 'coordinator'),
+      authorLabel: String(rawPost.authorLabel || rawPost.author || '主控'),
+      mentions: Array.isArray(rawPost.mentions) ? rawPost.mentions.map(String) : [],
+      message: msg,
+      fromUser: Boolean(rawPost.fromUser),
+      tsMs: Number(rawPost.tsMs) || Date.now(),
+    });
+    if (swarmBoardPosts.length > 200) swarmBoardPosts.splice(0, swarmBoardPosts.length - 200);
+    return true;
+  }
+
+  function mergeSubagentEvent(payload) {
+    if (!payload || typeof payload !== 'object') return null;
+    const phase = String(payload.phase || '');
+    if (phase === 'board') {
+      const isNewPost = mergeSwarmBoardPost(payload.boardPost, {
+        boardTitle: payload.boardTitle || '',
+        runId: payload.runId || '',
+      });
+      return { isBoard: true, isNew: isNewPost };
+    }
+    const id = String(payload.subagentId || payload.agentId || payload.id || '').trim();
+    if (!id) return null;
+    let entry = subagentMap.get(id);
+    const isNew = !entry;
+    if (!entry) {
+      entry = {
+        id,
+        runId: String(payload.runId || ''),
+        parentCallId: String(payload.parentCallId || ''),
+        kind: String(payload.kind || 'subagent'),
+        rosterName: String(payload.rosterName || ''),
+        workspaceMode: String(payload.workspaceMode || 'inherit'),
+        worktreeBranch: String(payload.worktreeBranch || ''),
+        worktreePath: String(payload.worktreePath || ''),
+        nickname: String(payload.nickname || payload.role || '子智能体'),
+        role: String(payload.nickname || payload.role || '子智能体'),
+        agentType: String(payload.agentType || payload.mode || 'default'),
+        source: String(payload.source || 'builtin'),
+        sourceLabel: String(payload.sourceLabel || ''),
+        mode: String(payload.agentType || payload.mode || 'default'),
+        model: String(payload.model || ''),
+        forkContext: Boolean(payload.forkContext),
+        interactive: payload.interactive !== undefined ? Boolean(payload.interactive) : (String(payload.source || 'builtin') === 'builtin'),
+        prompt: String(payload.prompt || ''),
+        status: String(payload.status || (payload.kind === 'swarm' ? 'working' : 'running')),
+        progress: '',
+        text: '',
+        error: '',
+        durationMs: Number(payload.durationMs) || 0,
+        toolCount: Number(payload.toolCount) || 0,
+        turnCount: Number(payload.turnCount || payload.roundCount) || 1,
+        artifacts: [],
+        inputs: [],
+        steps: [],
+        stepIndex: new Map(),
+        updatedAt: Date.now(),
+      };
+      subagentMap.set(id, entry);
+      subagentOrder.push(id);
+    }
+
+    if (payload.runId) entry.runId = String(payload.runId);
+    if (payload.parentCallId) entry.parentCallId = String(payload.parentCallId);
+    if (payload.kind) entry.kind = String(payload.kind);
+    if (payload.rosterName) entry.rosterName = String(payload.rosterName);
+    if (payload.workspaceMode) entry.workspaceMode = String(payload.workspaceMode);
+    if (payload.worktreeBranch) entry.worktreeBranch = String(payload.worktreeBranch);
+    if (payload.worktreePath) entry.worktreePath = String(payload.worktreePath);
+    if (payload.nickname || payload.role) {
+      const nick = String(payload.nickname || payload.role);
+      entry.nickname = nick;
+      entry.role = nick;
+    }
+    if (payload.agentType) {
+      entry.agentType = String(payload.agentType);
+      entry.mode = entry.agentType;
+    } else if (payload.mode) {
+      entry.mode = String(payload.mode);
+    }
+    if (payload.source) entry.source = String(payload.source);
+    if (payload.sourceLabel) entry.sourceLabel = String(payload.sourceLabel);
+    if (payload.model) entry.model = String(payload.model);
+    if (typeof payload.forkContext === 'boolean') entry.forkContext = payload.forkContext;
+    if (typeof payload.interactive === 'boolean') entry.interactive = payload.interactive;
+    if (payload.prompt && (!entry.prompt || payload.prompt.length >= entry.prompt.length)) {
+      entry.prompt = String(payload.prompt);
+    }
+    if (Number.isFinite(Number(payload.durationMs)) && Number(payload.durationMs) > 0) {
+      entry.durationMs = Number(payload.durationMs);
+    }
+    if (Number.isFinite(Number(payload.toolCount)) && Number(payload.toolCount) > entry.toolCount) {
+      entry.toolCount = Number(payload.toolCount);
+    }
+    if (Number.isFinite(Number(payload.turnCount)) && Number(payload.turnCount) > entry.turnCount) {
+      entry.turnCount = Number(payload.turnCount);
+    }
+
+    const activeSt = entry.kind === 'swarm' ? 'working' : 'running';
+    if (phase === 'started') {
+      if (!isSubagentDead(entry.status) && entry.status !== 'completed' && entry.status !== 'waiting' && entry.status !== 'errored' && entry.status !== 'failed') {
+        entry.status = String(payload.status || activeSt);
+      }
+    } else if (phase === 'input') {
+      entry.status = String(payload.status || activeSt);
+      entry.error = '';
+      const msg = String(payload.inputMessage || payload.message || '').trim();
+      if (msg) {
+        const lastIn = entry.inputs[entry.inputs.length - 1];
+        if (!lastIn || lastIn.message !== msg) {
+          entry.inputs.push({ message: msg, fromUser: Boolean(payload.fromUser), turn: entry.turnCount });
+        }
+      }
+    } else if (phase === 'progress') {
+      if (payload.progress) entry.progress = String(payload.progress);
+      if (!isSubagentDead(entry.status) && entry.status !== 'completed' && entry.status !== 'waiting' && entry.status !== 'errored' && entry.status !== 'failed') {
+        entry.status = String(payload.status || activeSt);
+      }
+    } else if (phase === 'step' && payload.step && typeof payload.step === 'object') {
+      const st = payload.step;
+      const stepId = String(st.id || `step-${entry.steps.length + 1}`);
+      const existing = entry.stepIndex.get(stepId);
+      if (existing) {
+        if (st.toolName) existing.toolName = String(st.toolName);
+        if (st.actionCategory) existing.actionCategory = String(st.actionCategory);
+        if (st.verb) existing.verb = String(st.verb);
+        if (st.target) existing.target = String(st.target);
+        if (st.status) existing.status = String(st.status);
+        if (st.output) existing.output = String(st.output);
+        if (typeof st.isError === 'boolean') existing.isError = st.isError;
+      } else {
+        const rec = {
+          id: stepId,
+          kind: String(st.kind || 'tool_start'),
+          toolName: String(st.toolName || ''),
+          actionCategory: String(st.actionCategory || 'tool'),
+          verb: String(st.verb || '执行操作'),
+          target: String(st.target || st.toolName || ''),
+          status: String(st.status || (st.kind === 'tool_end' ? (st.isError ? 'failed' : 'completed') : 'running')),
+          output: String(st.output || ''),
+          isError: Boolean(st.isError),
+        };
+        entry.steps.push(rec);
+        entry.stepIndex.set(stepId, rec);
+        if (entry.steps.length > 120) {
+          const dropped = entry.steps.shift();
+          if (dropped) entry.stepIndex.delete(dropped.id);
+        }
+      }
+      if (entry.steps.length > entry.toolCount) entry.toolCount = entry.steps.length;
+    } else if (phase === 'completed') {
+      entry.status = String(payload.status || (entry.kind === 'swarm' ? 'waiting' : 'completed'));
+      if (payload.text) entry.text = String(payload.text);
+      entry.error = '';
+    } else if (phase === 'closed') {
+      entry.status = String(payload.status || (entry.kind === 'swarm' ? 'killed' : 'shutdown'));
+      entry.interactive = false;
+    } else if (phase === 'failed') {
+      entry.status = payload.status === 'cancelled' ? 'cancelled' : 'errored';
+      if (payload.error) entry.error = String(payload.error);
+      if (payload.text && !entry.text) entry.text = String(payload.text);
+    } else if (payload.status) {
+      entry.status = String(payload.status);
+      if (isSubagentDead(entry.status)) entry.interactive = false;
+    }
+
+    if (Array.isArray(payload.inputs) && !phase) {
+      for (const inp of payload.inputs) {
+        if (!inp || !inp.message) continue;
+        if (!entry.inputs.some(x => x.message === inp.message && x.turn === inp.turn)) {
+          entry.inputs.push({ message: String(inp.message), fromUser: Boolean(inp.fromUser), turn: Number(inp.turn) || 0 });
+        }
+      }
+    }
+    if (Array.isArray(payload.artifacts)) {
+      for (const a of payload.artifacts) {
+        const s = String(a || '').trim();
+        if (s && !entry.artifacts.includes(s)) entry.artifacts.push(s);
+      }
+    }
+    if (Array.isArray(payload.steps) && payload.steps.length && !phase) {
+      for (const st of payload.steps) {
+        if (!st || typeof st !== 'object') continue;
+        const stepId = String(st.id || `step-${entry.steps.length + 1}`);
+        if (entry.stepIndex.has(stepId)) continue;
+        const rec = {
+          id: stepId,
+          kind: String(st.kind || 'tool_end'),
+          toolName: String(st.toolName || ''),
+          actionCategory: String(st.actionCategory || 'tool'),
+          verb: String(st.verb || '执行操作'),
+          target: String(st.target || st.toolName || ''),
+          status: String(st.status || (st.isError ? 'failed' : 'completed')),
+          output: String(st.output || ''),
+          isError: Boolean(st.isError),
+        };
+        entry.steps.push(rec);
+        entry.stepIndex.set(stepId, rec);
+      }
+    }
+    if (!phase && payload.text) entry.text = String(payload.text);
+    if (!phase && payload.error) entry.error = String(payload.error);
+    if (!phase && payload.progress) entry.progress = String(payload.progress);
+
+    entry.updatedAt = Date.now();
+    if (!activeSubagentId || (isNew && subagentOrder.length === 1)) {
+      activeSubagentId = id;
+    }
+    return { entry, isNew };
+  }
+
+  subComposerForm.onsubmit = async e => {
+    e.preventDefault();
+    const targetId = subComposerForm.dataset.targetId || '';
+    const rid = subComposerForm.dataset.runId || resolveActiveRunId();
+    const submitted = subComposerInput.value;
+    const draftKey = subDraftKey;
+    const message = submitted.trim();
+    if (!targetId || !rid || !message || subSending) return;
+    const interrupt = Boolean(subInterruptCheck.checked);
+    subSending = true;
+    updateSubInput();
+    const clearSentDraft = () => {
+      if (subDraftKey === draftKey && subComposerInput.value === submitted) {
+        subComposerInput.value = '';
+        subInterruptCheck.checked = false;
+      } else if (subDraftKey !== draftKey && subDrafts.get(draftKey) === submitted) {
+        subDrafts.delete(draftKey);
+      }
+    };
+    try {
+      if (targetId === BOARD_VIEW_ID) {
+        const res = await api(`/api/dimension/work/runs/${encodeURIComponent(rid)}/subagents/board`, {
+          method: 'POST',
+          body: { message, interrupt },
+        });
+        clearSentDraft();
+        if (res?.post) {
+          mergeSwarmBoardPost(res.post, { runId: rid });
+        } else {
+          mergeSwarmBoardPost({ author: 'user', authorLabel: '你', message, fromUser: true, tsMs: Date.now() }, { runId: rid });
+        }
+        renderSubagentsPane();
+      } else {
+        await api(`/api/dimension/work/runs/${encodeURIComponent(rid)}/subagents/${encodeURIComponent(targetId)}/input`, {
+          method: 'POST',
+          body: { message, interrupt },
+        });
+        clearSentDraft();
+        const targetEntry = subagentMap.get(targetId);
+        mergeSubagentEvent({
+          subagentId: targetId,
+          phase: 'input',
+          status: targetEntry?.kind === 'swarm' ? 'working' : 'running',
+          inputMessage: message,
+          fromUser: true,
+        });
+        renderSubagentsPane();
+      }
+    } catch (err) {
+      (onNotify || messageActionNotice)(err?.message || '向子智能体发送指令失败');
+    } finally {
+      subSending = false;
+      updateSubInput();
+    }
+  };
+
+  function syncSubComposer(current, { isBoard = false } = {}) {
+    const rid = isBoard ? swarmBoardRunId || resolveActiveRunId() : current?.runId || resolveActiveRunId();
+    const target = isBoard ? BOARD_VIEW_ID :
+      current?.source === 'builtin' && current.interactive && !isSubagentDead(current.status) ? current.id : '';
+    const key = rid && target ? JSON.stringify([rid, target]) : '';
+    if (key !== subDraftKey) {
+      if (subDraftKey && subComposerInput.value) subDrafts.set(subDraftKey, subComposerInput.value);
+      else subDrafts.delete(subDraftKey);
+      subDraftKey = key;
+      subComposerInput.value = subDrafts.get(key) || '';
+      subInterruptCheck.checked = false;
+    }
+    subComposerForm.hidden = !key;
+    subComposerForm.dataset.targetId = key ? target : '';
+    subComposerForm.dataset.runId = key ? rid : '';
+    subComposerInput.placeholder = isBoard ? '发消息 · @成员名' :
+      current?.kind === 'swarm' ? `发给 @${current.rosterName || current.nickname}` : '发消息…';
+    updateSubInput();
+  }
+
+  function cleanSubagentPreview(raw) {
+    return String(raw || '')
+      .replace(/(?:^|\n)\s*(?:[-*+•]|\d+\.)\s+/g, ' ')
+      .replace(/[#*`>_~]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function formatBoardClock(tsMs) {
+    const n = Number(tsMs);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    try {
+      const d = new Date(n);
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    } catch { return ''; }
+  }
+
+  function createMentionFragment(text) {
+    const frag = document.createDocumentFragment();
+    const raw = String(text || '');
+    const re = /(^|[^A-Za-z0-9_.])(@[A-Za-z0-9_\-\u4e00-\u9fff]+)/g;
+    let last = 0;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      const lead = m[1] || '';
+      const token = m[2] || '';
+      const start = m.index + lead.length;
+      if (start > last) frag.append(document.createTextNode(raw.slice(last, start)));
+      const span = el('span', 'wb-sub-mention', token);
+      span.setAttribute('data-i18n-skip', '');
+      frag.append(span);
+      last = start + token.length;
+    }
+    if (last < raw.length) frag.append(document.createTextNode(raw.slice(last)));
+    return frag;
+  }
+
+  function buildSubagentRowPreview(item) {
+    const active = isSubagentBusy(item.status);
+    const lastStep = item.steps.length ? item.steps[item.steps.length - 1] : null;
+    if (active) {
+      if (lastStep) return `${lastStep.verb || lastStep.toolName || '执行中'}${lastStep.target ? ` ${lastStep.target}` : ''}`;
+      if (item.progress) return cleanSubagentPreview(item.progress);
+      if (item.prompt) return cleanSubagentPreview(item.prompt);
+      return '正在处理…';
+    }
+    if (item.error) return cleanSubagentPreview(item.error);
+    if (item.text) return cleanSubagentPreview(item.text);
+    if (item.status === 'killed') return '已解散';
+    if (item.status === 'shutdown') return '已关闭';
+    if (item.status === 'waiting') return item.prompt ? cleanSubagentPreview(item.prompt) : '休眠待命中';
+    return item.prompt ? cleanSubagentPreview(item.prompt) : '已完成';
+  }
+
+  function buildSubagentRowTag(item) {
+    if (item.source !== 'builtin') return subagentSourceLabel(item.source, item.sourceLabel);
+    if (item.kind === 'swarm') {
+      if (item.worktreeBranch) return 'worktree';
+      return item.agentType || 'worker';
+    }
+    if (item.agentType === 'research' || item.agentType === 'explorer') return '只读调研';
+    return item.agentType || '轻量子代理';
+  }
+
+  function ratkinFigure(sprite, motion, station = '') {
+    const figure = el('span', 'wb-ratkin-figure ' + motion);
+    figure.dataset.station = station;
+    figure.setAttribute('aria-hidden', 'true');
+    figure.append(sprite, el('i', 'rk-hand is-far'), el('i', 'rk-hand is-near'));
+    return figure;
+  }
+
+  function findRatkinByAuthor(authorName) {
+    const raw = String(authorName || '').trim().toLowerCase();
+    if (!raw || raw === 'coordinator' || raw === 'user') return null;
+    for (const id of subagentOrder) {
+      const it = subagentMap.get(id);
+      if (!it) continue;
+      if (
+        String(it.rosterName || '').toLowerCase() === raw ||
+        String(it.nickname || '').toLowerCase() === raw ||
+        String(it.id || '').toLowerCase() === raw
+      ) {
+        return it;
+      }
+    }
+    return null;
+  }
+
+  function resolveAdvisorVisual() {
+    const info = typeof getAdvisorInfo === 'function' ? getAdvisorInfo() : null;
+    const activeSkin = String(info?.skinKey || '').trim();
+    const matchedPet = USER_RATKIN_PETS.find(p => p.key === activeSkin) || null;
+    const name = matchedPet ? matchedPet.name : (info?.name || '小顾问');
+    const role = matchedPet ? matchedPet.role : (info?.role || '旁聊顾问 · 实时陪跑');
+    const defaultPetPortrait = info?.defaultPortraitUrl || './pet-sprites/claude.png';
+    return {
+      skinKey: activeSkin,
+      name,
+      role,
+      defaultPetPortrait,
+      sheetUrl: info?.sheetUrl || '',
+    };
+  }
+
+  function renderQuickSwitcher(allItems, activeKey) {
+    const showBoardTab = swarmBoardPosts.length > 0 || allItems.some(s => s.kind === 'swarm');
+    const totalTabs = allItems.length + (showBoardTab ? 1 : 0);
+    if (totalTabs <= 1) {
+      subagentsTabStrip.hidden = true;
+      return;
+    }
+    subagentsTabStrip.hidden = false;
+    const leader = getSelectedLeader();
+    if (showBoardTab) {
+      const isBoardSel = activeKey === BOARD_VIEW_ID;
+      const bTab = el('button', `wb-sub-qtab is-board${isBoardSel ? ' is-active' : ''}`);
+      bTab.type = 'button';
+      bTab.setAttribute('role', 'tab');
+      bTab.setAttribute('aria-selected', String(isBoardSel));
+      bTab.dataset.subagentId = BOARD_VIEW_ID;
+      const qAv = el('img', 'wb-sub-qavatar');
+      qAv.alt = leader.name;
+      applyRatkinAvatarToImg(qAv, leader.recipe, { size: 48, variant: 'portrait' });
+      bTab.append(
+        qAv,
+        el('span', 'wb-sub-qname', '协作群'),
+      );
+      bTab.onclick = () => {
+        subagentViewMode = 'board';
+        renderSubagentsPane();
+      };
+      subagentsTabStrip.append(bTab);
+    }
+    for (const item of allItems) {
+      const isSelected = activeKey === item.id;
+      const profile = getRatkinDisplayProfile(item);
+      const tabBtn = el('button', `wb-sub-qtab status-${item.status}${isSelected ? ' is-active' : ''}`);
+      tabBtn.type = 'button';
+      tabBtn.setAttribute('role', 'tab');
+      tabBtn.setAttribute('aria-selected', String(isSelected));
+      tabBtn.dataset.subagentId = item.id;
+      const qAv = el('img', 'wb-sub-qavatar');
+      qAv.alt = profile.givenName;
+      applyRatkinAvatarToImg(qAv, item.id, { size: 48, variant: 'portrait' });
+      tabBtn.append(
+        qAv,
+        el('span', `wb-sub-qdot status-${item.status}`),
+        el('span', 'wb-sub-qname', profile.givenName),
+      );
+      tabBtn.onclick = () => {
+        activeSubagentId = item.id;
+        subagentViewMode = 'thread';
+        renderSubagentsPane();
+      };
+      subagentsTabStrip.append(tabBtn);
+    }
+  }
+
+  function renderSubagentsPane() {
+    const previousThread = subagentsBody.dataset.thread;
+    const scrollTop = subagentsBody.scrollTop;
+    const atEnd = subagentsBody.scrollHeight - subagentsBody.clientHeight - scrollTop < 36;
+    const previousRect = subagentsBody.querySelector('.wb-hive-advisor-slot .wpet-item')?.getBoundingClientRect();
+    renderSubagentsContent();
+    const thread = subComposerForm.dataset.targetId || subagentViewMode;
+    subagentsBody.dataset.thread = thread;
+    if (subagentViewMode !== 'list') {
+      subagentsBody.scrollTop = previousThread !== thread || atEnd ? subagentsBody.scrollHeight : scrollTop;
+    } else if (previousThread !== thread) subagentsBody.scrollTop = 0;
+    if (!host.hidden && shellTab === 'subagents') {
+      setAdvisorSlot?.(subagentsBody.querySelector('.wb-hive-advisor-slot'), previousRect);
+    }
+  }
+
+  function renderSubagentsContent() {
+    updateSubagentsBadge();
+    const allItems = getSubagentsList();
+    const hasBoard = swarmBoardPosts.length > 0;
+    const leader = getSelectedLeader();
+    const advisor = resolveAdvisorVisual();
+
+    subagentsTabStrip.replaceChildren();
+    subagentsHeadExtra.replaceChildren();
+    subagentsBody.replaceChildren();
+    subagentsHeadAvatar.hidden = true;
+    hiveDomRefs = { leaderStage: null, cellMap: new Map() };
+
+    // 1) QQ Group Collaboration Board View (group leader dispatches & handoffs with Ratkin portraits)
+    if (subagentViewMode === 'board') {
+      syncSubComposer(null, { isBoard: true });
+      subagentsBackBtn.hidden = false;
+      subagentsHeadAvatar.hidden = false;
+      subagentsHeadAvatar.alt = leader.name;
+      applyRatkinAvatarToImg(subagentsHeadAvatar, leader.recipe, { size: 64, variant: 'portrait' });
+      subagentsTitleEl.textContent = swarmBoardTitle || '鼠族协作群';
+      if (swarmBoardTitle) subagentsTitleEl.setAttribute('data-i18n-skip', '');
+      else subagentsTitleEl.removeAttribute('data-i18n-skip');
+      subagentsSummaryEl.textContent = '';
+
+      const workingCount = allItems.filter(s => isSubagentBusy(s.status)).length;
+      if (workingCount > 0) {
+        const spin = el('span', 'wb-sub-spinner');
+        spin.setAttribute('aria-label', '工作中');
+        subagentsHeadExtra.append(spin);
+      }
+      subagentsHeadExtra.append(el('span', 'wb-sub-head-state', `${swarmBoardPosts.length} 条`));
+
+      renderQuickSwitcher(allItems, BOARD_VIEW_ID);
+
+      const boardStream = el('div', 'wb-sub-board-stream');
+      if (!swarmBoardPosts.length) {
+        boardStream.append(el('div', 'wb-sub-empty is-compact', '暂无消息'));
+      } else {
+        for (const post of swarmBoardPosts) {
+          const isUser = Boolean(post.fromUser || post.author === 'user');
+          const isCoord = !isUser && (post.author === 'coordinator' || !post.author);
+          const matchedRatkin = (!isUser && !isCoord) ? findRatkinByAuthor(post.author) : null;
+          const ratProfile = matchedRatkin ? getRatkinDisplayProfile(matchedRatkin) : null;
+
+          const item = el('div', `wb-qq-msg${isUser ? ' is-user' : ''}${isCoord ? ' is-leader' : ''}`);
+          if (!isUser) {
+            const avBtn = el('button', 'wb-qq-msg-av-btn');
+            avBtn.type = 'button';
+            avBtn.title = isCoord ? `${leader.name}（群主）` : (ratProfile?.displayName || post.authorLabel || post.author);
+            const avImg = el('img', 'wb-qq-msg-av');
+            avImg.alt = '';
+            if (isCoord) {
+              applyRatkinAvatarToImg(avImg, leader.recipe, { size: 64, variant: 'portrait' });
+            } else if (matchedRatkin) {
+              applyRatkinAvatarToImg(avImg, matchedRatkin.id, { size: 64, variant: 'portrait' });
+              avBtn.onclick = () => {
+                activeSubagentId = matchedRatkin.id;
+                subagentViewMode = 'thread';
+                renderSubagentsPane();
+              };
+            } else {
+              applyRatkinAvatarToImg(avImg, `author:${post.author}`, { size: 64, variant: 'portrait' });
+            }
+            avBtn.append(avImg);
+            item.append(avBtn);
+          }
+
+          const content = el('div', 'wb-qq-msg-main');
+          const head = el('div', 'wb-sub-board-head');
+          const authorWrap = el('div', 'wb-qq-author-wrap');
+          if (isCoord) {
+            authorWrap.append(el('span', 'wb-qq-role-pill is-xs', '群主'));
+          } else if (ratProfile) {
+            authorWrap.append(el('span', 'wb-qq-role-pill is-xs is-member', ratProfile.jobTitle));
+          }
+          const authorText = isUser
+            ? '你'
+            : (isCoord ? leader.name : (ratProfile ? ratProfile.givenName : (post.authorLabel || post.author)));
+          const author = el('span', 'wb-sub-board-author', authorText);
+          if (!isUser) author.setAttribute('data-i18n-skip', '');
+          authorWrap.append(author);
+          if (matchedRatkin?.rosterName) {
+            const handleEl = el('span', 'wb-qq-handle', `@${matchedRatkin.rosterName}`);
+            handleEl.setAttribute('data-i18n-skip', '');
+            authorWrap.append(handleEl);
+          }
+          head.append(authorWrap);
+          const clk = formatBoardClock(post.tsMs);
+          if (clk) head.append(el('span', 'wb-sub-board-time', clk));
+
+          const body = el('div', 'wb-qq-msg-bubble');
+          body.setAttribute('data-i18n-skip', '');
+          if (isUser) body.append(createMentionFragment(post.message));
+          else renderRichMessage(body, post.message);
+          content.append(head, body);
+          item.append(content);
+          boardStream.append(item);
+        }
+      }
+      subagentsBody.append(boardStream);
+      return;
+    }
+
+    // 2) Ratkin Overview: Top 2 Core Slots (Group Leader + Side-Chat Advisor) + Rows of Animated Ratkin Cells
+    if (subagentViewMode !== 'thread' || !allItems.some(s => s.id === activeSubagentId)) {
+      subagentViewMode = 'list';
+      subagentsBackBtn.hidden = true;
+      subagentsTitleEl.textContent = '鼠族';
+      subagentsTitleEl.removeAttribute('data-i18n-skip');
+      subagentsTitleWrap.hidden = false;
+      subagentsTabStrip.hidden = true;
+      syncSubComposer(null);
+
+      const busyItems = allItems.filter(s => isSubagentBusy(s.status));
+      const deadItems = allItems.filter(s => isSubagentDead(s.status));
+      const aliveItems = allItems.filter(s => !isSubagentDead(s.status));
+      const idleAliveCount = Math.max(0, aliveItems.length - busyItems.length);
+      const visibleItems = showDismissedRatkins ? allItems : aliveItems;
+
+      if (busyItems.length > 0) {
+        subagentsSummaryEl.textContent = `${busyItems.length} 在干`;
+      } else if (aliveItems.length > 0) {
+        subagentsSummaryEl.textContent = `${aliveItems.length} 只待命`;
+      } else {
+        subagentsSummaryEl.textContent = '';
+      }
+
+      const hiveRoot = el('div', 'wb-hive');
+
+      // === TOP 2 CORE SLOTS: [Left: Group Leader + Toaster Relay] | [Right: Side-Chat Advisor] ===
+      const topRow = el('section', 'wb-hive-top');
+      topRow.setAttribute('aria-label', '群主与置顶顾问');
+
+      const leaderCard = el('div', `wb-hive-core is-leader${busyItems.length ? ' is-live' : ''}`);
+      leaderCard.setAttribute('role', 'button');
+      leaderCard.tabIndex = 0;
+      leaderCard.dataset.subagentId = BOARD_VIEW_ID;
+      leaderCard.setAttribute('aria-label', '打开鼠族协作群');
+
+      const leaderTopBar = el('div', 'wb-hive-core-head');
+      const leaderBadge = el('span', 'wb-hive-core-pill is-leader', '群主 · 协作群');
+      const cycleLeaderBtn = el('button', 'wb-hive-mini-btn', '换群主');
+      cycleLeaderBtn.type = 'button';
+      cycleLeaderBtn.title = '切换下一位女性特殊鼠鼠群主';
+      cycleLeaderBtn.onclick = e => {
+        e.stopPropagation();
+        const nextL = cycleSelectedLeader();
+        renderSubagentsPane();
+        (onNotify || messageActionNotice)(`群主已切换为：${nextL.name}`);
+      };
+      leaderTopBar.append(leaderBadge, cycleLeaderBtn);
+
+      const leaderStage = el('button', 'wb-hive-stage is-leader');
+      const leaderShadow = el('span', 'wb-hive-shadow');
+      const leaderSprite = el('img', `wb-hive-pawn ${busyItems.length ? 'yayo-social' : 'yayo-wiggle'}`);
+      leaderSprite.alt = leader.name;
+      applyRatkinAvatarToImg(leaderSprite, leader.recipe, { size: 136, variant: 'full' });
+
+      const portalBtn = el('button', 'wb-hive-portal-preview', '传送门');
+      portalBtn.type = 'button';
+      portalBtn.setAttribute('aria-label', '预览传送门动画');
+      portalBtn.onclick = e => {
+        e.stopPropagation();
+        hiveDemoToggle = !hiveDemoToggle;
+        const firstAlive = aliveItems[0] || allItems[0];
+        const mode = (hiveDemoToggle || !firstAlive) ? 'dispatch' : 'receive';
+        void runHivePortalCue(mode, firstAlive?.id || '');
+      };
+
+      leaderStage.append(leaderShadow, ratkinFigure(leaderSprite, busyItems.length ? 'yayo-social' : 'yayo-wiggle'));
+      hiveDomRefs.leaderStage = leaderStage;
+
+      const leaderFooter = el('div', 'wb-hive-core-foot');
+      const leaderNameEl = el('div', 'wb-hive-core-name', leader.name);
+      leaderNameEl.setAttribute('data-i18n-skip', '');
+      const lastBoardPost = swarmBoardPosts.length ? swarmBoardPosts[swarmBoardPosts.length - 1] : null;
+      const leaderSubText = lastBoardPost
+        ? `${lastBoardPost.authorLabel || lastBoardPost.author}：${cleanSubagentPreview(lastBoardPost.message)}`
+        : (swarmBoardTitle ? `${swarmBoardTitle} · 进群 ↗` : '点进协作群派单与交接 ↗');
+      const leaderSubEl = el('div', 'wb-hive-core-sub', leaderSubText);
+      if (lastBoardPost || swarmBoardTitle) leaderSubEl.setAttribute('data-i18n-skip', '');
+      leaderFooter.append(leaderNameEl, leaderSubEl);
+
+      leaderCard.append(leaderTopBar, leaderFooter);
+      const openGroupBoard = () => {
+        subagentViewMode = 'board';
+        renderSubagentsPane();
+      };
+      leaderCard.onclick = openGroupBoard;
+      leaderCard.onkeydown = e => {
+        if (e.target === leaderCard && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openGroupBoard(); }
+      };
+
+      const advisorCard = el('div', 'wb-hive-core is-advisor');
+      advisorCard.setAttribute('role', 'button');
+      advisorCard.tabIndex = 0;
+      advisorCard.title = '打开旁聊小顾问窗口';
+
+      const advTopBar = el('div', 'wb-hive-core-head');
+      advTopBar.append(
+        el('span', 'wb-hive-core-pill is-advisor', '置顶顾问'),
+        el('span', 'wb-hive-core-link', '旁聊 ↗'),
+      );
+
+      const hasLiveAdvisor = Boolean(setAdvisorSlot);
+      const advStage = el(hasLiveAdvisor ? 'div' : 'button', 'wb-hive-stage is-advisor');
+      const advShadow = el('span', 'wb-hive-shadow');
+      advStage.append(advShadow);
+      if (hasLiveAdvisor) {
+        advStage.append(el('span', 'wb-hive-advisor-slot'));
+      } else {
+        const fallback = advisor.sheetUrl ? el('span', 'wb-hive-advisor-pixel') : el('img', 'wb-hive-pawn is-loaded');
+        if (advisor.sheetUrl) {
+          fallback.style.backgroundImage = `url(${JSON.stringify(advisor.sheetUrl)})`;
+          fallback.setAttribute('aria-hidden', 'true');
+        } else {
+          fallback.src = advisor.defaultPetPortrait;
+          fallback.alt = advisor.name;
+        }
+        advStage.append(fallback);
+      }
+
+      const advFooter = el('div', 'wb-hive-core-foot');
+      const advNameRow = el('div', 'wb-hive-adv-row');
+      const advNameEl = el('span', 'wb-hive-core-name', advisor.name);
+      advNameEl.setAttribute('data-i18n-skip', '');
+      const skinDots = el('div', 'wb-hive-skin-dots');
+      const skinChoices = [
+        { key: '', label: '默认像素小人', thumb: advisor.defaultPetPortrait },
+        { key: 'gemini', label: 'Gemini', thumb: './pet-sprites/gemini.png' },
+        ...USER_RATKIN_PETS.map(p => ({ key: p.key, label: `${p.name}（${p.role}）`, thumb: p.portraitUrl })),
+      ];
+      for (const ch of skinChoices) {
+        const dot = el('button', `wb-hive-skin-dot${advisor.skinKey === ch.key ? ' is-active' : ''}`);
+        dot.type = 'button';
+        dot.title = `切换旁聊小人：${ch.label}`;
+        dot.setAttribute('aria-label', ch.label);
+        dot.dataset.skinKey = ch.key;
+        const img = el('img', '');
+        img.src = ch.thumb;
+        img.alt = ch.label;
+        dot.append(img);
+        dot.onclick = e => {
+          e.stopPropagation();
+          if (typeof onSelectAdvisorSkin === 'function') {
+            onSelectAdvisorSkin(ch.key);
+          }
+          renderSubagentsPane();
+        };
+        skinDots.append(dot);
+      }
+      advNameRow.append(advNameEl, skinDots);
+      const advSubEl = el('div', 'wb-hive-core-sub', advisor.role);
+      advFooter.append(advNameRow, advSubEl);
+
+      advisorCard.append(advTopBar, advFooter);
+      const openAdvisorChat = () => {
+        window.__dimensionOpenSideChat?.(resolveActiveRunId());
+      };
+      advisorCard.onclick = openAdvisorChat;
+      advisorCard.onkeydown = e => {
+        if (e.target === advisorCard && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openAdvisorChat(); }
+      };
+
+      const floor = el('div', 'wb-hive-shared-floor');
+      leaderStage.type = 'button';
+      leaderStage.setAttribute('aria-label', leaderCard.title);
+      advStage.setAttribute('aria-label', advisorCard.title);
+      leaderStage.onclick = openGroupBoard;
+      if (!hasLiveAdvisor) { advStage.type = 'button'; advStage.onclick = openAdvisorChat; }
+      floor.append(leaderStage, portalBtn, advStage);
+      topRow.append(floor, leaderCard, advisorCard);
+      hiveRoot.append(topRow);
+
+      // === COMPACT LIVE STATUS BAR ===
+      const statusBar = el('div', 'wb-hive-bar');
+      const barLeft = el('div', 'wb-hive-bar-left');
+      const livePill = el('span', `wb-hive-live-pill${busyItems.length ? ' is-live' : ''}`);
+      livePill.append(el('span', 'wb-hive-live-dot'), el('span', '', busyItems.length ? 'Live' : '待命'));
+      const countText = aliveItems.length
+        ? `${busyItems.length} 在干 · ${idleAliveCount} 待命`
+        : '等待群主派单';
+      barLeft.append(livePill, el('span', 'wb-hive-bar-counts', countText));
+
+      const barRight = el('div', 'wb-hive-bar-right');
+      if (hasBoard) {
+        const groupBtn = el('button', 'wb-hive-bar-btn', `群聊 ${swarmBoardPosts.length} ↗`);
+        groupBtn.type = 'button';
+        groupBtn.onclick = openGroupBoard;
+        barRight.append(groupBtn);
+      }
+      if (deadItems.length > 0) {
+        const dismissedBtn = el('button', `wb-hive-bar-btn${showDismissedRatkins ? ' is-on' : ''}`, `显示已撤 (${deadItems.length})`);
+        dismissedBtn.type = 'button';
+        dismissedBtn.onclick = () => {
+          showDismissedRatkins = !showDismissedRatkins;
+          renderSubagentsPane();
+        };
+        barRight.append(dismissedBtn);
+      }
+      statusBar.append(barLeft, barRight);
+      hiveRoot.append(statusBar);
+
+      // === HIVE WORKSTATION CELLS GRID (Rows of Ratkin Boxes with Yayo's Animation Actions) ===
+      if (!visibleItems.length) {
+        const emptyBox = el('div', 'wb-hive-empty');
+        emptyBox.append(
+          el('div', 'wb-hive-empty-title', deadItems.length ? '在岗鼠鼠已全部撤离' : '鼠族工位已就绪'),
+          el('p', 'wb-hive-empty-desc', deadItems.length
+            ? '点击上方「显示已撤」可回看已结束的鼠鼠工位记录。'
+            : '发起并行子任务或蜂群大活时，群主会通过烤面包机弹出任务纸条，下方会排开一个个干活中的鼠鼠工位框。'),
+        );
+        hiveRoot.append(emptyBox);
+      } else {
+        const grid = el('div', 'wb-hive-grid');
+        grid.setAttribute('role', 'list');
+        grid.setAttribute('aria-label', '鼠族工位列表');
+
+        for (const item of visibleItems) {
+          const isRunning = isSubagentBusy(item.status);
+          const isDead = isSubagentDead(item.status);
+          const isErrored = item.status === 'errored' || item.status === 'failed';
+          const isSelected = item.id === activeSubagentId;
+          const profile = getRatkinDisplayProfile(item);
+          const motion = resolveRatkinMotion(item, getMotionHint(item.id));
+
+          const cell = el('div', `wb-hive-cell status-${item.status}${isSelected ? ' is-selected' : ''}${isDead ? ' is-dead' : ''}`);
+          cell.setAttribute('role', 'listitem');
+          cell.tabIndex = 0;
+          cell.dataset.subagentId = item.id;
+          cell.dataset.motion = motion.animClass;
+
+          const cellTop = el('div', 'wb-hive-cell-top');
+          const actChip = el('span', `wb-hive-act-chip status-${item.status}`);
+          if (isRunning) {
+            actChip.append(el('span', 'wb-sub-spinner is-xs'));
+          } else {
+            actChip.append(el('span', `wb-sub-qdot status-${item.status}`));
+          }
+          actChip.append(el('span', '', motion.actionLabel));
+
+          const statWrap = el('div', 'wb-hive-cell-top-r');
+          const stepsCount = Math.max(item.toolCount || 0, item.steps.length);
+          const durStr = formatSubagentDuration(item.durationMs);
+          let statText = '';
+          if (isErrored) statText = '异常';
+          else if (stepsCount > 0) statText = `${stepsCount} 步`;
+          else if (durStr) statText = durStr;
+          else if (item.kind === 'swarm') statText = '蜂群';
+          else statText = '子代理';
+          if (statText) {
+            statWrap.append(el('span', `wb-hive-cell-stat status-${item.status}`, statText));
+          }
+          const rerollMini = el('button', 'wb-hive-reroll-btn', '换装');
+          rerollMini.type = 'button';
+          rerollMini.title = '随机更换这只鼠鼠的发型、耳朵与裙装';
+          rerollMini.onclick = e => {
+            e.stopPropagation();
+            rerollRatkinSeed(item.id);
+            applyRatkinAvatarToImg(pawnImg, item.id, { size: 128, variant: 'full', facing: motion.facing });
+          };
+          statWrap.append(rerollMini);
+          cellTop.append(actChip, statWrap);
+
+          const stage = el('div', 'wb-hive-cell-stage');
+          const shadow = el('span', `wb-hive-shadow ${motion.animClass}`);
+          const pawnImg = el('img', `wb-hive-pawn ${motion.animClass}`);
+          pawnImg.alt = profile.displayName;
+          applyRatkinAvatarToImg(pawnImg, item.id, { size: 128, variant: 'full', facing: motion.facing });
+          stage.dataset.station = motion.station || '';
+          const figure = ratkinFigure(pawnImg, motion.animClass, motion.station);
+          stage.append(shadow, figure);
+          if (motion.station) {
+            const hands = el('span', 'wb-ratkin-work-hands');
+            hands.setAttribute('aria-hidden', 'true');
+            hands.append(...figure.querySelectorAll('.rk-hand'));
+            stage.append(el('span', 'wb-ratkin-bench'), hands);
+          }
+          if (motion.emote) {
+            const emoteEl = el('span', `wb-hive-emote is-${motion.animClass}`, motion.emote);
+            emoteEl.setAttribute('aria-hidden', 'true');
+            emoteEl.setAttribute('data-i18n-skip', '');
+            stage.append(emoteEl);
+          }
+
+          const cellFoot = el('div', 'wb-hive-cell-foot');
+          const nameLine = el('div', 'wb-hive-cell-name');
+          const givenSpan = el('span', 'wb-hive-cell-given', profile.givenName);
+          givenSpan.setAttribute('data-i18n-skip', '');
+          const jobSpan = el('span', 'wb-hive-cell-job', profile.jobTitle);
+          nameLine.append(givenSpan, el('span', 'wb-hive-cell-dot', '·'), jobSpan);
+
+          const previewText = buildSubagentRowPreview(item);
+          const previewEl = el('div', 'wb-hive-cell-preview', previewText);
+          previewEl.setAttribute('data-i18n-skip', '');
+
+          cellFoot.append(nameLine, previewEl);
+
+          cell.append(cellTop, stage, cellFoot);
+          const openWorkerThread = () => {
+            activeSubagentId = item.id;
+            subagentViewMode = 'thread';
+            renderSubagentsPane();
+          };
+          cell.onclick = openWorkerThread;
+          cell.onkeydown = e => {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openWorkerThread(); }
+          };
+          grid.append(cell);
+          hiveDomRefs.cellMap.set(item.id, cell);
+        }
+        hiveRoot.append(grid);
+      }
+
+      subagentsBody.append(hiveRoot);
+      return;
+    }
+
+    // 3) Opened Single Ratkin QQ Worker Panel (clean frameless stream + portrait + wardrobe reroll)
+    const current = allItems.find(s => s.id === activeSubagentId) || allItems[0];
+    syncSubComposer(current);
+    if (!current) return;
+
+    const isRunning = isSubagentBusy(current.status);
+    const curProfile = getRatkinDisplayProfile(current);
+    subagentsBackBtn.hidden = false;
+    subagentsHeadAvatar.hidden = false;
+    subagentsHeadAvatar.alt = curProfile.displayName;
+    applyRatkinAvatarToImg(subagentsHeadAvatar, current.id, { size: 64, variant: 'portrait' });
+    subagentsTitleEl.textContent = curProfile.displayName;
+    subagentsTitleEl.setAttribute('data-i18n-skip', '');
+    subagentsSummaryEl.textContent = '';
+
+    if (isRunning) {
+      const spin = el('span', 'wb-sub-spinner');
+      spin.setAttribute('aria-label', '运行中');
+      subagentsHeadExtra.append(spin);
+    } else {
+      subagentsHeadExtra.append(el('span', `wb-sub-head-state status-${current.status}`, subagentStatusLabel(current.status)));
+    }
+    const rerollHeadBtn = el('button', 'wb-sub-close-link is-reroll', '换装');
+    rerollHeadBtn.type = 'button';
+    rerollHeadBtn.title = '随机更换这只鼠鼠的造型（发型 / 耳朵 / 服饰 / 发饰）';
+    rerollHeadBtn.onclick = () => {
+      rerollRatkinSeed(current.id);
+      renderSubagentsPane();
+      (onNotify || messageActionNotice)(`已为「${curProfile.givenName}」换上新装扮`);
+    };
+    subagentsHeadExtra.append(rerollHeadBtn);
+
+    const activeRid = current.runId || resolveActiveRunId();
+    if (activeRid && current.source === 'builtin' && current.interactive && !isSubagentDead(current.status)) {
+      const isSwarm = current.kind === 'swarm';
+      const closeAgentBtn = el('button', 'wb-sub-close-link', isSwarm ? '解散' : '关闭');
+      closeAgentBtn.type = 'button';
+      closeAgentBtn.title = isSwarm ? '解散该蜂群成员并清理工作区' : '关闭该子智能体线程';
+      closeAgentBtn.onclick = async () => {
+        closeAgentBtn.disabled = true;
+        try {
+          await api(`/api/dimension/work/runs/${encodeURIComponent(activeRid)}/subagents/${encodeURIComponent(current.id)}/close`, {
+            method: 'POST',
+          });
+          mergeSubagentEvent({
+            subagentId: current.id,
+            phase: 'closed',
+            status: isSwarm ? 'killed' : 'shutdown',
+            interactive: false,
+          });
+          renderSubagentsPane();
+          (onNotify || messageActionNotice)(isSwarm ? '已解散该蜂群成员' : '已关闭子智能体线程');
+        } catch (err) {
+          closeAgentBtn.disabled = false;
+          (onNotify || messageActionNotice)(err?.message || '关闭子智能体失败');
+        }
+      };
+      subagentsHeadExtra.append(closeAgentBtn);
+    }
+
+    renderQuickSwitcher(allItems, current.id);
+
+    const stream = el('div', 'wb-sub-stream');
+
+    const metaParts = [current.kind === 'swarm' ? '蜂群成员' : (current.source === 'builtin' ? '轻量子代理' : subagentSourceLabel(current.source, current.sourceLabel))];
+    if (current.rosterName) metaParts.push(`@${current.rosterName}`);
+    if (current.agentType && current.agentType !== 'cli') metaParts.push(current.agentType);
+    if (current.worktreeBranch) metaParts.push(`worktree · ${current.worktreeBranch}`);
+    if (current.model) metaParts.push(current.model);
+    if (current.forkContext) metaParts.push('已继承上下文');
+    if (current.turnCount > 1) metaParts.push(`第 ${current.turnCount} 轮`);
+    const durText = formatSubagentDuration(current.durationMs);
+    if (durText) metaParts.push(durText);
+    const metaCaption = el('div', 'wb-sub-meta-line');
+    metaParts.forEach((part, idx) => {
+      if (idx > 0) metaCaption.append(el('span', 'wb-sub-meta-sep', '·'));
+      const seg = el('span', 'wb-sub-meta-seg', part);
+      if (part.startsWith('@') || part.startsWith('worktree ·') || part === current.model) {
+        seg.setAttribute('data-i18n-skip', '');
+      }
+      metaCaption.append(seg);
+    });
+    stream.append(metaCaption);
+
+    if (current.prompt) {
+      const promptBubble = el('div', 'wb-sub-turn-user', current.prompt);
+      promptBubble.setAttribute('data-i18n-skip', '');
+      stream.append(promptBubble);
+    }
+
+    if (current.steps.length > 0) {
+      const stepsBox = el('div', 'wb-sub-steps-clean');
+      for (const st of current.steps) {
+        if (st.output) {
+          const det = el('details', `wb-sub-step-item status-${st.status}`);
+          det.open = Boolean(st.isError);
+          const sum = el('summary', 'wb-sub-step-row');
+          const ico = el('span', 'wb-sub-step-ico');
+          ico.innerHTML = dockSvgIcon(subagentStepIconName(st.actionCategory), 12);
+          sum.append(
+            ico,
+            el('span', 'wb-sub-step-verb', st.verb || st.toolName || '执行操作'),
+            el('span', 'wb-sub-step-target', st.target || ''),
+            st.status === 'running'
+              ? el('span', 'wb-sub-spinner is-xs')
+              : el('span', `wb-sub-step-mark status-${st.status}`, st.isError ? '×' : '✓'),
+          );
+          const pre = el('pre', 'wb-sub-step-pre thin-scroll', st.output);
+          pre.setAttribute('data-i18n-skip', '');
+          det.append(sum, pre);
+          stepsBox.append(det);
+        } else {
+          const row = el('div', `wb-sub-step-row status-${st.status}`);
+          const ico = el('span', 'wb-sub-step-ico');
+          ico.innerHTML = dockSvgIcon(subagentStepIconName(st.actionCategory), 12);
+          row.append(
+            ico,
+            el('span', 'wb-sub-step-verb', st.verb || st.toolName || '执行操作'),
+            el('span', 'wb-sub-step-target', st.target || ''),
+            st.status === 'running'
+              ? el('span', 'wb-sub-spinner is-xs')
+              : el('span', `wb-sub-step-mark status-${st.status}`, st.isError ? '×' : '✓'),
+          );
+          stepsBox.append(row);
+        }
+      }
+      stream.append(stepsBox);
+    }
+
+    if (current.inputs && current.inputs.length > 0) {
+      for (const inp of current.inputs) {
+        const turn = el('div', 'wb-sub-turn-user is-followup');
+        const msg = el('span', '', inp.message);
+        msg.setAttribute('data-i18n-skip', '');
+        turn.append(msg);
+        stream.append(turn);
+      }
+    }
+
+    if (isRunning && current.progress) {
+      const prog = el('div', 'wb-sub-turn-progress', current.progress);
+      prog.setAttribute('data-i18n-skip', '');
+      stream.append(prog);
+    }
+
+    if (current.error) {
+      const err = el('div', 'wb-sub-turn-error', current.error);
+      err.setAttribute('data-i18n-skip', '');
+      stream.append(err);
+    }
+
+    if (current.text) {
+      const replyWrap = el('div', 'wb-sub-turn-assistant');
+      const mdHost = el('div', 'wb-sub-result-md');
+      mdHost.setAttribute('data-i18n-skip', '');
+      try {
+        renderRichMessage(mdHost, current.text);
+      } catch {
+        mdHost.textContent = current.text;
+      }
+      const actions = el('div', 'wb-sub-reply-actions');
+      const copyBtn = el('button', 'wb-sub-text-btn', '复制');
+      copyBtn.type = 'button';
+      copyBtn.onclick = async () => {
+        const ok = await copyMessageText(current.text);
+        (onNotify || messageActionNotice)(ok ? '已复制鼠鼠结论' : '复制失败');
+      };
+      actions.append(copyBtn);
+      replyWrap.append(mdHost, actions);
+      stream.append(replyWrap);
+    } else if (isRunning && !current.progress && !current.steps.length) {
+      stream.append(el('div', 'wb-sub-waiting', '正在处理…'));
+    }
+
+    if (current.artifacts.length > 0) {
+      const filesBox = el('div', 'wb-sub-files');
+      const filesLabel = el('div', 'wb-sub-files-label');
+      const filesIco = el('span', 'wb-sub-files-ico');
+      filesIco.innerHTML = dockSvgIcon('file', 11);
+      filesLabel.append(filesIco, el('span', '', '涉及文件'));
+      filesBox.append(filesLabel);
+      for (const p of current.artifacts) {
+        const itemEl = el('div', 'wb-sub-artifact-item', p);
+        itemEl.setAttribute('data-i18n-skip', '');
+        filesBox.append(itemEl);
+      }
+      stream.append(filesBox);
+    }
+
+    subagentsBody.append(stream);
+  }
+
+  function openSubagents(subagentId = '') {
+    if (subagentId === BOARD_VIEW_ID && swarmBoardPosts.length > 0) {
+      subagentViewMode = 'board';
+    } else if (subagentId && subagentMap.has(subagentId)) {
+      activeSubagentId = subagentId;
+      subagentViewMode = 'thread';
+    } else if (!activeSubagentId || !subagentMap.has(activeSubagentId)) {
+      subagentViewMode = 'list';
+    }
+    openShellTab('subagents');
+  }
+
+  function clearSubagents() {
+    if (subagentRenderTimer) {
+      window.clearTimeout(subagentRenderTimer);
+      subagentRenderTimer = 0;
+    }
+    subagentOrder.length = 0;
+    subagentMap.clear();
+    swarmBoardPosts.length = 0;
+    swarmBoardTitle = '';
+    swarmBoardRunId = '';
+    activeSubagentId = '';
+    subagentViewMode = 'list';
+    subagentHasUnread = false;
+    updateSubagentsBadge();
+    if (!host.hidden && shellTab === 'subagents') renderSubagentsPane();
+  }
+
   function openPanel(targetTab) {
     setTab(targetTab);
     openShellTab('home');
@@ -2132,6 +3693,104 @@ export function createWorkArtifactsDock({
     activeTab: () => activeTab,
     shellTab: () => shellTab,
     inspectedMemberId: () => (!host.hidden && shellTab === 'home' && activeTab === 'inspector' ? inspectorData?.memberId || '' : ''),
+    openSubagents,
+    toggleSubagents() {
+      if (!host.hidden && shellTab === 'subagents') {
+        close({ byUser: true });
+        return false;
+      }
+      openSubagents();
+      return true;
+    },
+    upsertSubagentEvent(payload, { autoReveal = false } = {}) {
+      const existingBefore = payload?.subagentId || payload?.agentId || payload?.id
+        ? subagentMap.get(String(payload.subagentId || payload.agentId || payload.id).trim())
+        : null;
+      const wasBusy = existingBefore ? isSubagentBusy(existingBefore.status) : false;
+      const merged = mergeSubagentEvent(payload);
+      if (!merged) return;
+      const { entry, isNew, isBoard } = merged;
+      if (entry && (isNew || isSubagentBusy(entry.status))) {
+        activeSubagentId = activeSubagentId || entry.id;
+      }
+      if (isBoard && isNew && payload?.boardPost) {
+        const author = String(payload.boardPost.author || '');
+        if (author === 'coordinator' || author === 'user') {
+          const firstMention = Array.isArray(payload.boardPost.mentions) ? payload.boardPost.mentions[0] : '';
+          const dst = firstMention ? findRatkinByAuthor(firstMention) : null;
+          if (dst) markMotionHint(dst.id, 'dispatched');
+          queueHivePortalCue('dispatch', dst?.id || '');
+        } else {
+          const src = findRatkinByAuthor(author);
+          if (src) markMotionHint(src.id, 'posted');
+          queueHivePortalCue('receive', src?.id || '');
+        }
+      } else if (entry) {
+        const nowBusy = isSubagentBusy(entry.status);
+        if (isNew || payload?.phase === 'input') {
+          markMotionHint(entry.id, 'dispatched');
+          queueHivePortalCue('dispatch', entry.id);
+        } else if (payload?.phase === 'completed' || (wasBusy && !nowBusy && !isSubagentDead(entry.status))) {
+          markMotionHint(entry.id, 'completed');
+          queueHivePortalCue('receive', entry.id);
+        }
+      }
+
+      if (autoReveal && isNew) {
+        const dismissedThisRun = userDismissedRunId && userDismissedRunId === (currentRunId || autoRevealRunId);
+        const onBrowserOrCanvas = !host.hidden && (Boolean(getActiveWebTab()) || shellTab === 'canvas');
+        const alreadyViewingDetail = !host.hidden && shellTab === 'subagents' && (subagentViewMode === 'thread' || subagentViewMode === 'board');
+        if (!dismissedThisRun && !onBrowserOrCanvas) {
+          if (!alreadyViewingDetail) {
+            subagentViewMode = 'list';
+          }
+          openShellTab('subagents');
+          return;
+        }
+        subagentHasUnread = true;
+      } else if (shellTab !== 'subagents' && (isNew || isBoard || payload?.phase === 'completed' || payload?.phase === 'failed')) {
+        subagentHasUnread = true;
+      }
+      scheduleRenderSubagents();
+    },
+    playHivePortalDemo(mode = 'dispatch', targetId = '') {
+      return runHivePortalCue(mode, targetId);
+    },
+    setSubagents(items = [], { runId = '', board = [], boardTitle = '' } = {}) {
+      if (runId) resetAutoRevealFor(runId);
+      subagentOrder.length = 0;
+      subagentMap.clear();
+      swarmBoardPosts.length = 0;
+      swarmBoardTitle = String(boardTitle || '');
+      swarmBoardRunId = String(runId || '');
+      activeSubagentId = '';
+      subagentViewMode = 'list';
+      subagentHasUnread = false;
+      if (Array.isArray(items)) {
+        for (const it of items) mergeSubagentEvent(it);
+      }
+      if (Array.isArray(board)) {
+        for (const p of board) mergeSwarmBoardPost(p, { runId });
+      }
+      if (subagentOrder.length) activeSubagentId = subagentOrder[subagentOrder.length - 1];
+      updateSubagentsBadge();
+      if (!host.hidden && shellTab === 'subagents') renderSubagentsPane();
+    },
+    clearSubagents,
+    getSubagents() {
+      return getSubagentsList().map(item => ({
+        id: item.id,
+        role: item.role,
+        source: item.source,
+        sourceLabel: subagentSourceLabel(item.source, item.sourceLabel),
+        mode: item.mode,
+        model: item.model,
+        status: item.status,
+        durationMs: item.durationMs,
+        toolCount: Math.max(item.toolCount, item.steps.length),
+        stepCount: item.steps.length,
+      }));
+    },
     openCanvas() {
       openShellTab('canvas');
     },
@@ -2167,25 +3826,51 @@ export function createWorkArtifactsDock({
     },
     syncAgentBrowser,
     takeoverBrowserEngine,
-    openBrowserUrl(url) {
+    openBrowserUrl(url, { newTab = false, title = '' } = {}) {
       const clean = normalizeBrowserInput(url);
       if (!clean) return openBrowserTabWithUrl('');
-      const existing = webTabs.find(t => t.url === clean);
-      if (existing) {
-        openShellTab(existing.id);
-        return existing.id;
+      if (!newTab) {
+        const existing = webTabs.find(t => t.url === clean);
+        if (existing) {
+          openShellTab(existing.id);
+          return existing.id;
+        }
       }
-      return openBrowserTabWithUrl(clean);
+      return openBrowserTabWithUrl(clean, { activate: true, title });
     },
-    openBrowserNewTab() {
-      return openBrowserTabWithUrl('');
+    openBrowserNewTab(url = '') {
+      return openBrowserTabWithUrl(url, { activate: true });
+    },
+    openBrowserTab(tabId) {
+      if (!webTabs.some(t => t.id === tabId)) return false;
+      openShellTab(tabId);
+      return true;
+    },
+    closeBrowserTab(tabId) {
+      closeWebTab(tabId);
+    },
+    getBrowserTabs() {
+      return webTabs.map(t => ({
+        id: t.id,
+        url: t.url || '',
+        title: t.title || (t.url ? extractPortLabel(t.url) : '新标签页'),
+        loading: Boolean(t.loading),
+        active: !host.hidden && shellTab === t.id,
+      }));
     },
     toggleBrowser() {
-      if (!host.hidden) {
+      if (!host.hidden && getActiveWebTab()) {
         close({ byUser: true });
         return false;
       }
-      openShellTab(shellTab || 'home');
+      if (webTabs.length > 0) {
+        const target = (lastWebTabId && webTabs.some(t => t.id === lastWebTabId))
+          ? lastWebTabId
+          : webTabs[webTabs.length - 1].id;
+        openShellTab(target);
+      } else {
+        openBrowserTabWithUrl('');
+      }
       return true;
     },
     syncNativeOverlay: () => scheduleNativeBoundsSync(),
@@ -2365,7 +4050,7 @@ export function createWorkArtifactsDock({
       }
     },
     close,
-    clear() {
+    clearWorkState() {
       if (shellTab === 'canvas') modelCanvasCtrl.deactivate();
       cleanupPreviewHost();
       currentRunId = '';
@@ -2388,15 +4073,24 @@ export function createWorkArtifactsDock({
       checkpointFileCache.clear();
       inspTabBtn.hidden = true;
       artTabBtn.textContent = '实时画布';
-      if (shellTab !== 'home') {
-        shellTab = 'home';
-        homeShellPane.hidden = false;
-        canvasShellPane.hidden = true;
-        webShellPane.hidden = true;
-        navBar.hidden = true;
-        renderBrowserTabBar();
+      clearSubagents();
+      // 保留用户打开的内置浏览器标签页：仅当当前不在看网页时才收起右侧栏
+      if (!getActiveWebTab()) {
+        if (shellTab !== 'home') {
+          shellTab = 'home';
+          homeShellPane.hidden = false;
+          subagentsShellPane.hidden = true;
+          canvasShellPane.hidden = true;
+          webShellPane.hidden = true;
+          browserTabStrip.hidden = true;
+          navBar.hidden = true;
+          renderBrowserTabBar();
+        }
+        close({ byUser: false });
       }
-      close({ byUser: false });
+    },
+    clear() {
+      this.clearWorkState();
     },
   };
 }

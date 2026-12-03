@@ -4123,7 +4123,7 @@ html[data-theme="codex"] .app.is-work-shell .composer-card {
   display: none !important;
 }
 .app.is-work-shell .work-engine-switcher {
-  order: 3;
+  order: 4;
 }
 .work-engine-toggle-btn {
   flex: 0 1 auto;
@@ -4424,8 +4424,54 @@ html[data-theme="codex"] .app.is-work-shell .composer-card {
   background: color-mix(in srgb, var(--color-warning) 18%, transparent);
 }
 
+/* Work 模式独立「鼠窝」入口胶囊按钮（紧邻 #reviewBtn 右侧） */
+.app:not(.is-work-shell) #workSubagentsBtn {
+  display: none !important;
+}
+.app.is-work-shell #workSubagentsBtn {
+  order: 3;
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: auto;
+  min-width: 0;
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-ink-secondary);
+  font: inherit;
+  font-size: 12.2px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.app.is-work-shell #workSubagentsBtn:hover {
+  background: var(--color-menu-hover);
+  color: var(--color-ink);
+}
+.app.is-work-shell #workSubagentsBtn.is-active,
+.app.is-work-shell #workSubagentsBtn[aria-pressed="true"] {
+  color: var(--color-accent-text, var(--color-accent));
+  background: var(--color-accent-soft, color-mix(in srgb, var(--color-accent) 12%, transparent));
+  border-color: color-mix(in srgb, var(--color-accent) 28%, transparent);
+}
+.app.is-work-shell #workSubagentsBtn.is-active:hover,
+.app.is-work-shell #workSubagentsBtn[aria-pressed="true"]:hover {
+  background: color-mix(in srgb, var(--color-accent) 18%, transparent);
+  color: var(--color-accent-text, var(--color-accent));
+}
+.app.is-work-shell #workSubagentsBtn.has-running svg {
+  color: var(--color-accent);
+}
+
 .app.is-work-shell #contextUsageBtn {
-  order: 4;
+  order: 5;
   display: inline-flex;
   flex-direction: row;
   align-items: center;

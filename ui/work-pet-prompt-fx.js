@@ -24,7 +24,7 @@ function isMotionDisabled() {
 }
 
 /* ── 1. 1px 精绘像素复古烤面包机 SVG（38×32 逻辑像素网格，带独立压杆/指示灯/内槽纸/像素热气） ── */
-const TOASTER_SVG = `
+export const TOASTER_SVG = `
 <svg class="wpet-toaster-svg" viewBox="0 0 38 32" width="54" height="45" shape-rendering="crispEdges" aria-hidden="true" focusable="false">
   <!-- 烘烤时顶部飘起的 8-bit 像素热气与金色灵感星芒 -->
   <g class="wpet-toaster-steam">
@@ -91,7 +91,7 @@ const TOASTER_SVG = `
 `;
 
 /* ── 2. 独立飞行的 8-bit 折角满字像素纸片 SVG（用于空中抛物线与出炉弹入输入框） ── */
-function createFlyingPaperSvg(isToastedGold = false) {
+export function createFlyingPaperSvg(isToastedGold = false) {
   const cls = isToastedGold ? 'wpet-fly-paper-svg is-toasted' : 'wpet-fly-paper-svg';
   return `
 <svg class="${cls}" viewBox="0 0 18 18" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false">
@@ -730,4 +730,25 @@ export function createPetPromptDirector({
     getState,
     destroy,
   };
+}
+
+/* Ratkin workstations animate within their own stage. */
+export function playRatkinPortal(stage, direction) {
+  if (!stage?.isConnected || isMotionDisabled()) return Promise.resolve(false);
+  const figure = stage.querySelector('.wb-ratkin-figure');
+  if (!figure) return Promise.resolve(false);
+  let portal = stage.querySelector('.wb-ratkin-portal');
+  if (portal) return Promise.resolve(false);
+  portal = document.createElement('span');
+  portal.className = 'wb-ratkin-portal';
+  portal.setAttribute('aria-hidden', 'true');
+  stage.append(portal);
+  stage.dataset.portal = direction;
+  return new Promise(resolve => {
+    window.setTimeout(() => {
+      portal.remove();
+      delete stage.dataset.portal;
+      resolve(stage.isConnected);
+    }, 760);
+  });
 }

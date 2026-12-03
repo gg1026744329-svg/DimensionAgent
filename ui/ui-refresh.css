@@ -486,3 +486,332 @@ dialog.qq-bridge-dialog > .pwb-head { flex: none; padding: 16px 20px; border-bot
 }
 .global-search-cmd-title { font-size: 13px; font-weight: 550; }
 .global-search-cmd-key { font-size: 11px; color: var(--color-ink-tertiary); white-space: nowrap; }
+
+/* ── 10. Multi-tab embedded browser & sidebar browser panel ────────────── */
+.sidebar-foot.sidebar-dock-foot {
+  gap: 5px;
+  padding: 8px 8px 10px;
+}
+.sidebar-dock-icon {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+}
+.sidebar-dock-workbench {
+  height: 32px;
+  padding: 0 8px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.sidebar-dock-workbench > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#sidebarBrowserBtn.is-active {
+  background: var(--color-accent-soft, color-mix(in srgb, var(--color-accent) 16%, transparent));
+  border-color: color-mix(in srgb, var(--color-accent) 45%, transparent);
+  color: var(--color-accent-text, var(--color-accent));
+}
+.notif-badge.is-browser-badge {
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+}
+
+/* Left sidebar: open browser tabs panel */
+.sidebar-browser-section {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px 8px;
+  border-top: 1px solid var(--color-edge);
+  background: color-mix(in srgb, var(--color-inset) 42%, var(--color-panel));
+  max-height: 184px;
+  min-height: 0;
+}
+.sidebar-browser-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 0 2px;
+}
+.sidebar-browser-title-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--color-ink-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.sidebar-browser-title-btn:hover {
+  background: var(--color-menu-hover);
+  color: var(--color-ink);
+}
+.sidebar-browser-count {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--color-inset);
+  color: var(--color-ink-tertiary);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.sidebar-browser-new-btn {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--color-edge);
+  border-radius: 6px;
+  background: var(--color-raised);
+  color: var(--color-ink-secondary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.sidebar-browser-new-btn:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-raised-hover);
+}
+.sidebar-browser-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.sidebar-browser-item {
+  --sb-tone: var(--color-success);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 6px 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-ink-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.sidebar-browser-item.is-tone-0 { --sb-tone: var(--color-success); }
+.sidebar-browser-item.is-tone-1 { --sb-tone: var(--color-accent-border, var(--color-accent)); }
+.sidebar-browser-item.is-tone-2 { --sb-tone: var(--color-warning); }
+.sidebar-browser-item:hover {
+  background: var(--color-menu-hover);
+  color: var(--color-ink);
+}
+.sidebar-browser-item.is-active {
+  background: var(--color-raised);
+  border-color: color-mix(in srgb, var(--color-accent) 36%, var(--color-edge));
+  color: var(--color-ink);
+  font-weight: 550;
+}
+.sidebar-browser-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--sb-tone);
+  opacity: 0.8;
+}
+.sidebar-browser-dot.is-loading {
+  opacity: 1;
+  animation: wbPulse 0.9s ease-in-out infinite;
+}
+.sidebar-browser-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.sidebar-browser-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.25;
+}
+.sidebar-browser-host {
+  font-size: 10.5px;
+  color: var(--color-ink-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.2;
+}
+.sidebar-browser-close {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-ink-tertiary);
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+.sidebar-browser-item:is(:hover, :focus-within, .is-active) .sidebar-browser-close {
+  opacity: 1;
+}
+.sidebar-browser-close:hover {
+  background: color-mix(in srgb, var(--color-ink) 12%, transparent);
+  color: var(--color-ink);
+}
+
+/* Right dock: horizontal Chrome/Edge-style browser tab strip above the address bar */
+.wb-browser-tabstrip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px 0;
+  background: color-mix(in srgb, var(--color-inset) 70%, var(--color-panel));
+  border-bottom: 1px solid var(--color-edge);
+  min-width: 0;
+}
+.wb-browser-tabstrip[hidden] {
+  display: none !important;
+}
+.wb-bstrip-list {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  padding-bottom: 0;
+}
+.wb-bstrip-list::-webkit-scrollbar {
+  display: none;
+}
+.wb-bstrip-tab {
+  --bt-tone: var(--color-success);
+  position: relative;
+  flex: 0 1 180px;
+  min-width: 84px;
+  max-width: 210px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 9px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+  color: var(--color-ink-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.13s ease, color 0.13s ease, border-color 0.13s ease;
+}
+.wb-bstrip-tab.is-tone-web-0 { --bt-tone: var(--color-success); }
+.wb-bstrip-tab.is-tone-web-1 { --bt-tone: var(--color-accent-border, var(--color-accent)); }
+.wb-bstrip-tab.is-tone-web-2 { --bt-tone: var(--color-warning); }
+.wb-bstrip-tab:hover {
+  background: color-mix(in srgb, var(--color-raised) 65%, transparent);
+  color: var(--color-ink);
+}
+.wb-bstrip-tab.is-active {
+  background: var(--color-panel);
+  border-color: var(--color-edge);
+  color: var(--color-ink);
+  font-weight: 600;
+  margin-bottom: -1px;
+  padding-bottom: 1px;
+}
+.wb-bstrip-tab.is-active::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 0;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: var(--bt-tone);
+}
+.wb-bstrip-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bt-tone);
+  opacity: 0.78;
+}
+.wb-bstrip-dot.is-loading {
+  opacity: 1;
+  animation: wbPulse 0.9s ease-in-out infinite;
+}
+.wb-bstrip-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+.wb-bstrip-close {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 5px;
+  color: var(--color-ink-tertiary);
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0.65;
+}
+.wb-bstrip-tab:hover .wb-bstrip-close,
+.wb-bstrip-tab.is-active .wb-bstrip-close {
+  opacity: 1;
+}
+.wb-bstrip-close:hover {
+  background: color-mix(in srgb, var(--color-ink) 12%, transparent);
+  color: var(--color-ink);
+}
+.wb-bstrip-new {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-bottom: 3px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--color-ink-secondary);
+  font: inherit;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.13s ease, border-color 0.13s ease, color 0.13s ease;
+}
+.wb-bstrip-new:hover {
+  background: var(--color-raised);
+  border-color: var(--color-edge);
+  color: var(--color-accent);
+}

@@ -1,3 +1,4 @@
+import { USER_RATKIN_PETS } from './ratkin-avatar-engine.js';
 import { apiEffortLevels, arrangeModels, effortLevels, modelChoice } from './model-catalog-view.js';
 /*
  * DimensionAgent frontend. Copyright (c) 2026 Lzum1Guce.
@@ -238,6 +239,9 @@ const workDock = createWorkArtifactsDock({
   onManualRefresh: runId => workSession?.reloadArtifacts?.(runId),
   onPickProjectCwd: () => pickWorkCwd(),
   getCurrentRunId: () => workSession?.currentRunId?.() || '',
+  getAdvisorInfo: () => window.__dimensionWorkPet?.getAdvisorInfo?.() || null,
+  setAdvisorSlot: (slot, rect) => window.__dimensionWorkPet?.setAdvisorSlot?.(slot, rect),
+  onSelectAdvisorSkin: skinKey => window.__dimensionWorkPet?.setSkinKey?.(skinKey),
   onQuoteBrowserContext: ctx => {
     const input = $('composerInput');
     if (!input || !ctx?.url) return;
@@ -262,6 +266,96 @@ const workDock = createWorkArtifactsDock({
       b.classList.toggle('is-active', Boolean(open));
       b.setAttribute('aria-pressed', open ? 'true' : 'false');
     }
+  },
+  onSubagentsChange: ({ total = 0, running = 0, isSubagentsActive = false, hasUnread = false } = {}) => {
+    const btn = $('workSubagentsBtn');
+    const badge = $('workSubagentsBadge');
+    if (btn) {
+      btn.classList.toggle('is-active', Boolean(isSubagentsActive));
+      btn.classList.toggle('has-running', running > 0);
+      btn.classList.toggle('has-unread', Boolean(hasUnread));
+      btn.setAttribute('aria-pressed', isSubagentsActive ? 'true' : 'false');
+    }
+    if (badge) {
+      badge.hidden = total === 0;
+      badge.textContent = running > 0 ? String(running) : String(total);
+      badge.classList.toggle('is-running', running > 0);
+    }
+  },
+  onBrowserTabsChange: ({ tabs = [], activeTabId = '', isOpen = false, isBrowserActive = false } = {}) => {
+    const btn = $('sidebarBrowserBtn');
+    const badge = $('sidebarBrowserBadge');
+    const sec = $('sidebarBrowserSection');
+    const countEl = $('sidebarBrowserCount');
+    const listEl = $('sidebarBrowserTabs');
+    if (btn) {
+      btn.classList.toggle('is-active', Boolean(isBrowserActive));
+      btn.setAttribute('aria-pressed', isBrowserActive ? 'true' : 'false');
+    }
+    if (badge) {
+      badge.hidden = tabs.length === 0;
+      badge.textContent = tabs.length > 99 ? '99+' : String(tabs.length);
+    }
+    if (countEl) countEl.textContent = String(tabs.length);
+    if (sec) sec.hidden = tabs.length === 0;
+    if (!listEl) return;
+    listEl.replaceChildren();
+    tabs.forEach((tab, idx) => {
+      const active = Boolean(isOpen && activeTabId === tab.id);
+      const row = document.createElement('div');
+      row.className = `sidebar-browser-item is-tone-${idx % 3}${active ? ' is-active' : ''}`;
+      row.setAttribute('role', 'tab');
+      row.setAttribute('aria-selected', String(active));
+      row.tabIndex = 0;
+      row.title = tab.url ? `${tab.title}\n${tab.url}` : '新标签页';
+
+      const dot = document.createElement('span');
+      dot.className = `sidebar-browser-dot${tab.loading ? ' is-loading' : ''}`;
+      const textWrap = document.createElement('span');
+      textWrap.className = 'sidebar-browser-text';
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'sidebar-browser-name';
+      nameSpan.setAttribute('data-i18n-skip', '');
+      nameSpan.textContent = tab.title || '新标签页';
+      if (!tab.url && (!tab.title || tab.title === '新标签页')) nameSpan.removeAttribute('data-i18n-skip');
+      textWrap.append(nameSpan);
+      if (tab.url) {
+        let hostText = '';
+        try { hostText = new URL(tab.url).host; } catch {}
+        if (hostText && hostText !== tab.title) {
+          const hostSpan = document.createElement('span');
+          hostSpan.className = 'sidebar-browser-host';
+          hostSpan.setAttribute('data-i18n-skip', '');
+          hostSpan.textContent = hostText;
+          textWrap.append(hostSpan);
+        }
+      }
+
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'sidebar-browser-close';
+      closeBtn.textContent = '×';
+      closeBtn.title = '关闭标签页';
+      closeBtn.setAttribute('aria-label', `关闭 ${tab.title || '新标签页'}`);
+      closeBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        workDock?.closeBrowserTab?.(tab.id);
+      });
+
+      row.addEventListener('click', () => workDock?.openBrowserTab?.(tab.id));
+      row.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          workDock?.openBrowserTab?.(tab.id);
+        }
+      });
+      row.addEventListener('auxclick', (ev) => {
+        if (ev.button === 1) { ev.preventDefault(); workDock?.closeBrowserTab?.(tab.id); }
+      });
+
+      row.append(dot, textWrap, closeBtn);
+      listEl.append(row);
+    });
   },
   onLayoutChange: () => {
     if (workDock?.isOpen() && isDrawerOpen()) openDrawer(false);
@@ -2033,6 +2127,21 @@ function activeWorkPersonaBot() {
   return bots.find((b) => b && b.id === state.botId) || bots[0] || { id: state.botId, name: state.botName };
 }
 
+const ratkinPersonaOptions = USER_RATKIN_PETS.map(pet => ({
+  id: 'ratkin:' + pet.key, skinKey: pet.key, name: pet.name, portraitUrl: pet.portraitUrl,
+}));
+
+function visibleWorkPersona() {
+  const key = workPetCompanion?.getSkinKey();
+  return ratkinPersonaOptions.find(pet => pet.skinKey === key) || activeWorkPersonaBot();
+}
+
+function workPersonaAvatar(persona, size) {
+  return persona?.skinKey
+    ? `<span class="dbot dbot-img" style="width:${size}px;height:${size}px"><img src="${escapeHtml(persona.portraitUrl)}" width="${size}" height="${size}" alt=""></span>`
+    : botAvatar(persona, size);
+}
+
 function selectWorkPersonaBot(botId, { fromPet = false } = {}) {
   const bots = knownBots();
   const target = bots.find((b) => b && b.id === botId);
@@ -2088,8 +2197,8 @@ function renderWorkPersonaList(menu = $('workPersonaMenu')) {
   if (!menu) return;
   const listEl = menu.querySelector('#wpmList');
   if (!listEl) return;
-  const bots = knownBots();
-  const currentBot = activeWorkPersonaBot();
+  const bots = [...knownBots(), ...ratkinPersonaOptions];
+  const currentBot = visibleWorkPersona();
   const q = workPersonaSearchQuery.trim().toLowerCase();
   const filtered = q
     ? bots.filter((b) => {
@@ -2107,7 +2216,7 @@ function renderWorkPersonaList(menu = $('workPersonaMenu')) {
       const active = b.id === currentBot?.id;
       const name = (typeof displayBotName === 'function' ? displayBotName(b) : b.name) || b.id;
       return `<button type="button" class="wpm-item${active ? ' is-active' : ''}" role="option" aria-selected="${active}" data-persona-bot="${escapeHtml(b.id)}">
-        <span class="wpm-avatar">${botAvatar(b, 26)}</span>
+        <span class="wpm-avatar">${workPersonaAvatar(b, 26)}</span>
         <span class="wpm-name">${escapeHtml(name)}</span>
         ${checkSvg}
       </button>`;
@@ -2118,7 +2227,12 @@ function renderWorkPersonaList(menu = $('workPersonaMenu')) {
         e.stopPropagation();
         const bid = btn.dataset.personaBot;
         closeWorkPersonaMenu();
-        if (bid) selectWorkPersonaBot(bid);
+        const pet = ratkinPersonaOptions.find(option => option.id === bid);
+        if (pet) workPetCompanion?.setSkinKey(pet.skinKey);
+        else if (bid) {
+          workPetCompanion?.setSkinKey('');
+          selectWorkPersonaBot(bid);
+        }
       });
     });
   }
@@ -2244,7 +2358,7 @@ function identityDisplayName() {
   const group = typeof activeGroup === 'function' ? activeGroup() : null;
   if (group && !work) return group.name;
   const current = work
-    ? activeWorkPersonaBot()
+    ? visibleWorkPersona()
     : (knownBots().find((bot) => bot.id === state.botId) || { id: state.botId, name: state.botName });
   const names = [typeof displayBotName === 'function' ? displayBotName(current) : '', current?.name, state.botName];
   for (const raw of names) {
@@ -2271,11 +2385,11 @@ function renderTopSeal() {
   }
   if (!work) closeWorkPersonaMenu();
   const current = work
-    ? activeWorkPersonaBot()
+    ? visibleWorkPersona()
     : (knownBots().find((bot) => bot.id === state.botId) || { id: state.botId, name: state.botName });
   const shown = identityDisplayName();
   if (slot) {
-    slot.innerHTML = (!work && state.activeGroupId) ? (group ? groupAvatar(group, 34) : '') : botAvatar({ ...current, name: shown }, 34);
+    slot.innerHTML = (!work && state.activeGroupId) ? (group ? groupAvatar(group, 34) : '') : workPersonaAvatar({ ...current, name: shown }, 34);
     slot.removeAttribute('title');
   }
   const label = $('identityName');
@@ -5052,7 +5166,7 @@ function setShellMode(mode, { restoreSelection = true } = {}) {
     closeWorkPlusMenu();
     closeWorkEngineBar();
     closeWorkPersonaMenu();
-    workDock?.clear();
+    workDock?.clearWorkState?.();
     workPetCompanion?.close?.();
     workPetCompanion?.setRunId?.('');
   } else {
@@ -5331,7 +5445,7 @@ function suppressClickThrough() {
 
 function openDrawer(open) {
   if (open) {
-    workDock?.close(false);
+    workDock?.close({ byUser: false });
     workPetCompanion?.close?.();
     closeWorkPersonaMenu();
     closeWorkEngineBar();
@@ -7078,6 +7192,7 @@ function syncWorkComposerControls() {
   const work = isWorkShell();
   if ($('workPlusWrap')) $('workPlusWrap').hidden = !work;
   if ($('workPetHost')) $('workPetHost').hidden = !work;
+  if ($('workSubagentsBtn')) $('workSubagentsBtn').hidden = !work;
   renderWorkEngineBar();
   syncReviewEntry();
   const stopBtn = $('workStopBtn');
@@ -7096,6 +7211,7 @@ function workMonoIcon(name, size = 14) {
     attach: '<path d="m13.1 7.35-5.2 5.2a3.25 3.25 0 0 1-4.6-4.6l5.45-5.45a2.15 2.15 0 1 1 3.05 3.05L6.55 10.8a1.05 1.05 0 0 1-1.5-1.5l4.65-4.65"/>',
     folder: '<path d="M2.25 4.5A1.5 1.5 0 0 1 3.75 3h2.6a1.5 1.5 0 0 1 1.15.54l.9 1.08h3.85a1.5 1.5 0 0 1 1.5 1.5v5.63a1.5 1.5 0 0 1-1.5 1.5h-8.5a1.5 1.5 0 0 1-1.5-1.5V4.5Z"/>',
     globe: '<circle cx="8" cy="8" r="5.75"/><path d="M2.5 8h11M8 2.25c1.6 1.6 2.4 3.5 2.4 5.75S9.6 12.15 8 13.75c-1.6-1.6-2.4-3.5-2.4-5.75S6.4 3.85 8 2.25Z"/>',
+    ratkin: '<circle cx="4.5" cy="4.8" r="2.2"/><circle cx="11.5" cy="4.8" r="2.2"/><path d="M3.4 8.2a4.6 4.6 0 0 0 9.2 0c0-2-1.7-3.4-4.6-3.4S3.4 6.2 3.4 8.2Z"/>',
     blueprint: '<rect x="2.25" y="2.25" width="4.5" height="4.5" rx="1"/><rect x="9.25" y="2.25" width="4.5" height="4.5" rx="1"/><rect x="5.75" y="9.25" width="4.5" height="4.5" rx="1"/><path d="M6.75 4.5h2.5M4.5 6.75v1.25a1.25 1.25 0 0 0 1.25 1.25h.25M11.5 6.75v1.25a1.25 1.25 0 0 1-1.25 1.25H10"/>',
     package: '<path d="M8 2.1 13.25 5v6L8 13.9 2.75 11V5L8 2.1Z"/><path d="M2.95 5.1 8 8l5.05-2.9M8 8v5.9"/>',
     sliders: '<path d="M3 4.5h10M3 8h10M3 11.5h10"/><circle cx="6" cy="4.5" r="1.4" fill="var(--color-raised, currentColor)"/><circle cx="10.5" cy="8" r="1.4" fill="var(--color-raised, currentColor)"/><circle cx="7.5" cy="11.5" r="1.4" fill="var(--color-raised, currentColor)"/>',
@@ -7127,6 +7243,9 @@ function renderWorkPlusMenu() {
     <button type="button" class="wcp-item" role="menuitem" data-wplus="browser">
       <span class="wcp-item-main">${workMonoIcon('globe')}<span>${dockOpen ? '收起右侧工作台' : '右侧工作台与浏览器'}</span></span>
     </button>
+    <button type="button" class="wcp-item" role="menuitem" data-wplus="ratkin">
+      <span class="wcp-item-main">${workMonoIcon('ratkin')}<span>鼠族面板</span></span>
+    </button>
     <button type="button" class="wcp-item" role="menuitem" data-wplus="blueprint">
       <span class="wcp-item-main">${workMonoIcon('blueprint')}<span>打开自由蓝图画布</span></span>
     </button>
@@ -7150,6 +7269,7 @@ function renderWorkPlusMenu() {
       if (act === 'attach') $('workAttachInput')?.click();
       else if (act === 'cwd') void pickWorkCwd();
       else if (act === 'browser') workDock?.toggleBrowser?.();
+      else if (act === 'ratkin') workDock?.toggleSubagents?.();
       else if (act === 'blueprint') void openWorkDrawerFreeCanvas();
       else if (act === 'handoff') void triggerWorkHandoffExport(workSession?.currentRunId?.() || '');
       else if (act === 'cli-settings') window.__dimensionOpenClientSettings?.('cli-sandbox');
@@ -10748,6 +10868,11 @@ function bindUi() {
     });
     $('workPetHost').hidden = !isWorkShell();
     window.__dimensionWorkPet = workPetCompanion;
+    window.addEventListener('dimension-pet-skin', () => {
+      renderTopSeal();
+      if (isWorkPersonaMenuOpen()) renderWorkPersonaList();
+    });
+    renderTopSeal();
   }
   window.__dimensionOpenClientSettings = (pane = '') => clientSettings.open(pane);
   window.__dimensionOpenSideChat = (runId = '') => {
@@ -10758,7 +10883,6 @@ function bindUi() {
     return true;
   };
   window.__dimensionSyncBrowser = (urlOrPayload, title = '', opts = {}) => {
-    if (!isWorkShell()) return false;
     const fromUserClick = Boolean(typeof window !== 'undefined' && window.event?.type === 'click');
     if (urlOrPayload && typeof urlOrPayload === 'object') {
       workDock?.syncAgentBrowser?.({
@@ -11316,8 +11440,25 @@ function bindUi() {
   };
 
   $('workBrowserBtn')?.addEventListener('click', () => {
-    if (!isWorkShell()) return;
     workDock?.toggleBrowser?.();
+  });
+  $('workSubagentsBtn')?.addEventListener('click', () => {
+    workDock?.toggleSubagents?.();
+  });
+  window.__dimensionOpenSubagents = (subagentId = '') => {
+    workDock?.openSubagents?.(subagentId);
+  };
+  window.__dimensionSyncSubagent = (payload, opts = {}) => {
+    workDock?.upsertSubagentEvent?.(payload, opts);
+  };
+  $('sidebarBrowserBtn')?.addEventListener('click', () => {
+    workDock?.toggleBrowser?.();
+  });
+  $('sidebarBrowserToggleBtn')?.addEventListener('click', () => {
+    workDock?.toggleBrowser?.();
+  });
+  $('sidebarBrowserNewTabBtn')?.addEventListener('click', () => {
+    workDock?.openBrowserNewTab?.();
   });
 
   const bindLazyTrigger = (buttonId, loader) => {

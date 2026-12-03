@@ -29,3 +29,27 @@
   .composer-row .context-usage { min-width: 48px; padding: 4px 2px; gap: 3px; font-size: 10px; }
   .context-usage-value { min-width: 23px; }
 }
+
+
+.ctx-model-section { container-type: inline-size; }
+.ctx-model-toolbar { display: flex; gap: 8px; margin: 8px 0 14px; }
+.ctx-model-toolbar input { flex: 1; min-width: 0; }
+.ctx-model-toolbar button { white-space: nowrap; cursor: pointer; }
+.ctx-model-toolbar input, .ctx-model-toolbar button, .ctx-window-controls select, .ctx-window-controls input {
+  box-sizing: border-box; min-height: 34px; padding: 5px 10px; border: 1px solid var(--color-hairline);
+  border-radius: 7px; background: var(--color-raised); color: var(--color-ink); font: inherit;
+}
+.ctx-model-section :is(input, select, button):focus-visible { outline: 2px solid var(--color-focus, #b56d48); outline-offset: 1px; }
+.ctx-model-list { max-height: 46vh; overflow: auto; }
+.ctx-model-list fieldset { min-width: 0; margin: 0 0 12px; padding: 0 12px; border: 1px solid var(--color-hairline); border-radius: 10px; }
+.ctx-model-list legend { max-width: 90%; overflow-wrap: anywhere; padding: 0 6px; color: var(--color-ink-secondary); font-size: 12px; font-weight: 600; }
+.ctx-model-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, 36%); gap: 5px 14px; align-items: center; padding: 10px 0; }
+.ctx-model-row + .ctx-model-row { border-top: 1px solid var(--color-hairline); }
+.ctx-model-identity, .ctx-window-controls { min-width: 0; display: grid; gap: 4px; }
+.ctx-model-identity strong { font-size: 14px; overflow-wrap: anywhere; }
+.ctx-window-limit, .ctx-window-warning, .ctx-filter-empty { font-size: 12px; line-height: 1.5; color: var(--color-ink-muted); }
+.ctx-window-limit { font-variant-numeric: tabular-nums; }
+.ctx-window-controls > * { width: 100%; min-width: 0; }
+.ctx-window-warning { grid-column: 1 / -1; color: var(--color-ink); border-inline-start: 3px solid var(--color-focus, #b56d48); padding-inline-start: 8px; }
+.ctx-model-section [hidden] { display: none; }
+@container (max-width: 380px) { .ctx-model-row { grid-template-columns: 1fr; } }

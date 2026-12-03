@@ -93,18 +93,23 @@ struct BrokerEnrichResult {
 
 // Unified stream event normalized across Hermes, Kimi Code, Claude Code, Codex, OpenCode, Qwen & Gemini CLI.
 struct NormalizedCliEvent {
-    // "init" | "thinking" | "commentary" | "tool_start" | "tool_end" | "result"
+    // "init" | "thinking" | "commentary" | "tool_start" | "tool_end" | "subagent_event" | "usage" | "result"
     std::string kind;
     std::string session_id;
     std::string text;              // Commentary text, thinking text, or final summary
     std::string tool_call_id;
+    std::string parent_tool_call_id; // Non-empty when emitted inside a subagent (e.g. Claude parent_tool_use_id)
     std::string tool_name;
-    // Programmatic rollup category: "read" | "edit" | "command" | "search" | "notify" | "other"
+    // Programmatic rollup category: "read" | "edit" | "command" | "search" | "subagent" | "notify" | "other"
     std::string action_category;
-    std::string display_verb;      // e.g. "阅读", "编辑", "运行命令", "内容检索"
-    std::string display_target;    // e.g. "app.cpp" or "检查 Hermes 实际运行环境目录约定"
+    std::string display_verb;      // e.g. "阅读", "编辑", "运行命令", "内容检索", "调用子 Agent"
+    std::string display_target;    // e.g. "app.cpp" or "代码库调研员"
     std::string args_json;
     std::string output;
+    std::string subagent_id;       // Subagent identifier (tool_call_id / task_id / receiver thread)
+    std::string subagent_role;     // Role or short title of the delegated subagent
+    std::string subagent_prompt;   // Task prompt sent to the subagent
+    std::string subagent_status;   // "running" | "completed" | "failed"
     std::string detected_dev_url;  // Auto-captured http://localhost:<port> / http://127.0.0.1:<port>
     std::int64_t duration_ms = 0;
     bool is_error = false;

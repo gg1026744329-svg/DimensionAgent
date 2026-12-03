@@ -1,6 +1,6 @@
 // DimensionAgent 全 Windows 原生工坊 · WebView2 浏览器 · 单人蓝图 · 旁聊参谋端到端真机验收脚本
 // 用法：
-//   node tests/native-work-browser-blueprint-e2e.mjs
+//   node L:\DimensionAgent-src\tests\native-work-browser-blueprint-e2e.mjs
 //   node tests/native-work-browser-blueprint-e2e.mjs --exe build/DImensionagent-native.exe --ui ui --output build/stage-verify-tests/native-e2e
 import assert from 'node:assert/strict';
 import http from 'node:http';

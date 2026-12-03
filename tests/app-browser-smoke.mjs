@@ -360,10 +360,10 @@ try {
     pass('Work sessions stay isolated, older runs reopen from the project tree, and mode switching restores Chat');
 
     await click('#contextUsageBtn');
-    await waitFor(() => cdp.evaluate(`document.querySelectorAll('.cs-pane[data-cs-pane="context"] input[type=number]').length===2 && !document.querySelector('.cs-pane[data-cs-pane="context"] input').disabled`), 'context settings loaded');
+    await waitFor(() => cdp.evaluate(`document.querySelectorAll('.cs-pane[data-cs-pane="context"] .context-fields input[type=number]').length===2 && !document.querySelector('.cs-pane[data-cs-pane="context"] input').disabled`), 'context settings loaded');
     const contextLabels = await cdp.evaluate(`document.querySelector('.cs-pane[data-cs-pane="context"]').textContent`);
     assert(!contextLabels.includes('undefined') && !contextLabels.includes('NaN'));
-    assert(contextLabels.includes('严格遵守模型能力'), 'work context policy notice is rendered');
+    assert(contextLabels.includes('Work 模型上下文'), 'per-model Work settings are rendered');
     await fill('.cs-pane[data-cs-pane="context"] input[name="chat"]', '49152');
     await click('.cs-pane[data-cs-pane="context"] button[type="submit"]');
     await waitFor(() => cdp.evaluate(`document.querySelector('.context-status').textContent.includes('已保存')`), 'context save confirmed');

@@ -18,3 +18,9 @@ node_modules/
 *.user
 __pycache__/
 *.pyc
+
+# Release-only Ratkin artwork
+/ui/ratkin-assets/
+/ui/pet-sprites/chashugu*.png
+/ui/pet-sprites/jinyucao*.png
+/ui/pet-sprites/xingren*.png
