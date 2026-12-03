@@ -1,5 +1,5 @@
 from pathlib import Path
-import hashlib,json,zipfile
+import hashlib,json,zipfile, tempfile, shutil, subprocess
 import argparse
 
 parser = argparse.ArgumentParser(description="Build v0.7.36 optional extensions from verified release payloads.")
@@ -21,13 +21,29 @@ def add_scripts(z,name,plan,guide):
  put(z,'extension/'+src,(scripts/src).read_bytes())
  put(z,'extension/files.json',json.dumps(plan,indent=2).encode())
  put(z,'README.txt',('请先退出 DimensionAgent，解压整个 ZIP，再双击「添加扩展.cmd」。默认检测当前用户的官方安装目录；自定义位置可在命令行执行 添加扩展.cmd "安装目录"。\r\n'+guide).encode('utf-8-sig'))
-with zipfile.ZipFile(out/'DimensionAgent-0.7.36-QQ-Expansion.zip','w',zipfile.ZIP_DEFLATED,compresslevel=7) as z:
- plan=[]
- for n in ['native/DImensionagent-native.exe','runtime/qq-bridge-sandbox.mjs']+['ui/'+s for s in ['qq-bridge-settings-ui.js','index.html','client-settings-ui.js','global-search-ui.js','studio-workstations-ui.js','i18n-en.js','i18n-en-backend.js','ui-refresh.css','plugin-market-ui.js']]:
-  b=(full/n).read_bytes(); f=core/n
-  plan.append(dict(path=n,sha256=sha(b),base=sha(f.read_bytes()) if f.exists() else None))
-  put(z,'extension/payload/'+n,b)
- add_scripts(z,'qq',plan,'本包适用于 v0.7.36。添加后可在扩展中枢配置 QQ / TIM 与 OneBot。')
+with tempfile.TemporaryDirectory(dir=out) as work:
+    overlay = Path(work)
+    shutil.copytree(core/'ui', overlay/'ui')
+    for name in ['qq-bridge-settings-ui.js','index.html','client-settings-ui.js','global-search-ui.js',
+                 'studio-workstations-ui.js','i18n-en.js','i18n-en-backend.js','ui-refresh.css','plugin-market-ui.js']:
+        shutil.copyfile(full/'ui'/name, overlay/'ui'/name)
+    hash_tool = scripts.parent/'hash-versions.js'
+    subprocess.run(['node',hash_tool,overlay/'ui'],check=True)
+    subprocess.run(['node',hash_tool,overlay/'ui','--check'],check=True)
+    for n in ['native/DImensionagent-native.exe','runtime/qq-bridge-sandbox.mjs']:
+        (overlay/n).parent.mkdir(exist_ok=True)
+        shutil.copyfile(full/n,overlay/n)
+    with zipfile.ZipFile(out/'DimensionAgent-0.7.36-QQ-Expansion.zip','w',zipfile.ZIP_DEFLATED,compresslevel=7) as z:
+        plan = []
+        for f in sorted(overlay.rglob('*')):
+            if not f.is_file(): continue
+            n = f.relative_to(overlay).as_posix()
+            b = f.read_bytes()
+            base = sha((core/n).read_bytes()) if (core/n).exists() else None
+            if sha(b) == base: continue
+            plan.append(dict(path=n, sha256=sha(b), base=base))
+            put(z,'extension/payload/'+n,b)
+        add_scripts(z,'qq',plan,'本包适用于 v0.7.36。添加后可在扩展中枢配置 QQ / TIM 与 OneBot。')
 with zipfile.ZipFile(args.ratkin) as old,zipfile.ZipFile(out/'DimensionAgent-0.7.36-Ratkin-Expansion.zip','w',zipfile.ZIP_DEFLATED) as z:
  plan=[]
  for n in old.namelist():
