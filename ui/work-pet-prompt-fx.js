@@ -732,23 +732,296 @@ export function createPetPromptDirector({
   };
 }
 
-/* Ratkin workstations animate within their own stage. */
-export function playRatkinPortal(stage, direction) {
-  if (!stage?.isConnected || isMotionDisabled()) return Promise.resolve(false);
-  const figure = stage.querySelector('.wb-ratkin-figure');
-  if (!figure) return Promise.resolve(false);
-  let portal = stage.querySelector('.wb-ratkin-portal');
-  if (portal) return Promise.resolve(false);
-  portal = document.createElement('span');
-  portal.className = 'wb-ratkin-portal';
-  portal.setAttribute('aria-hidden', 'true');
-  stage.append(portal);
-  stage.dataset.portal = direction;
-  return new Promise(resolve => {
-    window.setTimeout(() => {
-      portal.remove();
-      delete stage.dataset.portal;
-      resolve(stage.isConnected);
-    }, 760);
-  });
+/* 鼠族群主派单与收件 */
+export function createHiveToasterRelay() {
+  let destroyed = false;
+  let seq = 0;
+  const activeTimers = new Set();
+  const activeEphemerals = new Set();
+
+  function addTimer(fn, ms) {
+    const id = window.setTimeout(() => {
+      activeTimers.delete(id);
+      if (!destroyed) fn();
+    }, ms);
+    activeTimers.add(id);
+    return id;
+  }
+
+  function sleep(ms, mySeq) {
+    return new Promise((resolve) => {
+      addTimer(() => resolve(!destroyed && mySeq === seq), ms);
+    });
+  }
+
+  function burstSparks(screenX, screenY, { count = 7, gold = true } = {}) {
+    if (destroyed || isMotionDisabled()) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'wpet-px-burst';
+    wrap.style.left = `${Math.round(screenX)}px`;
+    wrap.style.top = `${Math.round(screenY)}px`;
+    for (let i = 0; i < count; i++) {
+      const p = document.createElement('span');
+      p.className = gold ? 'wpet-px-spark is-gold' : 'wpet-px-spark';
+      const angle = (-Math.PI * 0.92) + (Math.PI * 0.84) * (i / Math.max(1, count - 1)) + (i % 2 ? 0.14 : -0.14);
+      const dist = 16 + (i % 3) * 9;
+      p.style.setProperty('--sx', `${Math.round(Math.cos(angle) * dist)}px`);
+      p.style.setProperty('--sy', `${Math.round(Math.sin(angle) * dist)}px`);
+      p.style.setProperty('--sd', `${(i % 3) * 26}ms`);
+      wrap.append(p);
+    }
+    document.body.append(wrap);
+    activeEphemerals.add(wrap);
+    addTimer(() => {
+      wrap.remove();
+      activeEphemerals.delete(wrap);
+    }, 440);
+  }
+
+  function flyPaper({ startX, startY, endX, endY, arcLift = 48, durationMs = 310, spinDeg = 320, toastedGold = false, endScale = 0.72 }, mySeq) {
+    return new Promise((resolve) => {
+      if (destroyed || mySeq !== seq || isMotionDisabled()) {
+        resolve(false);
+        return;
+      }
+      const el = document.createElement('div');
+      el.className = toastedGold ? 'wpet-flying-paper is-toasted' : 'wpet-flying-paper';
+      el.innerHTML = createFlyingPaperSvg(toastedGold);
+      document.body.append(el);
+      activeEphemerals.add(el);
+
+      const ghosts = [0.40, 0.18].map((op) => {
+        const g = document.createElement('div');
+        g.className = toastedGold ? 'wpet-flying-paper is-ghost is-toasted' : 'wpet-flying-paper is-ghost';
+        g.style.opacity = String(op);
+        g.innerHTML = createFlyingPaperSvg(toastedGold);
+        document.body.append(g);
+        activeEphemerals.add(g);
+        return g;
+      });
+
+      const midX = (startX + endX) / 2;
+      const midY = Math.min(startY, endY) - arcLift;
+      const t0 = performance.now();
+
+      const evalPos = (u) => {
+        const k = Math.max(0, Math.min(1, u));
+        const ease = 1 - Math.pow(1 - k, 1.45);
+        const inv = 1 - ease;
+        return {
+          x: inv * inv * startX + 2 * inv * ease * midX + ease * ease * endX,
+          y: inv * inv * startY + 2 * inv * ease * midY + ease * ease * endY,
+          rot: spinDeg * ease,
+          scale: 1 - (1 - endScale) * ease,
+        };
+      };
+
+      const step = (now) => {
+        if (destroyed || mySeq !== seq) {
+          el.remove();
+          activeEphemerals.delete(el);
+          ghosts.forEach((g) => { g.remove(); activeEphemerals.delete(g); });
+          resolve(false);
+          return;
+        }
+        const p = Math.min(1, (now - t0) / durationMs);
+        const cur = evalPos(p);
+        el.style.transform = `translate3d(${cur.x - 12}px, ${cur.y - 12}px, 0) rotate(${cur.rot.toFixed(1)}deg) scale(${cur.scale.toFixed(3)})`;
+        ghosts.forEach((g, idx) => {
+          const gp = Math.max(0, p - (idx + 1) * 0.085);
+          const pos = evalPos(gp);
+          g.style.transform = `translate3d(${pos.x - 12}px, ${pos.y - 12}px, 0) rotate(${pos.rot.toFixed(1)}deg) scale(${(pos.scale * (0.9 - idx * 0.1)).toFixed(3)})`;
+          g.style.opacity = p > 0.88 ? String(Math.max(0, (1 - p) * 3.5)) : String(idx === 0 ? 0.34 : 0.16);
+        });
+        if (p < 1) {
+          requestAnimationFrame(step);
+        } else {
+          el.remove();
+          activeEphemerals.delete(el);
+          ghosts.forEach((g) => { g.remove(); activeEphemerals.delete(g); });
+          resolve(true);
+        }
+      };
+      requestAnimationFrame(step);
+    });
+  }
+
+  function pulseNode(el, cls, ms = 680) {
+    if (!el || !el.isConnected) return;
+    el.classList.remove(cls);
+    void el.offsetWidth;
+    el.classList.add(cls);
+    addTimer(() => {
+      if (el.isConnected) el.classList.remove(cls);
+    }, ms);
+  }
+
+  function clearToasterStates(toasterEl) {
+    if (!toasterEl || !toasterEl.isConnected) return;
+    toasterEl.classList.remove('is-catching', 'is-toasting', 'is-popping');
+  }
+
+  function getPoint(el, rx = 0.5, ry = 0.45) {
+    if (!el || !el.isConnected) return null;
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    return { x: r.left + r.width * rx, y: r.top + r.height * ry, rect: r };
+  }
+
+  /* 群主派发任务：群主投纸 -> 复古烤面包机下压冒热气烘烤 -> 叮！金光纸卡抛射至鼠鼠蜂巢工位框 */
+  async function playDispatch({ leaderEl, toasterEl, targetEl, onDelivered } = {}) {
+    if (destroyed || isMotionDisabled()) {
+      onDelivered?.();
+      return false;
+    }
+    const mySeq = ++seq;
+    const tPt = getPoint(toasterEl, 0.46, 0.28);
+    if (!tPt) {
+      onDelivered?.();
+      return false;
+    }
+    const lPt = getPoint(leaderEl, 0.52, 0.42) || { x: tPt.x - 42, y: tPt.y + 8 };
+
+    clearToasterStates(toasterEl);
+    pulseNode(leaderEl, 'is-hive-throwing', 360);
+
+    const threw = await flyPaper({
+      startX: lPt.x,
+      startY: lPt.y,
+      endX: tPt.x,
+      endY: tPt.y,
+      arcLift: 30,
+      durationMs: 240,
+      spinDeg: 280,
+      toastedGold: false,
+      endScale: 0.72,
+    }, mySeq);
+    if (!threw) return false;
+
+    // 接纸咔哒下压 + 烘烤冒热气
+    burstSparks(tPt.x, tPt.y, { count: 5, gold: false });
+    if (toasterEl?.isConnected) {
+      toasterEl.classList.add('is-catching', 'is-toasting');
+      addTimer(() => toasterEl.classList.remove('is-catching'), 200);
+    }
+    if (!(await sleep(360, mySeq))) return false;
+
+    // 叮！压杆弹起 + 金光任务卡抛射至目标鼠鼠蜂巢框
+    const popPt = getPoint(toasterEl, 0.46, 0.24) || tPt;
+    if (toasterEl?.isConnected) {
+      toasterEl.classList.remove('is-toasting');
+      toasterEl.classList.add('is-popping');
+    }
+    burstSparks(popPt.x, popPt.y, { count: 8, gold: true });
+
+    const dstPt = getPoint(targetEl, 0.5, 0.36) || { x: popPt.x + 12, y: popPt.y + 92 };
+    const dist = Math.hypot(dstPt.x - popPt.x, dstPt.y - popPt.y);
+    const landed = await flyPaper({
+      startX: popPt.x,
+      startY: popPt.y,
+      endX: dstPt.x,
+      endY: dstPt.y,
+      arcLift: Math.max(36, Math.min(82, dist * 0.28)),
+      durationMs: 300,
+      spinDeg: dstPt.x >= popPt.x ? 260 : -260,
+      toastedGold: true,
+      endScale: 0.62,
+    }, mySeq);
+    if (!landed) return false;
+
+    burstSparks(dstPt.x, dstPt.y, { count: 7, gold: true });
+    pulseNode(targetEl, 'is-hive-received', 900);
+    onDelivered?.();
+
+    addTimer(() => {
+      if (mySeq === seq) clearToasterStates(toasterEl);
+    }, 360);
+    return true;
+  }
+
+  /* 群主接收汇报：鼠鼠在工位框里一跳甩出汇报单 -> 飞入群主烤面包机烘烤汇总 -> 叮！群主星芒收件 */
+  async function playReceive({ sourceEl, toasterEl, leaderEl, onReceived } = {}) {
+    if (destroyed || isMotionDisabled()) {
+      onReceived?.();
+      return false;
+    }
+    const mySeq = ++seq;
+    const tPt = getPoint(toasterEl, 0.46, 0.28);
+    if (!tPt) {
+      onReceived?.();
+      return false;
+    }
+    const srcPt = getPoint(sourceEl, 0.5, 0.34) || { x: tPt.x + 24, y: tPt.y + 96 };
+    const lPt = getPoint(leaderEl, 0.52, 0.42) || { x: tPt.x - 42, y: tPt.y + 8 };
+
+    clearToasterStates(toasterEl);
+    pulseNode(sourceEl, 'is-hive-reporting', 480);
+
+    const dist = Math.hypot(tPt.x - srcPt.x, tPt.y - srcPt.y);
+    const landed = await flyPaper({
+      startX: srcPt.x,
+      startY: srcPt.y,
+      endX: tPt.x,
+      endY: tPt.y,
+      arcLift: Math.max(40, Math.min(88, dist * 0.30)),
+      durationMs: 310,
+      spinDeg: tPt.x >= srcPt.x ? 300 : -300,
+      toastedGold: false,
+      endScale: 0.72,
+    }, mySeq);
+    if (!landed) return false;
+
+    burstSparks(tPt.x, tPt.y, { count: 6, gold: false });
+    if (toasterEl?.isConnected) {
+      toasterEl.classList.add('is-catching', 'is-toasting');
+      addTimer(() => toasterEl.classList.remove('is-catching'), 200);
+    }
+    if (!(await sleep(340, mySeq))) return false;
+
+    const popPt = getPoint(toasterEl, 0.46, 0.24) || tPt;
+    if (toasterEl?.isConnected) {
+      toasterEl.classList.remove('is-toasting');
+      toasterEl.classList.add('is-popping');
+    }
+    burstSparks(popPt.x, popPt.y, { count: 8, gold: true });
+
+    const delivered = await flyPaper({
+      startX: popPt.x,
+      startY: popPt.y,
+      endX: lPt.x,
+      endY: lPt.y,
+      arcLift: 28,
+      durationMs: 220,
+      spinDeg: -220,
+      toastedGold: true,
+      endScale: 0.58,
+    }, mySeq);
+    if (!delivered) return false;
+
+    burstSparks(lPt.x, lPt.y, { count: 7, gold: true });
+    pulseNode(leaderEl, 'is-hive-received', 900);
+    onReceived?.();
+
+    addTimer(() => {
+      if (mySeq === seq) clearToasterStates(toasterEl);
+    }, 360);
+    return true;
+  }
+
+  function destroy() {
+    destroyed = true;
+    seq += 1;
+    for (const id of activeTimers) clearTimeout(id);
+    activeTimers.clear();
+    for (const el of activeEphemerals) {
+      try { el.remove(); } catch {}
+    }
+    activeEphemerals.clear();
+  }
+
+  return {
+    playDispatch,
+    playReceive,
+    destroy,
+  };
 }

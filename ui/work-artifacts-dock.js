@@ -15,7 +15,7 @@ import {
   rerollRatkinSeed,
   resolveRatkinMotion,
 } from './ratkin-avatar-engine.js';
-import { playRatkinPortal } from './work-pet-prompt-fx.js';
+import { TOASTER_SVG, createHiveToasterRelay } from './work-pet-prompt-fx.js';
 
 const DOCK_SVG_PATHS = {
   windowPop: '<rect x="2.25" y="3" width="11.5" height="10" rx="1.75"/><path d="M2.25 6h11.5M5 4.5h.01M7 4.5h.01"/>',
@@ -224,9 +224,10 @@ export function createWorkArtifactsDock({
   let showDismissedRatkins = false;
   let hiveDemoToggle = false;
   const recentMotionHints = new Map(); // id -> { type: 'dispatched'|'completed'|'posted', until: number }
-  let pendingPortalCue = null; // { mode: 'dispatch'|'receive', targetId: string }
-  let hivePortalCueTimer = 0;
-  let hiveDomRefs = { leaderStage: null, cellMap: new Map() };
+  let pendingToasterCue = null; // { mode: 'dispatch'|'receive', targetId: string }
+  let hiveToasterCueTimer = 0;
+  const hiveToasterRelay = createHiveToasterRelay();
+  let hiveDomRefs = { leaderStage: null, toasterBtn: null, cellMap: new Map() };
 
   function markMotionHint(id, type, ttlMs = 2600) {
     if (!id) return;
@@ -247,25 +248,59 @@ export function createWorkArtifactsDock({
     };
   }
 
-  function queueHivePortalCue(mode, targetId = '') {
-    pendingPortalCue = { mode, targetId: String(targetId || '') };
-    if (hivePortalCueTimer) return;
-    hivePortalCueTimer = window.setTimeout(() => {
-      hivePortalCueTimer = 0;
-      const cue = pendingPortalCue;
-      pendingPortalCue = null;
+  function queueHiveToasterCue(mode, targetId = '') {
+    pendingToasterCue = { mode, targetId: String(targetId || '') };
+    if (hiveToasterCueTimer) return;
+    hiveToasterCueTimer = window.setTimeout(() => {
+      hiveToasterCueTimer = 0;
+      const cue = pendingToasterCue;
+      pendingToasterCue = null;
       if (!cue || host.hidden || shellTab !== 'subagents' || subagentViewMode !== 'list') return;
-      runHivePortalCue(cue.mode, cue.targetId);
+      runHiveToasterCue(cue.mode, cue.targetId);
     }, 110);
   }
 
-  async function runHivePortalCue(mode = 'dispatch', targetId = '') {
-    const leader = hiveDomRefs.leaderStage;
-    const stage = hiveDomRefs.cellMap.get(targetId)?.querySelector('.wb-hive-cell-stage');
-    if (mode === 'receive' && stage && await playRatkinPortal(stage, 'down')) {
-      return playRatkinPortal(hiveDomRefs.leaderStage, 'up');
+  function runHiveToasterCue(mode = 'dispatch', targetId = '') {
+    const toasterEl = hiveDomRefs.toasterBtn;
+    const leaderEl = hiveDomRefs.leaderStage;
+    if (!toasterEl || !toasterEl.isConnected) return Promise.resolve(false);
+    let cellEl = targetId ? hiveDomRefs.cellMap.get(targetId) : null;
+    if (!cellEl || !cellEl.isConnected) {
+      for (const node of hiveDomRefs.cellMap.values()) {
+        if (node && node.isConnected) { cellEl = node; break; }
+      }
     }
-    return playRatkinPortal(mode === 'receive' ? leader : stage || leader, 'up');
+    if (mode === 'receive') {
+      return hiveToasterRelay.playReceive({
+        sourceEl: cellEl,
+        toasterEl,
+        leaderEl,
+        onReceived: () => {
+          if (leaderEl && leaderEl.isConnected) {
+            leaderEl.classList.remove('is-leader-cheer');
+            void leaderEl.offsetWidth;
+            leaderEl.classList.add('is-leader-cheer');
+            window.setTimeout(() => leaderEl.classList.remove('is-leader-cheer'), 900);
+          }
+        },
+      });
+    }
+    return hiveToasterRelay.playDispatch({
+      leaderEl,
+      toasterEl,
+      targetEl: cellEl,
+      onDelivered: () => {
+        if (cellEl && cellEl.isConnected) {
+          const sprite = cellEl.querySelector('.wb-hive-pawn');
+          if (sprite) {
+            sprite.classList.remove('yayo-cheer');
+            void sprite.offsetWidth;
+            sprite.classList.add('yayo-cheer');
+            window.setTimeout(() => sprite.classList.remove('yayo-cheer'), 1200);
+          }
+        }
+      },
+    });
   }
 
   // Sync advisor card whenever user switches side-chat pet skin from bottom companion bar
@@ -3054,7 +3089,7 @@ export function createWorkArtifactsDock({
     subagentsHeadExtra.replaceChildren();
     subagentsBody.replaceChildren();
     subagentsHeadAvatar.hidden = true;
-    hiveDomRefs = { leaderStage: null, cellMap: new Map() };
+    hiveDomRefs = { leaderStage: null, toasterBtn: null, cellMap: new Map() };
 
     // 1) QQ Group Collaboration Board View (group leader dispatches & handoffs with Ratkin portraits)
     if (subagentViewMode === 'board') {
@@ -3202,19 +3237,22 @@ export function createWorkArtifactsDock({
       leaderSprite.alt = leader.name;
       applyRatkinAvatarToImg(leaderSprite, leader.recipe, { size: 136, variant: 'full' });
 
-      const portalBtn = el('button', 'wb-hive-portal-preview', '传送门');
-      portalBtn.type = 'button';
-      portalBtn.setAttribute('aria-label', '预览传送门动画');
-      portalBtn.onclick = e => {
+      const toasterBtn = el('button', 'wb-hive-toaster wpet-toaster is-visible');
+      toasterBtn.type = 'button';
+      toasterBtn.title = '复古烤面包机 · 群主派单/收件动画（点击试演）';
+      toasterBtn.setAttribute('aria-label', '试演群主烤面包机派单与收件动画');
+      toasterBtn.innerHTML = TOASTER_SVG;
+      toasterBtn.onclick = e => {
         e.stopPropagation();
         hiveDemoToggle = !hiveDemoToggle;
         const firstAlive = aliveItems[0] || allItems[0];
         const mode = (hiveDemoToggle || !firstAlive) ? 'dispatch' : 'receive';
-        void runHivePortalCue(mode, firstAlive?.id || '');
+        void runHiveToasterCue(mode, firstAlive?.id || '');
       };
 
       leaderStage.append(leaderShadow, ratkinFigure(leaderSprite, busyItems.length ? 'yayo-social' : 'yayo-wiggle'));
       hiveDomRefs.leaderStage = leaderStage;
+      hiveDomRefs.toasterBtn = toasterBtn;
 
       const leaderFooter = el('div', 'wb-hive-core-foot');
       const leaderNameEl = el('div', 'wb-hive-core-name', leader.name);
@@ -3314,7 +3352,7 @@ export function createWorkArtifactsDock({
       advStage.setAttribute('aria-label', advisorCard.title);
       leaderStage.onclick = openGroupBoard;
       if (!hasLiveAdvisor) { advStage.type = 'button'; advStage.onclick = openAdvisorChat; }
-      floor.append(leaderStage, portalBtn, advStage);
+      floor.append(leaderStage, toasterBtn, advStage);
       topRow.append(floor, leaderCard, advisorCard);
       hiveRoot.append(topRow);
 
@@ -3719,20 +3757,20 @@ export function createWorkArtifactsDock({
           const firstMention = Array.isArray(payload.boardPost.mentions) ? payload.boardPost.mentions[0] : '';
           const dst = firstMention ? findRatkinByAuthor(firstMention) : null;
           if (dst) markMotionHint(dst.id, 'dispatched');
-          queueHivePortalCue('dispatch', dst?.id || '');
+          queueHiveToasterCue('dispatch', dst?.id || '');
         } else {
           const src = findRatkinByAuthor(author);
           if (src) markMotionHint(src.id, 'posted');
-          queueHivePortalCue('receive', src?.id || '');
+          queueHiveToasterCue('receive', src?.id || '');
         }
       } else if (entry) {
         const nowBusy = isSubagentBusy(entry.status);
         if (isNew || payload?.phase === 'input') {
           markMotionHint(entry.id, 'dispatched');
-          queueHivePortalCue('dispatch', entry.id);
+          queueHiveToasterCue('dispatch', entry.id);
         } else if (payload?.phase === 'completed' || (wasBusy && !nowBusy && !isSubagentDead(entry.status))) {
           markMotionHint(entry.id, 'completed');
-          queueHivePortalCue('receive', entry.id);
+          queueHiveToasterCue('receive', entry.id);
         }
       }
 
@@ -3753,8 +3791,8 @@ export function createWorkArtifactsDock({
       }
       scheduleRenderSubagents();
     },
-    playHivePortalDemo(mode = 'dispatch', targetId = '') {
-      return runHivePortalCue(mode, targetId);
+    playHiveToasterDemo(mode = 'dispatch', targetId = '') {
+      return runHiveToasterCue(mode, targetId);
     },
     setSubagents(items = [], { runId = '', board = [], boardTitle = '' } = {}) {
       if (runId) resetAutoRevealFor(runId);

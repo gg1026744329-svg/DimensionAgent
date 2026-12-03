@@ -1297,7 +1297,7 @@ export function createWorkPetCompanion({
   petBtn.setAttribute('aria-pressed', 'false');
 
   let advisorSlot = null;
-  let advisorHop = null;
+  let advisorTransfer = null;
 
   const moodBubbleEl = document.createElement('span');
   moodBubbleEl.className = 'wpet-mood-bubble wpet-mood-badge';
@@ -1735,13 +1735,42 @@ export function createWorkPetCompanion({
     }
   }
 
+  function clearAdvisorTransfer() {
+    if (!advisorTransfer) return;
+    clearTimeout(advisorTransfer.timer);
+    advisorTransfer.layers.forEach(layer => layer.remove());
+    advisorTransfer = null;
+    petBtn.classList.remove('is-portal-transferring');
+  }
+
+  function makeAdvisorPortal(rect, direction, cropped) {
+    const layer = document.createElement('div');
+    layer.className = 'wpet-advisor-portal ' + direction;
+    layer.setAttribute('aria-hidden', 'true');
+    layer.style.left = rect.left + rect.width / 2 + 'px';
+    layer.style.top = rect.bottom + 'px';
+    const ghost = sheetEl.cloneNode(true);
+    const originalCanvas = sheetEl.querySelector('canvas');
+    if (originalCanvas?.width && originalCanvas.height) {
+      ghost.querySelector('canvas')?.getContext('2d')?.drawImage(originalCanvas, 0, 0);
+    }
+    const windowEl = document.createElement('div');
+    windowEl.className = 'wpet-portal-window';
+    if (cropped) windowEl.classList.add('is-cropped');
+    windowEl.append(ghost);
+    const ring = document.createElement('span');
+    ring.className = 'wpet-portal-ring';
+    layer.append(windowEl, ring);
+    return layer;
+  }
+
   function setAdvisorSlot(slot, previousRect) {
     if (destroyed || slot === advisorSlot) return;
     const wasDocked = Boolean(advisorSlot);
-    const from = advisorHop?.getBoundingClientRect() || previousRect || petBtn.getBoundingClientRect();
-    advisorHop?.remove();
-    advisorHop = null;
-    petBtn.classList.remove('is-hive-hopping');
+    const moving = wasDocked !== Boolean(slot);
+    const from = previousRect || petBtn.getBoundingClientRect();
+    const fromCropped = !wasDocked && !popoverOpen && dockState.mode !== 'free';
+    if (moving) clearAdvisorTransfer();
     const hadFocus = document.activeElement === petBtn;
     advisorSlot = slot;
     perchEl.classList.toggle('has-hive-advisor', Boolean(slot));
@@ -1749,43 +1778,16 @@ export function createWorkPetCompanion({
     (slot || perchEl).prepend(petBtn);
     if (hadFocus) petBtn.focus({ preventScroll: true });
     if (popoverOpen) scheduleArrowUpdate();
-    if (wasDocked === Boolean(slot) || !from.width || !from.height ||
-        document.documentElement.dataset.motion === 'off' || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (!moving || !from.width || !from.height || document.documentElement.dataset.motion === 'off' ||
+        matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
     const to = petBtn.getBoundingClientRect();
     if (!to.width || !to.height) return;
-    const ghost = sheetEl.cloneNode(true);
-    ghost.setAttribute('aria-hidden', 'true');
-    ghost.classList.add('wpet-hive-hop');
-    if (!promptDirector.isActing() && !ghost.classList.contains('has-detail-atlas')) {
-      ghost.style.setProperty('--wpet-frame', '9');
-    }
-    const originalCanvas = sheetEl.querySelector('canvas');
-    if (originalCanvas?.width && originalCanvas.height) {
-      const copy = ghost.querySelector('canvas');
-      copy?.getContext('2d')?.drawImage(originalCanvas, 0, 0);
-    }
-    const startX = from.left + from.width / 2 - 32;
-    const startY = from.bottom - 80;
-    const dx = to.left + to.width / 2 - 32 - startX;
-    const dy = to.bottom - 80 - startY;
-    ghost.style.left = startX + 'px';
-    ghost.style.top = startY + 'px';
-    document.body.append(ghost);
-    advisorHop = ghost;
-    petBtn.classList.add('is-hive-hopping');
-    const height = Math.min(85, Math.max(26, Math.hypot(dx, dy) * .16));
-    const flight = ghost.animate([
-      { transform: 'translate(0, 0)' },
-      { transform: `translate(${dx * .46}px, ${dy * .46 - height}px)`, offset: .46 },
-      { transform: `translate(${dx}px, ${dy}px)` },
-    ], { duration: 440, easing: 'ease-in-out' });
-    flight.onfinish = () => {
-      if (advisorHop !== ghost) return;
-      ghost.remove();
-      advisorHop = null;
-      petBtn.classList.remove('is-hive-hopping');
-    };
+    const toCropped = !slot && !popoverOpen && dockState.mode !== 'free';
+    const layers = [makeAdvisorPortal(from, 'is-down', fromCropped), makeAdvisorPortal(to, 'is-up', toCropped)];
+    document.body.append(...layers);
+    petBtn.classList.add('is-portal-transferring');
+    advisorTransfer = { layers, timer: window.setTimeout(clearAdvisorTransfer, 760) };
   }
 
   function updateArrowPosition() {
@@ -3150,7 +3152,7 @@ export function createWorkPetCompanion({
     review.destroy();
     detailView.destroy();
     promptDirector.destroy();
-    advisorHop?.remove();
+    clearAdvisorTransfer();
     petBtn.remove();
     perchEl.remove();
     popoverEl.remove();

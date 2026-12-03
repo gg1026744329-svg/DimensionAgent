@@ -1690,14 +1690,46 @@ html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-toaster .ts-lever-h
 .wpet-item.is-hive-docked { width: 68px; height: 84px; cursor: pointer; transition: none; }
 .wpet-item.is-hive-docked .wpet-sprite-stage { width: 64px; height: 88px; overflow: visible; transition: none; }
 .wpet-item.is-hive-docked .wpet-sprite-motion { width: 64px; height: 80px; bottom: 0; transition: none; }
-.wpet-item.is-hive-hopping { visibility: hidden; }
-.wpet-hive-hop {
-  position: fixed;
-  inset: auto;
-  z-index: 2147483000;
-  width: 64px;
-  height: 80px;
-  pointer-events: none;
+.wpet-item.is-portal-transferring { opacity: 0; pointer-events: none; }
+.wpet-advisor-portal { position: fixed; z-index: 2147483000; width: 0; height: 0; pointer-events: none; }
+.wpet-portal-window {
+  position: absolute; left: -32px; bottom: 0; width: 64px; height: 80px; overflow: hidden;
+}
+.wpet-portal-window.is-cropped { height: 48px; }
+.wpet-portal-window .wpet-sprite-sheet {
+  position: absolute; inset: auto 0 0; width: 64px; height: 80px; margin: 0;
+  transform: none; filter: none;
+}
+.wpet-portal-window.is-cropped .wpet-sprite-sheet { top: 0; bottom: auto; }
+.wpet-portal-ring {
+  position: absolute; left: -26px; top: -6px; width: 52px; height: 12px;
+  border: 2px solid #bbf2ff; border-radius: 50%;
+  background: radial-gradient(ellipse, #173956 15%, #285987 62%, #a5e9ff 88%);
+  box-shadow: 0 0 4px 2px #69b9ff99; opacity: 0;
+  animation: advisorPortalRing 420ms ease both;
+}
+.wpet-advisor-portal.is-up .wpet-portal-ring { animation-delay: 300ms; }
+.wpet-advisor-portal.is-down .wpet-sprite-sheet {
+  animation: advisorPortalDown 310ms ease-in both;
+}
+.wpet-advisor-portal.is-up .wpet-sprite-sheet {
+  animation: advisorPortalUp 410ms ease-out 300ms both;
+}
+@keyframes advisorPortalDown {
+  0%, 20% { transform: translateY(0); }
+  100% { transform: translateY(100%); }
+}
+@keyframes advisorPortalUp {
+  0%, 15% { transform: translateY(100%); }
+  100% { transform: translateY(0); }
+}
+@keyframes advisorPortalRing {
+  0%, 100% { opacity: 0; transform: scale(.25); }
+  20%, 75% { opacity: 1; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wpet-advisor-portal { display: none; }
+  .wpet-item.is-portal-transferring { opacity: 1; pointer-events: auto; }
 }
 
 /* Ratkin skins use the original smooth line art at every appearance preset. */
