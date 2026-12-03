@@ -1,5 +1,11 @@
 ﻿param([string]$InstallDir = "$env:LOCALAPPDATA\Programs\DimensionAgent")
 $ErrorActionPreference = 'Stop'
+function Read-Sha256($path) {
+    $stream = [IO.File]::OpenRead($path)
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-','') }
+    finally { $hash.Dispose(); $stream.Dispose() }
+}
 $InstallDir = (Resolve-Path -LiteralPath $InstallDir).Path
 $manifestFile = Join-Path $InstallDir 'native-client.json'
 $config = Get-Content -LiteralPath $manifestFile -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -10,7 +16,7 @@ if ($config.ui -notin @("$baseName/ui", "$addonName/ui")) { throw '此扩展适�
 $running = Get-Process -Name 'DImensionagent','DImensionagent-native' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith("$InstallDir\",[StringComparison]::OrdinalIgnoreCase) }
 if ($running) { throw '请先完全退出此安装目录的 DimensionAgent，再运行添加脚本。' }
 function Assert-Hash($file, $expected) {
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne $expected) { throw "文件校验失败：$file" }
+    if ((Read-Sha256 $file) -ne $expected) { throw "文件校验失败：$file" }
 }
 function Resolve-Entry($root, $relative) {
     $path = [IO.Path]::GetFullPath((Join-Path $root $relative))
