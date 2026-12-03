@@ -1721,6 +1721,7 @@ export function createWorkSessionUi({
       dock?.syncAgentBrowser?.({
         url: event.url,
         title: event.title || '',
+        sessionId: event.sessionId || '',
         autoReveal: true,
       });
     } else if (event.kind === 'tool' && event.tool?.status === 'completed' && String(event.tool?.name || '').split('__').pop().toLowerCase() === 'browser_navigate') {
@@ -1728,14 +1729,18 @@ export function createWorkSessionUi({
         const res = typeof event.tool.result === 'string' ? JSON.parse(event.tool.result) : (event.tool.result || {});
         const args = typeof event.tool.args === 'string' ? JSON.parse(event.tool.args) : (event.tool.args || {});
         const navUrl = res?.url || args?.url || '';
-        if (navUrl) dock?.syncAgentBrowser?.({ url: navUrl, title: res?.title || '', autoReveal: true });
+        if (navUrl) dock?.syncAgentBrowser?.({
+          url: navUrl, title: res?.title || '', sessionId: event.tool.browserSessionId || '', autoReveal: true,
+        });
       } catch {}
     } else if (event.kind === 'cli-step' && event.step?.kind === 'tool_end' && !event.step.isError && String(event.step.toolName || '').split('__').pop().toLowerCase() === 'browser_navigate') {
       try {
         const res = typeof event.step.output === 'string' ? JSON.parse(event.step.output) : (event.step.output || {});
         const args = typeof event.step.args === 'string' ? JSON.parse(event.step.args) : (event.step.args || {});
         const navUrl = res?.url || args?.url || '';
-        if (navUrl) dock?.syncAgentBrowser?.({ url: navUrl, title: res?.title || '', autoReveal: true });
+        if (navUrl) dock?.syncAgentBrowser?.({
+          url: navUrl, title: res?.title || '', sessionId: res?.sessionId || '', autoReveal: true,
+        });
       } catch {}
     }
     record = records.find(r => r.id === record.id) || record;

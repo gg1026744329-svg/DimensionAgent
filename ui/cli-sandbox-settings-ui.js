@@ -28,7 +28,6 @@ export function bindCliSandboxSettings({ api, host, onHarnessesChanged } = {}) {
   let state = {
     loading: false,
     saving: false,
-    takeoverBusy: false,
     sandboxRemoved: true,
     executionPolicy: 'host_only',
     defaultWorkspaceRoot: '',
@@ -134,30 +133,6 @@ export function bindCliSandboxSettings({ api, host, onHarnessesChanged } = {}) {
       render();
     } catch (err) {
       setNotice(err?.message || '无法打开本机终端登录窗口', true);
-      render();
-    }
-  };
-
-  const openBrowserTakeover = async () => {
-    if (!api || state.takeoverBusy) return;
-    state.takeoverBusy = true;
-    setNotice('正在弹出内置 WebView2 原生接管窗口…', false);
-    render();
-    try {
-      const data = await api('/api/dimension/browser-engine/takeover', {
-        method: 'POST',
-        body: JSON.stringify({ sessionId: 'default', visible: true }),
-      });
-      state.takeoverBusy = false;
-      if (data && data.ok === false) {
-        setNotice(data.error || '无法弹出 WebView2 接管窗口', true);
-      } else {
-        setNotice(data?.message || '已弹出 WebView2 原生接管窗口（扫码登录或通过验证后直接关闭窗口即可切回后台继续）。', false);
-      }
-      render();
-    } catch (err) {
-      state.takeoverBusy = false;
-      setNotice(`弹出接管窗口失败：${err?.message || err}`, true);
       render();
     }
   };
@@ -291,15 +266,7 @@ export function bindCliSandboxSettings({ api, host, onHarnessesChanged } = {}) {
       : (beAvail ? (beVersion ? `已就绪 · v${beVersion}` : '已就绪') : '未就绪');
     beStatus.append(beDot, beTitle, beStateBadge);
 
-    const takeoverBtn = document.createElement('button');
-    takeoverBtn.type = 'button';
-    takeoverBtn.className = 'cs-cli-btn is-primary is-takeover-right';
-    takeoverBtn.textContent = state.takeoverBusy ? '正在弹出…' : '弹出接管窗口';
-    takeoverBtn.title = '弹出独立 WebView2 原生窗口，方便手动扫码登录或通过人机验证';
-    takeoverBtn.disabled = state.takeoverBusy || (be !== null && !beAvail);
-    takeoverBtn.onclick = () => void openBrowserTakeover();
-
-    beHead.append(beStatus, takeoverBtn);
+    beHead.append(beStatus);
     beCard.append(beHead);
 
     const beDetail = document.createElement('div');

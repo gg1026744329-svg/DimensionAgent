@@ -3745,11 +3745,6 @@ button.chat-search-hit {
   min-width: 0;
   flex-wrap: wrap;
 }
-.cs-browser-engine-card .cs-cli-btn.is-takeover-right {
-  flex: none;
-  margin-left: auto;
-  white-space: nowrap;
-}
 .cs-cli-meta-line {
   display: flex;
   align-items: center;
@@ -3768,7 +3763,6 @@ button.chat-search-hit {
   margin-top: 2px;
 }
 
-/* 内置 WebView2 浏览器：弹出原生接管窗口按钮 */
 .wb-tool-btn.is-takeover {
   border-color: color-mix(in srgb, var(--color-success, #248a59) 42%, var(--color-composer-ring));
   background: color-mix(in srgb, var(--color-success, #248a59) 11%, var(--color-raised));
@@ -3777,13 +3771,6 @@ button.chat-search-hit {
 }
 .wb-tool-btn.is-takeover:hover:not(:disabled) {
   background: color-mix(in srgb, var(--color-success, #248a59) 19%, var(--color-raised));
-}
-.wb-start-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
 }
 
 /* ==========================================================================

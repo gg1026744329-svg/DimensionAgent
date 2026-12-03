@@ -4458,31 +4458,6 @@ html[lang="en"] .hcp-install-cmd[data-copied="true"]::after { content: "  Copied
   overflow-wrap: anywhere;
 }
 
-.wb-start-foot {
-  margin-top: auto;
-  padding-top: 8px;
-  border-top: 1px solid var(--color-edge);
-}
-
-.wb-quick-link-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 12px;
-  border: 1px solid var(--color-composer-ring);
-  border-radius: 9px;
-  background: var(--color-raised);
-  color: var(--color-ink-secondary);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.wb-quick-link-btn:hover {
-  color: var(--color-ink);
-  border-color: var(--color-accent);
-}
-
 .wb-viewport {
   position: relative;
   flex: 1;

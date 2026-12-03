@@ -2012,7 +2012,9 @@ class Application::Impl {
             native_browser = std::make_unique<NativeBrowserEngine>(NativeBrowserOptions{
                 options.data / L"webview-engine-profile",
                 loader_hint,
-                options.server_port
+                options.server_port,
+                false,
+                options.browser_pane_window
             });
         }
         living_memory = std::make_unique<LivingMemoryEngine>(store, options.data / L"living-memory");
@@ -13337,12 +13339,15 @@ Json Application::Impl::run_event(const Json &e) {
         v["subagent"] = d;
     } else if (type == "tool_started" || type == "tool_result" || type == "tool_reused") {
         auto c = obj(d, "call"), x = obj(d, "execution");
+        const auto metadata = obj(x, "metadata");
         v["kind"] = "tool";
         v["taskId"] = id;
         v["tool"] = O{{"name", str(c, "name")},
                       {"callId", str(c, "id")},
                       {"args", str(c, "arguments")},
                       {"result", str(x, "result")},
+                      {"browserSessionId", str(metadata, "browserEngine") == "webview2"
+                          ? str(metadata, "sessionId") : ""},
                       {"status", type == "tool_started" ? "running"
                                  : flag(x, "error")     ? "failed"
                                                         : "completed"},
@@ -14069,6 +14074,32 @@ HttpResponse Application::Impl::route(const HttpRequest &req) {
     }
     Json body = req.body.empty() ? Json(O{}) : Json::parse(req.body);
     auto method = req.method;
+    if (path == "/api/dimension/work/browser-session") {
+        if (method == "GET") return json(obj(meta.get(), "browserSession"));
+        if (method != "PUT") throw ApiError(405, "浏览器状态只支持读取和保存");
+        const auto* entries = body.find("tabs");
+        if (!entries || !entries->is_array() || entries->as_array().size() > 24)
+            throw ApiError(400, "浏览器标签页记录无效");
+        A tabs;
+        std::set<std::string> ids;
+        for (const auto& entry : entries->as_array()) {
+            const auto id = str(entry, "id"), url = str(entry, "url");
+            if (!id.starts_with("web-") || id.size() < 5 || id.size() > 16 ||
+                id.find_first_not_of("0123456789", 4) != id.npos || !ids.insert(id).second ||
+                url.size() > 16384 || (!url.empty() && !ascii_lower(url.substr(0, 8)).starts_with("http://") &&
+                ascii_lower(url.substr(0, 8)) != "https://"))
+                throw ApiError(400, "浏览器标签页记录无效");
+            tabs.emplace_back(O{{"id", id}, {"url", url}, {"title", text_preview(str(entry, "title"), 512)},
+                                {"isAgentSync", flag(entry, "isAgentSync")}});
+        }
+        const auto last = str(body, "lastTabId"), open = str(body, "openTabId");
+        meta.edit([&](O& settings) {
+            settings["browserSession"] = O{{"tabs", std::move(tabs)}, {"lastTabId", ids.contains(last) ? last : ""},
+                                          {"openTabId", ids.contains(open) ? open : ""}};
+        });
+        return json(O{{"ok", true}});
+    }
+
     if (path == "/api/dimension/default-roster/seed") {
         if (method != "POST") throw ApiError(405, "导入默认 AI 娘小队需要POST请求");
         std::lock_guard lock(submission_mutex);
@@ -15594,6 +15625,13 @@ HttpResponse Application::Impl::route(const HttpRequest &req) {
             return json(std::move(out));
         }
         return json(res);
+    }
+    if (path == "/api/dimension/browser-engine/pane" && method == "POST") {
+        if (!native_browser || !options.browser_pane_window) {
+            throw ApiError(503, "当前客户端未提供内置浏览器面板");
+        }
+        return json(native_browser->pane_command(required_string(body, "sessionId"),
+                                                 required_string(body, "command"), str(body, "url")));
     }
     if (path == "/api/dimension/browser-engine/navigate" && method == "POST") {
         if (!native_browser || !native_browser->available()) {

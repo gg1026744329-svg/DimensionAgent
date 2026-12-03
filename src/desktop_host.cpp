@@ -143,11 +143,13 @@ struct Client {
     ComPtr<ICoreWebView2Environment> browser_environment;
     bool browser_env_creating=false;
     HWND browser_host_hwnd=nullptr;
+    HWND engine_pane_hwnd=nullptr;
     std::wstring browser_host_class;
     std::map<std::string,std::unique_ptr<BrowserTab>> browser_tabs;
     std::string active_browser_tab;
     RECT browser_bounds{0,0,0,0};
     bool browser_visible=false;
+    bool engine_pane_active=false;
     static constexpr std::size_t max_browser_tabs=24;
     HMODULE loader=nullptr;
     std::unique_ptr<Gdiplus::Image> wordmark;
@@ -637,6 +639,15 @@ struct Client {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE|JOB_OBJECT_LIMIT_BREAKAWAY_OK;
         if(!SetInformationJobObject(job.value,JobObjectExtendedLimitInformation,&limits,sizeof(limits)))throw std::runtime_error("Cannot configure backend supervision");
         std::vector<std::wstring> arguments{config.backend.wstring(),L"--data",config.data.wstring(),L"--ui",config.ui.wstring(),L"--port",L"0"};
+        if(ensure_browser_host_window()){
+            engine_pane_hwnd=CreateWindowExW(
+                0,browser_host_class.c_str(),L"",WS_CHILD|WS_CLIPCHILDREN|WS_CLIPSIBLINGS,
+                0,0,0,0,window,nullptr,GetModuleHandleW(nullptr),nullptr);
+            if(engine_pane_hwnd){
+                arguments.emplace_back(L"--browser-pane-window");
+                arguments.push_back(std::to_wstring(reinterpret_cast<std::uintptr_t>(engine_pane_hwnd)));
+            }
+        }
         auto add=[&](const wchar_t*key,const fs::path&value){if(!value.empty()){arguments.emplace_back(key);arguments.push_back(value.wstring());}};
         // Pure Windows native startup: legacy WSL/Linux desktop flags are intentionally not forwarded.
         add(L"--node",config.node);add(L"--plugin-host",config.plugin_host);
@@ -690,10 +701,25 @@ struct Client {
     }
     void stop(){
         if(quitting.exchange(true))return;
-        close_all_browser_tabs();
+        if(engine_pane_hwnd)ShowWindow(engine_pane_hwnd,SW_HIDE);
         KillTimer(window,1);clear_notifications();
         if(input.value){constexpr char command[]="shutdown\n";DWORD written=0;WriteFile(input.value,command,sizeof(command)-1,&written,nullptr);input.reset();}
-        if(process.value&&WaitForSingleObject(process.value,10000)==WAIT_TIMEOUT){log("Backend did not stop within deadline");TerminateJobObject(job.value,1);WaitForSingleObject(process.value,2000);}
+        if(process.value){
+            const auto deadline=GetTickCount64()+10000;
+            while(WaitForSingleObject(process.value,0)==WAIT_TIMEOUT&&GetTickCount64()<deadline){
+                // The backend may be detaching its child window during shutdown.
+                MsgWaitForMultipleObjectsEx(1,&process.value,50,QS_SENDMESSAGE,MWMO_INPUTAVAILABLE);
+                MSG msg{};
+                PeekMessageW(&msg,nullptr,0,0,PM_NOREMOVE);
+            }
+            if(WaitForSingleObject(process.value,0)==WAIT_TIMEOUT){
+                log("Backend did not stop within deadline");
+                TerminateJobObject(job.value,1);
+                WaitForSingleObject(process.value,2000);
+            }
+        }
+        close_all_browser_tabs();
+        if(engine_pane_hwnd){DestroyWindow(engine_pane_hwnd);engine_pane_hwnd=nullptr;}
         if(reader.joinable()){CancelSynchronousIo(reader.native_handle());reader.join();}
         output.reset();process.reset();job.reset();
     }
@@ -785,7 +811,15 @@ struct Client {
         r.bottom=std::clamp(r.bottom,r.top,client.bottom);
         const LONG w=r.right-r.left,h=r.bottom-r.top;
         const bool has_active=!active_browser_tab.empty()&&browser_tabs.contains(active_browser_tab);
-        const bool show_any=loaded&&browser_visible&&has_active&&!IsIconic(window)&&(w>=16)&&(h>=16);
+        const bool pane_visible=loaded&&browser_visible&&!IsIconic(window)&&(w>=16)&&(h>=16);
+        const bool show_any=pane_visible&&has_active&&!engine_pane_active;
+        if(engine_pane_hwnd){
+            if(pane_visible&&engine_pane_active){
+                SetWindowPos(engine_pane_hwnd,HWND_TOP,r.left,r.top,w,h,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+            }else if(IsWindowVisible(engine_pane_hwnd)){
+                ShowWindow(engine_pane_hwnd,SW_HIDE);
+            }
+        }
         if(browser_host_hwnd&&IsWindow(browser_host_hwnd)){
             if(show_any){
                 // Keep embedded browser container strictly above the main UI WebView2 child HWND.
@@ -1039,7 +1073,8 @@ struct Client {
     void handle_browser_message(const Json& data,const std::string& action){
         if(action=="hello"||action=="ping"){
             ensure_browser_env();
-            post_browser_msg(Json(Json::Object{{"source","dimension-browser"},{"action","ready"},{"native",true}}));
+            post_browser_msg(Json(Json::Object{{"source","dimension-browser"},{"action","ready"},{"native",true},
+                                               {"enginePane",engine_pane_hwnd!=nullptr}}));
             return;
         }
         if(action=="set-bounds"){
@@ -1050,6 +1085,8 @@ struct Client {
             const LONG x=num("x"),y=num("y"),w=num("width"),h=num("height");
             const auto vis=data.find("visible");
             browser_visible=(vis&&vis->is_bool())?vis->as_bool():false;
+            const auto engine=data.find("engine");
+            engine_pane_active=engine&&engine->is_bool()&&engine->as_bool();
             browser_bounds=RECT{x,y,x+std::max<LONG>(0,w),y+std::max<LONG>(0,h)};
             const auto id=field(data,"id");
             if(!id.empty())active_browser_tab=id;
@@ -1110,6 +1147,12 @@ struct Client {
         }
         auto it=browser_tabs.find(id);
         if(it==browser_tabs.end()||!it->second||!it->second->webview)return;
+        if(action=="focus"){
+            if(browser_visible&&!engine_pane_active&&active_browser_tab==id){
+                it->second->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            }
+            return;
+        }
         if(action=="go-back"){it->second->webview->GoBack();return;}
         if(action=="go-forward"){it->second->webview->GoForward();return;}
         if(action=="reload"){it->second->webview->Reload();return;}

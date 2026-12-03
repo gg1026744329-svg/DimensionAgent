@@ -31,6 +31,7 @@ function dockSvgIcon(name, size = 13) {
   return `<svg class="ui-svg-icon" width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
 }
 
+const BROWSER_SESSION = '/api/dimension/work/browser-session';
 const DOCK_WIDTH_KEY = 'dimension-work-dock-width';
 const DOCK_WIDE_WIDTH_KEY = 'dimension-work-dock-wide-width';
 
@@ -202,13 +203,25 @@ export function createWorkArtifactsDock({
   // Embedded multi-tab native browser state
   const MAX_WEB_TABS = 24;
   let nativeBrowserReady = false;
+  let nativeEnginePane = false;
+  let wantedEngineTab = null;
+  let mountedEngineTab = null;
+  let enginePaneBusy = false;
+  let engineStateTimer = 0;
   let lastActivatedNativeTabId = '';
   let lastWebTabId = '';
   let lastSentBoundsKey = '';
   let webTabSeq = 0;
   const webTabs = []; // { id, url, title, loading, canGoBack, canGoForward, error, isAgentSync? }
   const pendingContextReqs = new Map();
+  let browserSessionReady = false;
+  let lastSavedBrowserSession = '';
+  let pendingBrowserSession = '';
+  let inFlightBrowserSession = '';
+  let sessionChangedBeforeRestore = false;
+  const baselineBrowserSession = JSON.stringify({ tabs: [], lastTabId: '', openTabId: '' });
   let takeoverBusy = false;
+  let takeoverRevision = 0;
 
   // Subagents & Antigravity Swarm Ratkin QQ state
   const subagentOrder = [];
@@ -414,9 +427,8 @@ export function createWorkArtifactsDock({
   urlInput.placeholder = '输入网址（如 github.com / localhost:5173）或直接搜索…';
   urlInput.setAttribute('aria-label', '内置浏览器地址栏');
   urlForm.append(urlInput);
-  const takeoverBtn = el('button', 'wb-tool-btn is-takeover');
-  takeoverBtn.type = 'button'; takeoverBtn.title = '弹出内置 WebView2 原生窗口接管（方便登录需扫码/验证码网站）';
-  takeoverBtn.innerHTML = `${dockSvgIcon('windowPop', 12)}<span>接管窗口</span>`;
+  const takeoverBtn = el('button', 'wb-tool-btn is-takeover', '接管此页');
+  takeoverBtn.type = 'button';
   const quoteCtxBtn = el('button', 'wb-tool-btn is-quote');
   quoteCtxBtn.type = 'button'; quoteCtxBtn.title = '把当前网页标题、链接与选中内容发送到左侧输入框';
   quoteCtxBtn.innerHTML = `${svgIcon('sparkles', 12)}<span>引用</span>`;
@@ -598,7 +610,76 @@ export function createWorkArtifactsDock({
 
   const getActiveWebTab = () => webTabs.find(t => t.id === shellTab) || null;
 
+  function browserSessionSnapshot() {
+    return JSON.stringify({
+      tabs: webTabs.map(({ id, url, title, isAgentSync }) => ({ id, url, title, isAgentSync })),
+      lastTabId: lastWebTabId,
+      openTabId: host.hidden ? '' : getActiveWebTab()?.id || '',
+    });
+  }
+
+  async function saveBrowserSession() {
+    if (!api || inFlightBrowserSession || !pendingBrowserSession) return;
+    try {
+      while (pendingBrowserSession) {
+        const snapshot = pendingBrowserSession;
+        pendingBrowserSession = '';
+        inFlightBrowserSession = snapshot;
+        await api(BROWSER_SESSION, { method: 'PUT', body: snapshot, keepalive: snapshot.length < 16000 });
+        lastSavedBrowserSession = snapshot;
+      }
+    } catch {
+      // Retain the live state. A later tab change retries the current snapshot.
+      lastSavedBrowserSession = '';
+    } finally {
+      inFlightBrowserSession = '';
+    }
+  }
+
+  function rememberBrowserTabs() {
+    if (!api) return;
+    const snapshot = browserSessionSnapshot();
+    if (!browserSessionReady) {
+      sessionChangedBeforeRestore ||= snapshot !== baselineBrowserSession;
+      return;
+    }
+    if (snapshot === (inFlightBrowserSession || lastSavedBrowserSession)) {
+      pendingBrowserSession = '';
+      return;
+    }
+    if (snapshot === pendingBrowserSession) return;
+    pendingBrowserSession = snapshot;
+    void saveBrowserSession();
+  }
+
+  async function restoreBrowserTabs() {
+    if (!api) return;
+    try {
+      const saved = await api(BROWSER_SESSION);
+      if (sessionChangedBeforeRestore || webTabs.length || !Array.isArray(saved?.tabs)) return;
+      for (const row of saved.tabs.slice(0, MAX_WEB_TABS)) {
+        const seq = Number(/^web-([1-9][0-9]{0,11})$/.exec(row?.id)?.[1]);
+        if (!Number.isSafeInteger(seq) || webTabs.some(tab => tab.id === row.id)) continue;
+        const url = typeof row.url === 'string' && /^https?:\/\//i.test(row.url) ? row.url : '';
+        webTabSeq = Math.max(webTabSeq, seq);
+        webTabs.push({ id: row.id, url, title: String(row.title || ''), isAgentSync: row.isAgentSync === true,
+          loading: Boolean(url && nativeBrowserReady), canGoBack: false, canGoForward: false, error: '' });
+        if (url && nativeBrowserReady) postNativeBrowser({ action: 'create', id: row.id, url, activate: false });
+      }
+      if (webTabs.some(tab => tab.id === saved.lastTabId)) lastWebTabId = saved.lastTabId;
+      if (host.hidden && webTabs.some(tab => tab.id === saved.openTabId)) openShellTab(saved.openTabId);
+      else renderBrowserTabBar();
+      lastSavedBrowserSession = browserSessionSnapshot();
+    } catch {
+      // Browser tabs still work if storage is temporarily unavailable.
+    } finally {
+      browserSessionReady = true;
+      if ((sessionChangedBeforeRestore || webTabs.length) && !lastSavedBrowserSession) rememberBrowserTabs();
+    }
+  }
+
   const notifyBrowserTabs = () => {
+    rememberBrowserTabs();
     if (!onBrowserTabsChange) return;
     onBrowserTabsChange({
       tabs: webTabs.map(t => ({
@@ -631,11 +712,14 @@ export function createWorkArtifactsDock({
   const syncNativeBrowserBoundsNow = (force = false) => {
     boundsRaf = 0;
     const activeWeb = getActiveWebTab();
+    const engine = Boolean(activeWeb?.engineSessionId);
+    selectEngineTab(nativeEnginePane && !host.hidden && engine ? activeWeb : null);
     const wantVisible = Boolean(
       nativeBrowserReady &&
       !host.hidden &&
       activeWeb &&
       activeWeb.url &&
+      (!engine || mountedEngineTab === activeWeb) &&
       !webViewport.hidden &&
       !hasBlockingOverlay()
     );
@@ -688,9 +772,10 @@ export function createWorkArtifactsDock({
       if (!msg || msg.source !== 'dimension-browser') return;
       if (msg.action === 'ready' && msg.native) {
         nativeBrowserReady = true;
+        nativeEnginePane = Boolean(msg.enginePane);
         lastSentBoundsKey = '';
         for (const t of webTabs) {
-          if (t.url) {
+          if (t.url && !t.engineSessionId) {
             t.loading = true;
             postNativeBrowser({ action: 'create', id: t.id, url: t.url, activate: shellTab === t.id });
           }
@@ -827,34 +912,100 @@ export function createWorkArtifactsDock({
 
   const resolveActiveRunId = () => String(currentRunId || getCurrentRunId?.() || '').trim();
 
-  async function takeoverBrowserEngine({ runId = '', sessionId = '', visible = true } = {}) {
-    if (!api) return { ok: false, error: '接口未就绪' };
-    if (takeoverBusy) return { ok: false, error: '正在弹出接管窗口' };
-    takeoverBusy = true;
-    takeoverBtn.disabled = true;
-    const prevHtml = takeoverBtn.innerHTML;
-    takeoverBtn.innerHTML = `${dockSvgIcon('windowPop', 12)}<span>弹出中…</span>`;
+  async function engineCommand(tab, command, url) {
     try {
-      const rid = String(runId || resolveActiveRunId()).trim();
-      const sid = String(sessionId || (rid ? `work-${rid}` : 'default')).trim();
-      const res = await api('/api/dimension/browser-engine/takeover', {
+      return await api('/api/dimension/browser-engine/pane', {
         method: 'POST',
-        body: JSON.stringify({ ...(rid ? { runId: rid } : {}), sessionId: sid, visible }),
+        body: JSON.stringify({ sessionId: tab.engineSessionId, command, url }),
       });
-      if (res && res.ok === false) {
-        notify(res.error || '无法弹出 WebView2 原生接管窗口');
-      } else {
-        notify(res?.message || '已弹出 WebView2 原生接管窗口，登录或通过验证后关闭窗口即可继续');
-      }
-      return res || { ok: true };
     } catch (err) {
-      notify(`弹出接管窗口失败：${err?.message || err}`);
       return { ok: false, error: String(err?.message || err) };
-    } finally {
-      takeoverBusy = false;
-      takeoverBtn.disabled = false;
-      takeoverBtn.innerHTML = prevHtml;
     }
+  }
+
+  function updateEngineTab(tab, data) {
+    if (data?.ok !== true) return;
+    const next = {
+      url: data.url || tab.url,
+      title: data.title || tab.title,
+      loading: Boolean(data.loading),
+      canGoBack: Boolean(data.canGoBack),
+      canGoForward: Boolean(data.canGoForward),
+      manualControl: Boolean(data.manualControl),
+      error: '',
+    };
+    if (Object.entries(next).every(([key, value]) => tab[key] === value)) return;
+    Object.assign(tab, next);
+    renderBrowserTabBar();
+    if (getActiveWebTab() === tab) renderActiveWebPane({ keepUrlFocus: true });
+  }
+
+  function pollEngineTab(tab) {
+    clearTimeout(engineStateTimer);
+    engineStateTimer = setTimeout(async () => {
+      if (mountedEngineTab !== tab || wantedEngineTab !== tab) return;
+      if (takeoverBusy) { pollEngineTab(tab); return; }
+      const revision = takeoverRevision;
+      const data = await engineCommand(tab, 'state');
+      if (mountedEngineTab !== tab || wantedEngineTab !== tab) return;
+      if (revision !== takeoverRevision) { pollEngineTab(tab); return; }
+      if (data?.closed) {
+        mountedEngineTab = null;
+        tab.error = data.error;
+        renderActiveWebPane({ keepUrlFocus: true });
+        return;
+      }
+      updateEngineTab(tab, data);
+      pollEngineTab(tab);
+    }, 800);
+  }
+
+  function selectEngineTab(tab) {
+    wantedEngineTab = tab;
+    if (enginePaneBusy || wantedEngineTab === mountedEngineTab || tab?.error) return;
+    enginePaneBusy = true;
+    clearTimeout(engineStateTimer);
+    const previous = mountedEngineTab;
+    void (async () => {
+      if (previous) {
+        await engineCommand(previous, 'detach');
+        mountedEngineTab = null;
+      }
+      if (tab && wantedEngineTab === tab) {
+        const data = await engineCommand(tab, 'attach');
+        if (data?.ok) {
+          mountedEngineTab = tab;
+          updateEngineTab(tab, data);
+          pollEngineTab(tab);
+        } else {
+          tab.error = data?.error || '无法显示代理的浏览器页面';
+        }
+      }
+      enginePaneBusy = false;
+      if (getActiveWebTab()?.engineSessionId) renderActiveWebPane({ keepUrlFocus: true });
+      scheduleNativeBoundsSync(true);
+    })();
+  }
+
+  async function takeoverBrowserEngine() {
+    const tab = getActiveWebTab();
+    if (!nativeBrowserReady || !tab?.url || host.hidden || hasBlockingOverlay()) return { ok: false };
+    if (!tab.engineSessionId) {
+      syncNativeBrowserBoundsNow(true);
+      return { ok: postNativeBrowser({ action: 'focus', id: tab.id }) };
+    }
+    if (takeoverBusy || mountedEngineTab !== tab) return { ok: false };
+    takeoverBusy = true;
+    takeoverRevision++;
+    takeoverBtn.disabled = true;
+    const data = await engineCommand(tab, tab.manualControl ? 'release' : 'takeover');
+    takeoverBusy = false;
+    if (data?.ok) {
+      if (!webTabs.includes(tab) && data.manualControl) void engineCommand(tab, 'release');
+      updateEngineTab(tab, data);
+    } else notify(data?.error || '无法接管当前网页');
+    if (getActiveWebTab()) renderActiveWebPane({ keepUrlFocus: true });
+    return data;
   }
 
   function renderBrowserTabBar() {
@@ -928,9 +1079,7 @@ export function createWorkArtifactsDock({
     const hero = el('div', 'wb-start-hero');
     hero.append(
       el('h3', 'wb-start-title', '工坊内置 WebView2 浏览器'),
-      el('p', 'wb-start-sub', nativeBrowserReady
-        ? '全 Windows 原生独立隔离浏览内核 · 直接访问文档站、GitHub、B 站或本地 localhost 服务，随时点「引用」喂给左侧工坊，或点「接管窗口」扫码登录。'
-        : '内置 WebView2 浏览器与右侧面板实时同步（遇到需扫码/验证码页面可点击「接管窗口」弹出原生窗口接管）。')
+      el('p', 'wb-start-sub', '在右侧浏览网页，使用「引用」把内容发给工坊。')
     );
 
     const quickForm = el('form', 'wb-start-search');
@@ -962,25 +1111,24 @@ export function createWorkArtifactsDock({
       grid.append(card);
     }
 
-    const startFoot = el('div', 'wb-start-foot');
-    const popTakeoverBtn = el('button', 'wb-quick-link-btn');
-    popTakeoverBtn.type = 'button';
-    popTakeoverBtn.innerHTML = `${dockSvgIcon('windowPop', 13)}<span>弹出 WebView2 原生窗口接管（登录/验证）</span>`;
-    popTakeoverBtn.onclick = () => void takeoverBrowserEngine();
-    startFoot.append(popTakeoverBtn);
-
-    webStartPage.append(hero, quickForm, grid, startFoot);
+    webStartPage.append(hero, quickForm, grid);
   }
 
   function renderActiveWebPane({ keepUrlFocus = false } = {}) {
     const tab = getActiveWebTab();
     if (!tab) return;
-    navBackBtn.disabled = !nativeBrowserReady || !tab.canGoBack;
-    navFwdBtn.disabled = !nativeBrowserReady || !tab.canGoForward;
+    const canOperate = nativeBrowserReady && (!tab.engineSessionId || mountedEngineTab === tab);
+    navBackBtn.disabled = !canOperate || !tab.canGoBack;
+    navFwdBtn.disabled = !canOperate || !tab.canGoForward;
+    navReloadBtn.disabled = !canOperate || !tab.url;
+    takeoverBtn.hidden = !nativeBrowserReady || !tab.url;
+    takeoverBtn.disabled = !canOperate || takeoverBusy;
+    takeoverBtn.textContent = tab.manualControl ? '交还代理' : '接管此页';
+    takeoverBtn.title = tab.manualControl ? '允许代理继续操作当前网页' : '在当前标签页手动操作';
     navReloadBtn.innerHTML = dockSvgIcon(tab.loading ? 'close' : 'refresh', 13);
     navReloadBtn.title = tab.loading ? '停止加载' : '刷新';
     quoteCtxBtn.disabled = !tab.url;
-    devtoolsBtn.hidden = !nativeBrowserReady;
+    devtoolsBtn.hidden = !nativeBrowserReady || Boolean(tab.engineSessionId);
     devtoolsBtn.disabled = !tab.url;
     openExtBtn.disabled = !tab.url;
 
@@ -1009,7 +1157,7 @@ export function createWorkArtifactsDock({
     if (nativeBrowserReady) {
       webFallback.hidden = true;
       webFallback.replaceChildren();
-      if (lastActivatedNativeTabId !== tab.id) {
+      if (!tab.engineSessionId && lastActivatedNativeTabId !== tab.id) {
         lastActivatedNativeTabId = tab.id;
         postNativeBrowser({ action: 'activate', id: tab.id });
       }
@@ -1047,6 +1195,11 @@ export function createWorkArtifactsDock({
     if (!tab) return;
     const normalized = normalizeBrowserInput(rawInput);
     if (!normalized) return;
+    if (tab.engineSessionId) {
+      if (mountedEngineTab === tab) void applyEngineCommand(tab, 'navigate', normalized);
+      else if (tab.error) openBrowserTabWithUrl(normalized);
+      return;
+    }
     tab.url = normalized;
     tab.error = '';
     tab.loading = nativeBrowserReady;
@@ -1068,11 +1221,11 @@ export function createWorkArtifactsDock({
       if (idx >= 0) webTabs.splice(idx, 1);
       if (lastActivatedNativeTabId === victim.id) lastActivatedNativeTabId = '';
       if (lastWebTabId === victim.id) lastWebTabId = '';
-      if (nativeBrowserReady) postNativeBrowser({ action: 'close', id: victim.id });
+      disposeBrowserTab(victim);
     }
   }
 
-  function openBrowserTabWithUrl(rawUrl = '', { activate = true, title = '', isAgentSync = false } = {}) {
+  function openBrowserTabWithUrl(rawUrl = '', { activate = true, title = '', isAgentSync = false, engineSessionId = '' } = {}) {
     const cleanUrl = rawUrl ? normalizeBrowserInput(rawUrl) : '';
     ensureWebTabCapacity();
     const id = `web-${++webTabSeq}`;
@@ -1085,9 +1238,10 @@ export function createWorkArtifactsDock({
       canGoForward: false,
       error: '',
       isAgentSync: Boolean(isAgentSync),
+      engineSessionId,
     };
     webTabs.push(tab);
-    if (cleanUrl && nativeBrowserReady) {
+    if (cleanUrl && nativeBrowserReady && !engineSessionId) {
       postNativeBrowser({ action: 'create', id, url: cleanUrl, activate: Boolean(activate) });
     }
     if (activate) {
@@ -1101,13 +1255,21 @@ export function createWorkArtifactsDock({
     return id;
   }
 
+  function disposeBrowserTab(tab) {
+    if (tab.engineSessionId) {
+      if (tab.manualControl) void engineCommand(tab, 'release');
+    } else if (nativeBrowserReady) {
+      postNativeBrowser({ action: 'close', id: tab.id });
+    }
+  }
+
   function closeWebTab(tabId) {
     const idx = webTabs.findIndex(t => t.id === tabId);
     if (idx < 0) return;
-    webTabs.splice(idx, 1);
+    const [closedTab] = webTabs.splice(idx, 1);
     if (lastActivatedNativeTabId === tabId) lastActivatedNativeTabId = '';
     if (lastWebTabId === tabId) lastWebTabId = webTabs[idx]?.id || webTabs[idx - 1]?.id || '';
-    if (nativeBrowserReady) postNativeBrowser({ action: 'close', id: tabId });
+    disposeBrowserTab(closedTab);
     if (shellTab === tabId) {
       const next = webTabs[idx] || webTabs[idx - 1];
       if (next) {
@@ -1144,11 +1306,15 @@ export function createWorkArtifactsDock({
     }
     const cleanUrl = normalizeBrowserInput(rawUrl);
     if (!cleanUrl) return '';
-    const autoReveal = Boolean(options.autoReveal || options.open);
+    const engineSessionId = nativeEnginePane && typeof options.sessionId === 'string' ? options.sessionId : '';
+    const currentTab = getActiveWebTab();
+    const autoReveal = Boolean(options.autoReveal || options.open) &&
+      (!currentTab?.manualControl || currentTab.engineSessionId === engineSessionId);
     const forceNewTab = Boolean(options.newTab);
 
-    // 同一网址复用已有标签页；不同新网址自动新建独立标签页（不再覆盖旧网页）
-    let tab = forceNewTab ? null : webTabs.find(t => t.url === cleanUrl);
+    let tab = engineSessionId
+      ? webTabs.find(t => t.engineSessionId === engineSessionId)
+      : (forceNewTab ? null : webTabs.find(t => t.url === cleanUrl && !t.engineSessionId));
     if (!tab && !forceNewTab) {
       // 如果当前正停在一个空白新标签页，优先填入这个空白页，避免留下多余空白标签
       const activeBlank = webTabs.find(t => t.id === shellTab && !t.url);
@@ -1160,6 +1326,7 @@ export function createWorkArtifactsDock({
         activate: autoReveal,
         title: rawTitle,
         isAgentSync: true,
+        engineSessionId,
       });
     }
 
@@ -1167,12 +1334,13 @@ export function createWorkArtifactsDock({
     tab.url = cleanUrl;
     tab.error = '';
     tab.isAgentSync = true;
+    if (engineSessionId) tab.engineSessionId = engineSessionId;
     if (String(rawTitle || '').trim()) {
       tab.title = String(rawTitle).trim();
     } else if (urlChanged || !tab.title || tab.title === '新标签页') {
       tab.title = extractPortLabel(cleanUrl);
     }
-    if (urlChanged && nativeBrowserReady) {
+    if (urlChanged && nativeBrowserReady && !tab.engineSessionId) {
       tab.loading = true;
       postNativeBrowser({ action: 'navigate', id: tab.id, url: cleanUrl, activate: autoReveal || shellTab === tab.id });
     }
@@ -1261,16 +1429,26 @@ export function createWorkArtifactsDock({
     if (e.target === browserTabStrip || e.target === browserTabStripList) openBrowserTabWithUrl('');
   });
   takeoverBtn.onclick = () => void takeoverBrowserEngine();
-  navBackBtn.onclick = () => { const t = getActiveWebTab(); if (t) postNativeBrowser({ action: 'go-back', id: t.id }); };
-  navFwdBtn.onclick = () => { const t = getActiveWebTab(); if (t) postNativeBrowser({ action: 'go-forward', id: t.id }); };
+  async function applyEngineCommand(tab, action, url) {
+    const data = await engineCommand(tab, action, url);
+    if (data?.ok) updateEngineTab(tab, data);
+    else notify(data?.error || '无法操作当前网页');
+  }
+  function toolbarCommand(action) {
+    const tab = getActiveWebTab();
+    if (!tab) return;
+    if (tab.engineSessionId) {
+      if (mountedEngineTab === tab) void applyEngineCommand(tab, action);
+    } else if (nativeBrowserReady) {
+      postNativeBrowser({ action, id: tab.id });
+    }
+  }
+  navBackBtn.onclick = () => toolbarCommand('go-back');
+  navFwdBtn.onclick = () => toolbarCommand('go-forward');
   navReloadBtn.onclick = () => {
     const t = getActiveWebTab();
     if (!t || !t.url) return;
-    if (nativeBrowserReady) {
-      postNativeBrowser({ action: t.loading ? 'stop' : 'reload', id: t.id });
-    } else {
-      renderActiveWebPane();
-    }
+    toolbarCommand(t.loading ? 'stop' : 'reload');
   };
   urlForm.onsubmit = e => {
     e.preventDefault();
@@ -1284,14 +1462,17 @@ export function createWorkArtifactsDock({
   openExtBtn.onclick = () => {
     const t = getActiveWebTab();
     if (!t || !t.url) return;
-    if (nativeBrowserReady) postNativeBrowser({ action: 'open-external', id: t.id });
+    if (nativeBrowserReady && !t.engineSessionId) postNativeBrowser({ action: 'open-external', id: t.id });
     else window.open(t.url, '_blank', 'noopener,noreferrer');
   };
   quoteCtxBtn.onclick = async () => {
     const t = getActiveWebTab();
     if (!t || !t.url) return;
     let ctx = { title: t.title || '', url: t.url, selection: '', text: '' };
-    if (nativeBrowserReady) {
+    if (t.engineSessionId) {
+      const captured = await engineCommand(t, 'capture-context');
+      if (captured?.ok) ctx = captured;
+    } else if (nativeBrowserReady) {
       const reqId = `ctx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const captured = await new Promise(resolve => {
         const timer = setTimeout(() => { pendingContextReqs.delete(reqId); resolve(null); }, 1800);
@@ -3725,6 +3906,8 @@ export function createWorkArtifactsDock({
     setTab(targetTab);
     openShellTab('home');
   }
+
+  queueMicrotask(restoreBrowserTabs);
 
   return {
     isOpen: () => !host.hidden,

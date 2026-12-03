@@ -140,8 +140,10 @@ bool is_blocked_backend_uri(std::wstring_view raw, std::uint16_t blocked_port) {
 
 constexpr UINT kMsgInvoke = WM_APP + 101;
 constexpr UINT kMsgShutdown = WM_APP + 102;
+constexpr UINT_PTR kPaneLayoutTimer = 1;
 constexpr int kViewportWidth = 1280;
 constexpr int kViewportHeight = 800;
+constexpr char kManualControl[] = "当前网页由用户接管，请等待用户交还后再操作";
 
 struct WebPageSession {
     std::string id;
@@ -151,6 +153,7 @@ struct WebPageSession {
     std::string current_title;
     bool ready = false;
     bool loading = false;
+    bool manual_control = false;
     std::shared_ptr<std::promise<std::pair<bool, std::string>>> nav_promise;
 };
 #endif
@@ -208,7 +211,9 @@ struct NativeBrowserEngine::Impl {
     ComPtr<ICoreWebView2Environment> env;
     std::map<std::string, std::unique_ptr<WebPageSession>> sessions;
     std::string active_session_id;
-    bool visible_takeover = false;
+    HWND pane_hwnd = nullptr;
+    std::string pane_session_id;
+    RECT pane_screen_bounds{};
     bool started = false;
     bool start_ok = false;
     std::string start_error;
@@ -232,30 +237,92 @@ struct NativeBrowserEngine::Impl {
             PostQuitMessage(0);
             return 0;
         }
-        if (msg == WM_CLOSE) {
-            // Hide back off-screen on user close instead of destroying active WebView2 controllers.
-            self->hide_window_offscreen();
+        if (msg == WM_TIMER && wparam == kPaneLayoutTimer) {
+            self->sync_pane_layout();
             return 0;
         }
+        if (msg == WM_CLOSE) return 0;
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
 
-    void hide_window_offscreen() {
-        visible_takeover = false;
-        if (!host_hwnd) return;
-        SetWindowPos(host_hwnd, nullptr, -32000, -32000, kViewportWidth, kViewportHeight,
-                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    void sync_pane_layout() {
+        const HWND parent = reinterpret_cast<HWND>(options.pane_window);
+        RECT bounds{};
+        if (!pane_hwnd || !GetClientRect(parent, &bounds) || bounds.right < 16 || bounds.bottom < 16) return;
+        RECT screen_bounds = bounds;
+        MapWindowPoints(parent, nullptr, reinterpret_cast<POINT*>(&screen_bounds), 2);
+        if (EqualRect(&pane_screen_bounds, &screen_bounds)) return;
+        pane_screen_bounds = screen_bounds;
+        SetWindowPos(pane_hwnd, nullptr, 0, 0, bounds.right, bounds.bottom, SWP_NOZORDER | SWP_NOACTIVATE);
+        auto it = sessions.find(pane_session_id);
+        if (it != sessions.end()) {
+            it->second->controller->put_Bounds(bounds);
+            it->second->controller->NotifyParentWindowPositionChanged();
+        }
     }
 
-    void show_window_for_takeover() {
-        visible_takeover = true;
-        if (!host_hwnd) return;
-        const int sw = GetSystemMetrics(SM_CXSCREEN);
-        const int sh = GetSystemMetrics(SM_CYSCREEN);
-        const int x = std::max(40, (sw - kViewportWidth) / 2);
-        const int y = std::max(40, (sh - kViewportHeight) / 2);
-        SetWindowPos(host_hwnd, HWND_TOP, x, y, kViewportWidth, kViewportHeight, SWP_SHOWWINDOW);
-        SetForegroundWindow(host_hwnd);
+    bool detach_pane() {
+        auto it = sessions.find(pane_session_id);
+        if (it != sessions.end() && FAILED(it->second->controller->put_ParentWindow(host_hwnd))) return false;
+        pane_session_id.clear();
+        KillTimer(host_hwnd, kPaneLayoutTimer);
+        activate_session_on_sta(active_session_id);
+        return true;
+    }
+
+    bool attach_pane(WebPageSession& session) {
+        if (pane_session_id == session.id) return true;
+        const HWND parent = reinterpret_cast<HWND>(options.pane_window);
+        if (!IsWindow(parent)) return false;
+        if (!pane_hwnd) {
+            pane_hwnd = CreateWindowExW(0, L"Static", nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+                                        0, 0, 0, 0, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
+        }
+        if (!pane_hwnd || !detach_pane() || FAILED(session.controller->put_ParentWindow(pane_hwnd))) return false;
+        pane_session_id = session.id;
+        pane_screen_bounds = RECT{};
+        sync_pane_layout();
+        session.controller->put_IsVisible(TRUE);
+        SetTimer(host_hwnd, kPaneLayoutTimer, 100, nullptr);
+        return true;
+    }
+
+    static Json pane_state(WebPageSession& session) {
+        auto& webview = session.webview;
+        LPWSTR url = nullptr, title = nullptr;
+        BOOL back = FALSE, forward = FALSE;
+        webview->get_Source(&url);
+        webview->get_DocumentTitle(&title);
+        webview->get_CanGoBack(&back);
+        webview->get_CanGoForward(&forward);
+        const std::string page_url = url ? wide_to_utf8(url) : "";
+        const std::string page_title = title ? wide_to_utf8(title) : "";
+        CoTaskMemFree(url);
+        CoTaskMemFree(title);
+        return O{{"ok", true}, {"url", page_url}, {"title", page_title}, {"loading", session.loading},
+                 {"canGoBack", back != FALSE}, {"canGoForward", forward != FALSE},
+                 {"manualControl", session.manual_control}};
+    }
+
+    static void execute_script(WebPageSession& session, const std::string& script,
+                               const std::shared_ptr<std::promise<Json>>& result) {
+        const HRESULT hr = session.webview->ExecuteScript(
+            utf8_to_wide(script).c_str(),
+            Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+                [result](HRESULT status, LPCWSTR output) -> HRESULT {
+                    if (FAILED(status)) {
+                        result->set_value(O{{"ok", false}, {"error", "ExecuteScript 执行失败"}});
+                        return S_OK;
+                    }
+                    const std::string text = output ? wide_to_utf8(output) : "null";
+                    try {
+                        result->set_value(Json::parse(text));
+                    } catch (...) {
+                        result->set_value(O{{"ok", true}, {"raw", text}});
+                    }
+                    return S_OK;
+                }).Get());
+        if (FAILED(hr)) result->set_value(O{{"ok", false}, {"error", "调用 ExecuteScript 失败"}});
     }
 
     void drain_tasks() {
@@ -282,6 +349,10 @@ struct NativeBrowserEngine::Impl {
             if (sess) sess->webview.Reset();
         }
         sessions.clear();
+        if (pane_hwnd) {
+            DestroyWindow(pane_hwnd);
+            pane_hwnd = nullptr;
+        }
         env.Reset();
         if (host_hwnd) {
             DestroyWindow(host_hwnd);
@@ -460,11 +531,16 @@ struct NativeBrowserEngine::Impl {
         if (sessions.size() >= 8) {
             // Evict oldest inactive session to bound memory
             for (auto vit = sessions.begin(); vit != sessions.end(); ++vit) {
-                if (vit->first != active_session_id) {
+                if (vit->first != active_session_id && vit->first != pane_session_id &&
+                    !vit->second->manual_control && vit->second->ready) {
                     if (vit->second && vit->second->controller) vit->second->controller->Close();
                     sessions.erase(vit);
                     break;
                 }
+            }
+            if (sessions.size() >= 8) {
+                done(nullptr, "已达到浏览器会话上限");
+                return;
             }
         }
         auto sess = std::make_unique<WebPageSession>();
@@ -637,8 +713,9 @@ struct NativeBrowserEngine::Impl {
         for (auto& [id, s] : sessions) {
             if (!s || !s->controller) continue;
             const bool active = (id == session_id);
-            s->controller->put_IsVisible(active ? TRUE : FALSE);
-            if (active) {
+            const bool embedded = (id == pane_session_id);
+            s->controller->put_IsVisible(active || embedded);
+            if (active && !embedded) {
                 RECT bounds{0, 0, kViewportWidth, kViewportHeight};
                 s->controller->put_Bounds(bounds);
             }
@@ -672,7 +749,8 @@ struct NativeBrowserEngine::Impl {
            << "  selector: makeSel(el),"
            << "  text: (el.innerText || el.value || el.getAttribute('placeholder') || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 80)"
            << "}));"
-           << "return { ok: true, url: String(location.href || ''), title: String(document.title || ''), readyState: document.readyState, text, links, interactive };"
+           << "const selection = String(window.getSelection() || '').trim().slice(0,maxC);"
+           << "return { ok: true, url: String(location.href || ''), title: String(document.title || ''), readyState: document.readyState, text, selection, links, interactive };"
            << "} catch (e) { return { ok: false, error: String(e && e.message || e) }; } })()";
         return js.str();
     }
@@ -732,6 +810,10 @@ Json NativeBrowserEngine::navigate(const std::string& session_id, const std::str
                     try { prom->set_value({false, err.empty() ? "无法创建浏览器标签页" : err}); } catch (...) {}
                     return;
                 }
+                if (sess->manual_control) {
+                    prom->set_value({false, kManualControl});
+                    return;
+                }
                 if (sess->nav_promise) {
                     try { sess->nav_promise->set_value({false, "被新的导航请求取代"}); } catch (...) {}
                 }
@@ -768,7 +850,7 @@ Json NativeBrowserEngine::read_page(const std::string& session_id, const std::st
     }
     const std::string sid = session_id.empty() ? "default" : session_id;
     const std::string script = Impl::extract_dom_js(selector, max_chars);
-    auto out = eval_script(sid, script, stop);
+    auto out = eval_script(sid, script, stop, true);
     if (!out.is_object()) {
         return O{{"ok", false}, {"error", "提取网页内容失败"}};
     }
@@ -796,6 +878,10 @@ Json NativeBrowserEngine::click(const std::string& session_id, const std::string
                 impl_->ensure_session_on_sta(sid, [x, y, prom](WebPageSession* sess, std::string err) {
                     if (!sess || !sess->webview) {
                         prom->set_value(O{{"ok", false}, {"error", err}});
+                        return;
+                    }
+                    if (sess->manual_control) {
+                        prom->set_value(O{{"ok", false}, {"error", kManualControl}});
                         return;
                     }
                     const std::wstring down_args = utf8_to_wide(Json(O{
@@ -887,9 +973,9 @@ Json NativeBrowserEngine::type_text(const std::string& session_id, const std::st
 }
 
 Json NativeBrowserEngine::eval_script(const std::string& session_id, const std::string& script,
-                                      std::stop_token stop) {
+                                      std::stop_token stop, bool read_only) {
 #ifndef _WIN32
-    (void)session_id; (void)script; (void)stop;
+    (void)session_id; (void)script; (void)stop; (void)read_only;
     return O{{"ok", false}, {"error", "当前平台不支持 WebView2 内置浏览器引擎"}};
 #else
     if (!impl_->ensure_started()) {
@@ -897,32 +983,17 @@ Json NativeBrowserEngine::eval_script(const std::string& session_id, const std::
     }
     const std::string sid = session_id.empty() ? "default" : session_id;
     return impl_->run_sta_wait<Json>(
-        [this, sid, script](std::shared_ptr<std::promise<Json>> prom) {
-            impl_->ensure_session_on_sta(sid, [script, prom](WebPageSession* sess, std::string err) {
+        [this, sid, script, read_only](std::shared_ptr<std::promise<Json>> prom) {
+            impl_->ensure_session_on_sta(sid, [script, prom, read_only](WebPageSession* sess, std::string err) {
                 if (!sess || !sess->webview) {
                     prom->set_value(O{{"ok", false}, {"error", err.empty() ? "浏览器会话未就绪" : err}});
                     return;
                 }
-                const std::wstring wscript = utf8_to_wide(script);
-                const HRESULT hr = sess->webview->ExecuteScript(
-                    wscript.c_str(),
-                    Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-                        [prom](HRESULT res, LPCWSTR json_out) -> HRESULT {
-                            if (FAILED(res)) {
-                                prom->set_value(O{{"ok", false}, {"error", "ExecuteScript 执行失败"}});
-                                return S_OK;
-                            }
-                            const std::string utf8_res = json_out ? wide_to_utf8(json_out) : "null";
-                            try {
-                                prom->set_value(Json::parse(utf8_res));
-                            } catch (...) {
-                                prom->set_value(O{{"ok", true}, {"raw", utf8_res}});
-                            }
-                            return S_OK;
-                        }).Get());
-                if (FAILED(hr)) {
-                    prom->set_value(O{{"ok", false}, {"error", "调用 ExecuteScript 失败"}});
+                if (sess->manual_control && !read_only) {
+                    prom->set_value(O{{"ok", false}, {"error", kManualControl}});
+                    return;
                 }
+                Impl::execute_script(*sess, script, prom);
             });
         }, 20, stop, O{{"ok", false}, {"error", "脚本执行超时或已取消"}});
 #endif
@@ -1003,24 +1074,70 @@ BrowserScreenshotResult NativeBrowserEngine::screenshot(const std::string& sessi
 }
 
 Json NativeBrowserEngine::set_takeover_visible(const std::string& session_id, bool visible) {
+    return pane_command(session_id, visible ? "takeover" : "release");
+}
+
+Json NativeBrowserEngine::pane_command(const std::string& session_id, std::string_view command, const std::string& url) {
 #ifndef _WIN32
-    (void)session_id; (void)visible;
+    (void)session_id; (void)command; (void)url;
     return O{{"ok", false}};
 #else
+    if (!impl_->options.pane_window || session_id.empty() || session_id.size() > 128)
+        return O{{"ok", false}, {"error", "当前客户端未提供内置浏览器面板"}};
+    if (command == "navigate" && !is_safe_url(url, impl_->blocked_backend_port.load(std::memory_order_acquire)))
+        return O{{"ok", false}, {"error", "仅支持打开安全的 HTTP 或 HTTPS 网页"}};
     if (!impl_->ensure_started()) return O{{"ok", false}, {"error", impl_->start_error}};
-    const std::string sid = session_id.empty() ? "default" : session_id;
     return impl_->run_sta_wait<Json>(
-        [this, sid, visible](std::shared_ptr<std::promise<Json>> prom) {
-            impl_->ensure_session_on_sta(sid, [this, visible, prom](WebPageSession* sess, std::string err) {
-                if (!sess) {
-                    prom->set_value(O{{"ok", false}, {"error", err}});
+        [this, sid = session_id, action = std::string(command), url](std::shared_ptr<std::promise<Json>> prom) {
+            if (action == "detach") {
+                const bool ok = impl_->pane_session_id != sid || impl_->detach_pane();
+                prom->set_value(O{{"ok", ok}});
+                return;
+            }
+            const auto it = impl_->sessions.find(sid);
+            if (it == impl_->sessions.end() || !it->second->ready) {
+                prom->set_value(O{{"ok", false}, {"closed", true}, {"error", "代理的浏览器页面已关闭"}});
+                return;
+            }
+            auto& session = *it->second;
+            if (action == "release") {
+                session.manual_control = false;
+            } else if (action == "attach") {
+                if (!impl_->attach_pane(session)) {
+                    prom->set_value(O{{"ok", false}, {"error", "无法将网页显示在浏览器面板内"}});
                     return;
                 }
-                if (visible) impl_->show_window_for_takeover();
-                else impl_->hide_window_offscreen();
-                prom->set_value(O{{"ok", true}, {"visible", visible}, {"url", sess->current_url}, {"title", sess->current_title}});
-            });
-        }, 10, {}, O{{"ok", false}, {"error", "切换接管窗口超时"}});
+            } else if (impl_->pane_session_id != sid) {
+                prom->set_value(O{{"ok", false}, {"error", "请先显示要操作的浏览器标签页"}});
+                return;
+            } else if (action == "capture-context") {
+                Impl::execute_script(session, Impl::extract_dom_js("", 12000), prom);
+                return;
+            } else if (action == "takeover") {
+                if (session.nav_promise) {
+                    prom->set_value(O{{"ok", false}, {"error", "网页正在导航，请加载完成后接管"}});
+                    return;
+                }
+                if (FAILED(session.controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC))) {
+                    prom->set_value(O{{"ok", false}, {"error", "无法聚焦当前网页"}});
+                    return;
+                }
+                session.manual_control = true;
+            } else if (action != "state") {
+                HRESULT result = E_INVALIDARG;
+                auto& page = session.webview;
+                if (action == "navigate") result = page->Navigate(utf8_to_wide(url).c_str());
+                else if (action == "go-back") result = page->GoBack();
+                else if (action == "go-forward") result = page->GoForward();
+                else if (action == "reload") result = page->Reload();
+                else if (action == "stop") result = page->Stop();
+                if (FAILED(result)) {
+                    prom->set_value(O{{"ok", false}, {"error", "当前网页无法执行该操作"}});
+                    return;
+                }
+            }
+            prom->set_value(Impl::pane_state(session));
+        }, 5, {}, O{{"ok", false}, {"error", "浏览器面板操作超时"}});
 #endif
 }
 
@@ -1034,6 +1151,14 @@ Json NativeBrowserEngine::close_session(const std::string& session_id) {
         [this, session_id](std::shared_ptr<std::promise<Json>> prom) {
             auto it = impl_->sessions.find(session_id);
             if (it != impl_->sessions.end()) {
+                if (it->second->manual_control) {
+                    prom->set_value(O{{"ok", false}, {"error", kManualControl}});
+                    return;
+                }
+                if (impl_->pane_session_id == session_id) {
+                    impl_->pane_session_id.clear();
+                    KillTimer(impl_->host_hwnd, kPaneLayoutTimer);
+                }
                 if (it->second && it->second->controller) it->second->controller->Close();
                 impl_->sessions.erase(it);
                 if (impl_->active_session_id == session_id) impl_->active_session_id.clear();

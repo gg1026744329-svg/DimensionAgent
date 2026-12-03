@@ -47,6 +47,12 @@ int wmain(int argc, wchar_t **argv) {
                 auto value = std::filesystem::path(argv[++i]).u8string();
                 options.sandbox_distribution.assign(reinterpret_cast<const char *>(value.data()),
                                                     value.size());
+            } else if (arg == L"--browser-pane-window") {
+                const std::wstring value(argv[++i]);
+                std::size_t used{};
+                options.browser_pane_window = static_cast<std::uintptr_t>(std::stoull(value, &used));
+                if (used != value.size() || !IsWindow(reinterpret_cast<HWND>(options.browser_pane_window)))
+                    throw std::runtime_error("Invalid browser pane window");
             } else if (arg == L"--port") {
                 auto s = std::wstring(argv[++i]);
                 std::size_t used{};
@@ -58,6 +64,8 @@ int wmain(int argc, wchar_t **argv) {
         }
         if (!options.data.is_absolute() || !options.ui.is_absolute())
             throw std::runtime_error("Use absolute --data and --ui paths");
+        if (options.browser_pane_window)
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         if (options.plugin_host.empty()) {
             wchar_t executable[32768]{};
             auto length = GetModuleFileNameW(nullptr, executable, 32768);
