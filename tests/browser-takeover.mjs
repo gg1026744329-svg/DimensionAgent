@@ -131,6 +131,7 @@ try {
   assert.equal(scroll(during), initialScroll, 'Taking over must preserve the current scroll position');
   await click();
   await waitFor(async () => (await pane('state')).manualControl === false, 'returning control');
+  await waitFor(async () => /接管此页|Take over this page/.test(await button()), 'the toolbar acknowledges hand-back');
   await display({ url: fixtureOrigin + '/ordinary' });
   await waitFor(async () => !(await pane('state')).ok, 'leaving the agent tab');
   await click();
