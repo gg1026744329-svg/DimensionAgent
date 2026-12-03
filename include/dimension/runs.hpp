@@ -129,7 +129,13 @@ struct RunCallbacks {
     std::function<ModelConfig(const RunExecutionContext&, const ModelConfig&, const Json& last_successful_route)> compaction_configuration;
     RunModelCaller compaction_model;
     std::function<bool(const RunExecutionContext&)> direct_cli;
+    std::function<bool(const RunExecutionContext&)> passthrough_cli;
 };
+
+// The model may receive 65 definitions including task_finish. Work reserves
+// two of the 64 other slots for its local progress tools.
+inline constexpr std::size_t run_callback_tool_limit = 64;
+inline constexpr std::size_t work_callback_tool_limit = run_callback_tool_limit - 2;
 
 struct RunOptions {
     std::size_t max_context_chars = 120000;
@@ -164,6 +170,7 @@ struct RunOptions {
     bool lazy_terminal_hydration = false;
     bool conversational_mode = false;
     bool auto_bind_verified_receipts = false;
+    bool enable_progress_tools = false;
 };
 
 struct RunSubmission {
@@ -217,7 +224,7 @@ public:
                                    const std::string& canvas_id, const std::string& text = {});
 
     bool wait_until_terminal(const std::string& run_id, std::chrono::milliseconds timeout, std::stop_token stop) const;
-    std::string cli_input(const std::string& run_id, std::size_t count) const;
+    std::string cli_input(const std::string& run_id, std::size_t count, bool latest_only = false) const;
     std::vector<std::string> input_texts(const std::string& run_id) const;
     Json verified_outputs(const std::string& run_id) const;
     Json brief_json(const std::string& run_id) const;

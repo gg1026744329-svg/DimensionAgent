@@ -105,19 +105,26 @@ struct ModelConfig {
     std::string cli_engine_id;
     std::string cli_native_provider;
     std::string cli_native_model;
+    // From submission through the first response body bytes. Zero keeps
+    // the per-operation idle timeout. The total deadline always wins.
+    int first_response_timeout_ms = 0;
 };
 
 enum class ModelFailure { Cancelled, Timeout, Transport, Http, OutputLimit, ContextWindowExceeded };
+enum class ModelSubmission { Unknown, NotSent, PossiblySent };
 class ModelError final : public std::runtime_error {
 public:
-    ModelError(ModelFailure kind, std::string message, int http_status = 0);
+    ModelError(ModelFailure kind, std::string message, int http_status = 0,
+               ModelSubmission submission = ModelSubmission::Unknown);
     ModelFailure kind() const noexcept { return kind_; }
     int http_status() const noexcept { return http_status_; }
+    ModelSubmission submission() const noexcept { return submission_; }
     // Only transient transport/HTTP failures qualify for a configured route.
     bool may_upgrade() const noexcept;
 private:
     ModelFailure kind_;
     int http_status_;
+    ModelSubmission submission_;
 };
 
 struct ModelReply {
@@ -126,7 +133,10 @@ struct ModelReply {
     int input_tokens = 0;
     int output_tokens = 0;
     std::string reasoning_content;
+    std::optional<int> cached_input_tokens;
 };
+
+std::optional<int> reported_cache_tokens(const Json& usage);
 
 // Invoked on the calling thread. kind is "text" or "thinking". Views are
 // valid only for the callback duration. Thinking never enters ModelReply::text.

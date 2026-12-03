@@ -57,7 +57,7 @@ export function bindCapabilityStatus({ api }) {
   const style = document.createElement('style'); style.textContent = styles; document.head.append(style);
   const dialog = node('dialog', 'cap-status-dialog'); dialog.id = 'capabilityStatusDialog'; dialog.setAttribute('aria-label', '能力状态');
   dialog.innerHTML = `<header class="cap-status-head"><h2>能力状态与运行诊断</h2><div class="cap-status-head-actions"><button type="button" data-probe class="cap-status-primary">真实连通测试</button><button type="button" data-refresh>重新检查</button><button type="button" data-close>关闭</button></div></header>
-    <div class="cap-status-body"><p class="cap-status-summary" role="status">等待检查</p><p class="cap-status-note">默认打开仅做零副作用只读自检；点击「真实连通测试」可实测 WSL2 沙盒启动延迟与模型接口连通性（不消耗对话生成额度）。</p><div class="cap-status-grid"></div><p class="cap-status-time"></p></div>`;
+    <div class="cap-status-body"><p class="cap-status-summary" role="status">等待检查</p><p class="cap-status-note">默认打开仅做零副作用只读自检；点击「真实连通测试」可实测模型服务商端点连通性与内置 WebView2 浏览器引擎状态（不消耗对话生成额度）。</p><div class="cap-status-grid"></div><p class="cap-status-time"></p></div>`;
   document.body.append(dialog);
   const probeButton = dialog.querySelector('[data-probe]'), refreshButton = dialog.querySelector('[data-refresh]'), grid = dialog.querySelector('.cap-status-grid'), summary = dialog.querySelector('.cap-status-summary');
   let version = 0, lastLiveProbe = null;
@@ -79,13 +79,17 @@ export function bindCapabilityStatus({ api }) {
     const ticket = ++version;
     refreshButton.disabled = true;
     probeButton.disabled = true;
-    summary.textContent = runLiveProbe ? '正在执行真实连通测试（探测 WSL2 沙盒与模型服务商端点）…' : '正在分别检查各项能力与运行指标…';
+    summary.textContent = runLiveProbe ? '正在执行真实连通测试（探测模型服务商端点与内置浏览器引擎）…' : '正在分别检查各项能力与运行指标…';
     if (runLiveProbe) {
       try { lastLiveProbe = await api('/api/native/connectivity-check', { method: 'POST', body: '{}' }); }
       catch (err) { lastLiveProbe = { error: String(err?.message || err || '连通自检失败') }; }
     }
-    const results = await Promise.allSettled([
-      api('/api/status'), api('/api/native/info'), api('/api/providers'), api('/api/dimension/bootstrap'), pluginData(), api('/api/dimension/plugin-market'), api('/api/native/diagnostics'),
+    const [results, cliStatus, browserStatus] = await Promise.all([
+      Promise.allSettled([
+        api('/api/status'), api('/api/native/info'), api('/api/providers'), api('/api/dimension/bootstrap'), pluginData(), api('/api/dimension/plugin-market'), api('/api/native/diagnostics'),
+      ]),
+      api('/api/dimension/cli-sandbox/status').catch(() => null),
+      api('/api/dimension/browser-engine/status').catch(() => null),
     ]);
     if (ticket !== version || !dialog.open) return;
     const [statusResult, infoResult, providerResult, bootstrapResult, pluginsResult, marketResult, diagResult] = results;
@@ -148,16 +152,71 @@ export function bindCapabilityStatus({ api }) {
     if (pluginsResult.status === 'rejected') cards.push(card('插件', '检查失败', 'bad', [errorText(pluginsResult), '未更改插件安装或启用状态']));
     else cards.push(card('插件', failedPlugins ? '有加载失败' : '可查看', failedPlugins ? 'warn' : 'good', [`${pluginRows.length} 个已发现 · ${enabledPlugins} 个已启用 · ${failedPlugins} 个失败`, marketResult.status === 'fulfilled' ? `插件市场 ${market.available === false ? '不可用' : market.hostReady === false ? '宿主未就绪' : '接口可用'}` : '插件市场状态未确认']));
 
-    const desktop = info.desktopConfigured === true;
-    if (lastLiveProbe && lastLiveProbe.wsl) {
-      const w = lastLiveProbe.wsl;
-      cards.push(card('Linux / WSL2 沙盒', w.executionReady ? '执行正常' : w.reachable ? '执行未就绪' : 'WSL 不可达', w.executionReady ? 'good' : 'bad', [
-        w.detail ? `${w.detail}（${w.latencyMs} ms）` : '已完成 WSL 探针',
-        w.executionDetail || '执行助手尚未验证',
-        `Linux 桌面 ${capabilities.includes('linux-desktop') ? '已声明' : '未声明'} · 隔离构建 ${capabilities.includes('sandbox-build-test') ? '已声明' : '未声明'}`,
-      ]));
+    if (typeof cliStatus?.windowsComputerAvailable === 'boolean') {
+      const installed = cliStatus.windowsComputerAvailable;
+      cards.push(card('Windows 窗口操作', installed ? '已安装' : '缺少桌面助手', installed ? 'good' : 'warn',
+        installed ? ['完全访问时，Work 会直接连接名称唯一匹配的窗口。其他模式会请你选择窗口。',
+          '可用悬浮窗的「停止控制」按钮随时结束。'] : []));
+    }
+    const be = lastLiveProbe?.browserEngine || browserStatus?.browserEngine || browserStatus || cliStatus?.browserEngine || null;
+    const beKnown = Boolean(be && typeof be === 'object' && ('available' in be));
+    const beAvail = Boolean(be?.available);
+    const beVersion = String(be?.version || be?.runtimeVersion || '').trim();
+    const beProfileDir = String(be?.profileDir || '').trim();
+    const wsRoot = String(cliStatus?.defaultWorkspaceRoot || '').trim();
+    const harnesses = Array.isArray(cliStatus?.harnesses) ? cliStatus.harnesses : null;
+
+    cards.push(card(
+      'Windows 原生工作区',
+      localReady ? '已就绪' : '需处理',
+      localReady ? 'good' : 'warn',
+      [
+        '执行架构：全 Windows 原生执行引擎',
+        wsRoot ? `默认工作区：${wsRoot}` : '支持原生读写项目目录与受控命令执行',
+        `工作区文件 ${capabilities.includes('workspace-files') ? '已启用' : '可用'} · 运行诊断 ${capabilities.includes('runtime-diagnostics') ? '已启用' : '可用'}`,
+      ]
+    ));
+
+    cards.push(card(
+      '内置 WebView2 浏览器引擎',
+      beKnown ? (beAvail ? (beVersion ? `已就绪 · v${beVersion}` : '已就绪') : '未就绪') : '已支持',
+      beKnown ? (beAvail ? 'good' : 'warn') : 'good',
+      [
+        beKnown
+          ? (beAvail
+            ? '内置独立会话引擎就绪，支持工坊联网查证、页面交互与接管登录'
+            : (be?.error || '未检测到 Microsoft Edge WebView2 Runtime，请安装系统 WebView2 运行时'))
+          : '支持内置独立会话浏览网页、DOM 查证与手动接管登录',
+        beProfileDir ? `独立会话目录：${beProfileDir}` : '安全边界：严格屏蔽对本机后端接口的直接访问',
+      ]
+    ));
+
+    if (harnesses) {
+      const installed = harnesses.filter(h => Boolean(h?.hostInstalled || h?.installed));
+      const loggedIn = installed.filter(h => Boolean(h?.hostNativeConfigured || h?.nativeConfigured));
+      const names = installed.map(h => h.name || h.id).filter(Boolean);
+      cards.push(card(
+        '本机 CLI 能力',
+        installed.length ? `${installed.length} 个已就绪` : '未检测到',
+        installed.length ? 'good' : 'warn',
+        [
+          `本机已装 ${installed.length}/${harnesses.length} 个 Code CLI · 已登入 ${loggedIn.length} 个`,
+          names.length
+            ? `可用引擎：${names.slice(0, 5).join('、')}${names.length > 5 ? ` 等 ${names.length} 个` : ''}`
+            : '安装本机 Code CLI 后，可在设置中刷新探测并用于对话与工坊任务',
+          '支持自动探测与原生模型管理，并按规则自动适配海外代理',
+        ]
+      ));
     } else {
-      cards.push(card('Linux / WSL2 沙盒', desktop ? '已配置' : '未配置', desktop ? 'good' : 'warn', [`Linux 桌面 ${capabilities.includes('linux-desktop') ? '能力已声明' : '能力未声明'}`, `隔离构建 ${capabilities.includes('sandbox-build-test') ? '能力已声明' : '能力未声明'}`, '点击「真实连通测试」可实测 WSL2 沙盒响应耗时']));
+      cards.push(card(
+        '本机 CLI 能力',
+        '已支持',
+        'good',
+        [
+          '支持自动探测 Windows 本机已安装的 Code CLI 与登录凭据',
+          '可在对话与 Work 工坊中直接切换本机 CLI 模型执行任务',
+        ]
+      ));
     }
 
     grid.replaceChildren(...cards);

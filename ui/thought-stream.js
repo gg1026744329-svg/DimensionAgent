@@ -1,4 +1,5 @@
 import { appendTranscript, changeTranscript, atTranscriptEnd } from './transcript-scroll.js';
+import { notifyStreamRendered } from './typing-fx.js';
 
 /** Each request owns its thoughts; concurrent members and later requests never clear one another. */
 export function createThoughtStream({ getTranscript, nameOf = () => '', visible = () => true }) {
@@ -39,6 +40,7 @@ export function createThoughtStream({ getTranscript, nameOf = () => '', visible 
       const follow = turn.box.open && turn.body.clientHeight ? atTranscriptEnd(turn.body) : turn.following;
       turn.text += String(delta);
       turn.reasoning.textContent = turn.text; turn.reasoning.hidden = false;
+      notifyStreamRendered(turn.reasoning);
       paint(turn);
       turn.following = follow;
       if (follow && turn.box.open) turn.body.scrollTop = turn.body.scrollHeight;

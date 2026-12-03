@@ -25,10 +25,13 @@
 .keyboard-help-btn:focus-visible,
 .persona-actions button:focus-visible,
 .persona-revision-item button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
-.keyboard-help-list { display: grid; gap: 4px; margin: 16px 0; }
+/* One shared key column (subgrid), so every description starts at the same x. */
+.keyboard-help-list { display: grid; grid-template-columns: minmax(170px, max-content) minmax(0, 1fr); gap: 4px 16px; margin: 16px 0; }
 .keyboard-help-list > div {
   display: grid;
-  grid-template-columns: minmax(170px, .8fr) minmax(0, 1.2fr);
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
   gap: 16px;
   padding: 10px 0;
   border-bottom: 1px solid var(--color-composer-ring);
@@ -94,5 +97,6 @@ kbd {
 @media (max-width: 720px) {
   .composer-meta .draft-status { display: none; }
   .persona-diff-columns { grid-template-columns: 1fr; }
+  .keyboard-help-list { grid-template-columns: 1fr; }
   .keyboard-help-list > div { grid-template-columns: 1fr; gap: 6px; }
 }

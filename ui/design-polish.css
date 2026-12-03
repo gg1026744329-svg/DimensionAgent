@@ -44,6 +44,9 @@ html[data-theme="paperlight"] {
   --color-bubble-assistant: #ffffff;
   --color-bubble-assistant-ink: #1f1e1d;
   --color-bubble-assistant-border: #e7e4db;
+  --work-cta-bg: #1f1e1d;
+  --work-cta-bg-hover: #353330;
+  --work-cta-ink: #ffffff;
 
   --color-success: #248a59;
   --color-danger: #c9414d;
@@ -73,36 +76,39 @@ html[data-theme="paperlight"] {
 }
 
 html[data-theme="warmamber"] {
-  --color-app: #f6f3ed;
-  --color-panel: #ede8df;
-  --color-raised: #fffefc;
-  --color-raised-hover: #f8f4ec;
-  --color-composer: #fffefc;
-  --color-composer-ring: #dfd8cc;
-  --color-menu: #fffefc;
-  --color-menu-hover: rgb(42 36 30 / 0.065);
-  --color-menu-active: rgb(42 36 30 / 0.11);
-  --color-card: #fffefc;
-  --color-inset: #f2ede4;
-  --color-control: #e6dfd3;
-  --color-hairline: #e2dbd0;
-  --color-edge: color-mix(in srgb, var(--color-ink) 9%, transparent);
-  --color-ink: #26221e;
-  --color-ink-secondary: rgb(38 34 30 / 0.68);
-  --color-ink-tertiary: rgb(38 34 30 / 0.56);
-  --color-accent: #c45b38;
-  --color-accent-border: #ae4b2a;
-  --color-focus: #c45b38;
-  --color-accent-text: #a64526;
-  --color-accent-ink: #fffaf6;
-  --color-accent-soft: color-mix(in srgb, var(--color-accent) 12%, transparent);
-  --color-bubble-user: #ebe4d8;
-  --color-bubble-user-ink: #26221e;
-  --color-user-work-bg: #ebe4d8;
-  --color-user-work-border: #dcd3c4;
-  --color-bubble-assistant: #fffefc;
-  --color-bubble-assistant-ink: #26221e;
-  --color-bubble-assistant-border: #e3dcd0;
+  --color-app: #f5efe4;
+  --color-panel: #ebe2d3;
+  --color-raised: #fdfaf4;
+  --color-raised-hover: #f4ecde;
+  --color-composer: #fdfaf4;
+  --color-composer-ring: #d9cbb6;
+  --color-menu: #fdfaf4;
+  --color-menu-hover: rgb(43 33 24 / 0.065);
+  --color-menu-active: rgb(43 33 24 / 0.11);
+  --color-card: #fdfaf4;
+  --color-inset: #eee5d6;
+  --color-control: #e4d8c5;
+  --color-hairline: #e0d3bf;
+  --color-edge: color-mix(in srgb, var(--color-ink) 10%, transparent);
+  --color-ink: #2b2118;
+  --color-ink-secondary: rgb(43 33 24 / 0.68);
+  --color-ink-tertiary: rgb(43 33 24 / 0.56);
+  --color-accent: #c86432;
+  --color-accent-border: #ad5124;
+  --color-focus: #c86432;
+  --color-accent-text: #a5481d;
+  --color-accent-ink: #fffaf4;
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  --color-bubble-user: #e7dbc6;
+  --color-bubble-user-ink: #2b2118;
+  --color-user-work-bg: #e7dbc6;
+  --color-user-work-border: #d5c4a8;
+  --color-bubble-assistant: #fdfaf4;
+  --color-bubble-assistant-ink: #2b2118;
+  --color-bubble-assistant-border: #e0d3bf;
+  --work-cta-bg: #3b2a1e;
+  --work-cta-bg-hover: #523b2a;
+  --work-cta-ink: #fffaf4;
 }
 
 html[data-theme="nightink"] {
@@ -132,13 +138,16 @@ html[data-theme="nightink"] {
   --color-accent-ink: #1b1411;
   --color-accent-soft: color-mix(in srgb, var(--color-accent) 16%, transparent);
 
-  --color-bubble-user: #e8dfd3;
-  --color-bubble-user-ink: #241f1b;
+  --color-bubble-user: #2d2c29;
+  --color-bubble-user-ink: #f1efea;
   --color-user-work-bg: #2f2a25;
   --color-user-work-border: #423b33;
   --color-bubble-assistant: #26221e;
   --color-bubble-assistant-ink: #f2ece4;
   --color-bubble-assistant-border: #38322c;
+  --work-cta-bg: #efe9df;
+  --work-cta-bg-hover: #ffffff;
+  --work-cta-ink: #1d1b18;
 
   --color-success: #45b880;
   --color-danger: #e4606b;
@@ -317,53 +326,261 @@ body.is-resizing-sidebar .sidebar-resizer {
   user-select: none;
 }
 
-/* Segmented Mode Pill: [ 闲谈 | 工坊 | 游乐场 ] */
-.mode-seg-pill {
+/* Minimalist Sidebar Brand Switcher Header (DimensionAgent / DimensionChat + 新聊天) */
+.sidebar-head.is-brand-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 10px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-hairline) 75%, transparent);
+}
+.sidebar-brand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 36px;
+}
+.brand-mode-wrap {
   position: relative;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 2px;
-  padding: 3px;
-  border-radius: 11px;
-  background: color-mix(in srgb, var(--color-ink) 6.5%, transparent);
-  border: 1px solid var(--color-edge);
-  width: 100%;
-  max-width: none;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.brand-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-height: 36px;
+  height: auto;
+  padding: 4px 8px 4px 6px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.38;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.brand-mode-btn:hover,
+.brand-mode-btn.is-open {
+  background: var(--color-menu-hover, color-mix(in srgb, var(--color-ink) 6%, transparent));
+}
+.brand-mode-title {
+  display: inline-block;
+  line-height: 1.38;
+  padding: 2px 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.brand-mode-chev {
+  flex: none;
+  opacity: 0.68;
+  transition: transform 0.2s ease, opacity 0.16s ease;
+}
+.brand-mode-btn:hover .brand-mode-chev,
+.brand-mode-btn.is-open .brand-mode-chev {
+  opacity: 1;
+}
+.brand-mode-btn.is-open .brand-mode-chev {
+  transform: rotate(180deg);
 }
 
-.mode-seg-tab {
-  height: 29px;
-  padding: 0 6px;
+.brand-mode-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: 236px;
+  max-width: calc(100vw - 24px);
+  padding: 5px;
+  border-radius: 13px;
+  border: 1px solid var(--color-composer-ring);
+  background: var(--color-menu, var(--color-raised));
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 60;
+}
+.brand-mode-menu[hidden] {
+  display: none !important;
+}
+.brand-mode-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--color-ink);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+.brand-mode-opt:hover {
+  background: var(--color-menu-hover);
+}
+.brand-mode-opt.is-active {
+  background: var(--color-menu-active);
+}
+.brand-mode-opt-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.brand-mode-opt-copy strong {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--color-ink);
+  line-height: 1.25;
+}
+.brand-mode-opt-copy small {
+  font-size: 11.5px;
+  color: var(--color-ink-secondary);
+  line-height: 1.3;
+}
+.brand-mode-check {
+  flex: none;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--color-accent);
+  opacity: 0;
+}
+.brand-mode-opt.is-active .brand-mode-check {
+  opacity: 1;
+}
+
+.sidebar-brand-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.sidebar-filter-wrap {
+  position: relative;
+}
+.sidebar-mini-icon-btn {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  padding: 0;
   border: 0;
   border-radius: 8px;
   background: transparent;
   color: var(--color-ink-secondary);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  min-width: 0;
-  white-space: nowrap;
   cursor: pointer;
-  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+  transition: background 0.15s ease, color 0.15s ease;
 }
-
-.mode-seg-tab:hover {
+.sidebar-mini-icon-btn:hover,
+.sidebar-mini-icon-btn.is-open,
+.sidebar-mini-icon-btn.is-active {
+  background: var(--color-menu-hover, color-mix(in srgb, var(--color-ink) 7%, transparent));
   color: var(--color-ink);
 }
+.sidebar-mini-icon-btn.has-filter::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--color-accent);
+}
 
-.mode-seg-tab.is-active {
-  background: var(--color-raised);
+.sidebar-filter-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 148px;
+  padding: 4px;
+  border-radius: 11px;
+  border: 1px solid var(--color-composer-ring);
+  background: var(--color-menu, var(--color-raised));
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 60;
+}
+.sidebar-filter-menu[hidden] {
+  display: none !important;
+}
+.sidebar-filter-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
   color: var(--color-ink);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+.sidebar-filter-opt:hover {
+  background: var(--color-menu-hover);
+}
+.sidebar-filter-opt.is-active {
+  background: var(--color-menu-active);
   font-weight: 600;
-  box-shadow: var(--shadow-sm), var(--surface-highlight);
+}
+.sidebar-filter-check {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-accent);
+  opacity: 0;
+}
+.sidebar-filter-opt.is-active .sidebar-filter-check {
+  opacity: 1;
 }
 
-.mode-seg-tab.is-active svg {
-  color: var(--color-accent);
+.sidebar-new-chat-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 36px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.sidebar-new-chat-row svg {
+  flex: none;
+  color: var(--color-ink-secondary);
+  transition: color 0.15s ease;
+}
+.sidebar-new-chat-row:hover {
+  background: var(--color-menu-hover, color-mix(in srgb, var(--color-ink) 6.5%, transparent));
+}
+.sidebar-new-chat-row:hover svg {
+  color: var(--color-ink);
 }
 
 /* Keep #modeSwitch 100% functional for keyboard & E2E automation while visually seamless */
@@ -827,16 +1044,6 @@ body.is-resizing-sidebar .sidebar-resizer {
   width: min(900px, calc(var(--chat-area-width, 100%) - 48px));
 }
 
-/* Group Work Topbar Fusion: eliminate duplicate floating group identity pill above Grok Roundtable */
-.app.is-work-shell:has(.grok-roundtable-bar) #identityBtn {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.app.is-work-shell:has(.grok-roundtable-bar) .transcript {
-  margin-top: 34px;
-}
-
 /* Chat Bubbles Polish */
 .bubble {
   line-height: 1.66;
@@ -858,23 +1065,27 @@ body.is-resizing-sidebar .sidebar-resizer {
   color: var(--color-bubble-user-ink);
 }
 
-/* Work User Turn: Warm Sandstone Pill (Claude-inspired softness) */
+/* Work User Turn: Theme-driven Pill */
 .claude-user-turn.bubble.user {
-  background: var(--color-user-work-bg);
-  color: var(--color-ink);
-  border: 1px solid var(--color-user-work-border);
+  background: var(--color-user-work-bg, var(--color-bubble-user));
+  color: var(--color-bubble-user-ink, var(--color-ink));
+  border: 1px solid var(--color-user-work-border, var(--color-edge));
   border-radius: 18px 18px 4px 18px;
   padding: 10px 16px;
   box-shadow: var(--surface-highlight);
 }
 
-/* Work Assistant Turn: De-boxed Editorial Magazine Flow */
+/* Work Assistant Turn: Theme-driven Editorial Flow */
+.claude-thread-stage {
+  color: var(--color-ink);
+}
 .claude-assistant-turn,
 .claude-assistant-turn.work-message {
   padding: 6px 4px 10px;
   border: 0;
   border-radius: 0;
   background: transparent;
+  color: var(--color-bubble-assistant-ink, var(--color-ink));
   box-shadow: none;
   font-size: 15px;
   line-height: 1.76;
@@ -1609,10 +1820,34 @@ body.is-resizing-sidebar .sidebar-resizer {
   color: var(--color-ink);
 }
 
-/* 7.2 De-Capsuled Work Group Collaborative Header (.grok-roundtable-bar) */
-.app.is-work-shell:has(.grok-roundtable-bar) .transcript {
-  margin-top: 8px;
-  padding-top: 0;
+/* Work 模式下与 work-task-panel.css 对齐：顶部预留 66px 避开居中浮动胶囊，底部精简留白配合透明穿透桌宠层 */
+.app.is-work-shell .transcript {
+  margin-top: 66px;
+  padding-top: 10px;
+  padding-bottom: 20px;
+}
+
+/* Work 模式极简单句空白欢迎页（限定 .is-work-solo，绝不覆盖 Chat 模式原有手账欢迎页） */
+.conversation-welcome.is-work-solo {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: min(56vh, 420px);
+  padding: 24px 20px;
+  text-align: center;
+}
+.welcome-solo-greeting {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: clamp(22px, 2.6vw, 28px);
+  font-weight: 600;
+  line-height: 1.42;
+  letter-spacing: 0.005em;
+  color: var(--color-ink);
+  text-align: center;
+  max-width: min(92%, 680px);
+  overflow-wrap: anywhere;
 }
 
 .grok-roundtable-bar {
@@ -1963,6 +2198,9 @@ body.is-resizing-sidebar .sidebar-resizer {
   padding-left: 14px;
   padding-right: 14px;
 }
+.app:not(.is-work-shell) .chat-stage:has(> .group-bar-wrap[hidden]) > .transcript:not(:has(.conversation-welcome)) {
+  padding-top: 72px;
+}
 
 .chat-stage > .composer {
   padding-left: 6px;
@@ -2065,7 +2303,9 @@ html:is([data-theme="nightink"], [data-theme="codex"]) .group-item.active {
 }
 
 html[data-theme="nightink"] .conversation-welcome img,
-html[data-theme="nightink"] .conversation-welcome .atelier-wordmark-halo > img {
+html[data-theme="nightink"] .conversation-welcome .atelier-wordmark-halo > img,
+html[data-theme="codex"] .conversation-welcome img,
+html[data-theme="codex"] .conversation-welcome .atelier-wordmark-halo > img {
   filter: invert(0.94) sepia(0.08) saturate(0.35) hue-rotate(345deg);
   opacity: 0.94;
 }
@@ -2453,8 +2693,8 @@ html[data-theme="nightink"] .atelier-wordmark-halo::before {
    9. 0.5.2 Claude Light Refinements, Star-Rail Pure Avatar Stage & Relay Arcs
    ========================================================================== */
 
-/* Light Warm-Sand User Bubbles in Claude Light & Warm Amber */
-html:not([data-theme="nightink"]):not([data-theme="codex"]) .bubble.user,
+/* Light User Bubbles (Chat only; Work user turns are driven directly by --color-user-work-bg) */
+html:not([data-theme="nightink"]):not([data-theme="codex"]) .bubble.user:not(.claude-user-turn),
 html:not([data-theme="nightink"]):not([data-theme="codex"]) .gmsg.is-user .gmsg-bubble {
   background: var(--color-bubble-user);
   color: var(--color-bubble-user-ink);
@@ -3383,4 +3623,2011 @@ button.chat-search-hit {
   text-align: start;
   font-family: inherit;
   cursor: pointer;
+}
+
+/* ==========================================================================
+   Claude Desktop Shell Refinement · Native Engine · Group Handoff · Side-Chat
+   ========================================================================== */
+
+/* 群聊顶栏：带上下文转入单人 Work 按钮 */
+.star-tail-work-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 34%, var(--color-composer-ring));
+  background: color-mix(in srgb, var(--color-accent) 10%, var(--color-raised));
+  color: var(--color-accent-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+}
+.star-tail-work-btn:hover {
+  background: color-mix(in srgb, var(--color-accent) 18%, var(--color-raised));
+  border-color: color-mix(in srgb, var(--color-accent) 55%, var(--color-composer-ring));
+  transform: translateY(-0.5px);
+}
+
+/* 群聊转入单人 Work 弹窗 */
+.group-handoff-dialog {
+  width: min(520px, calc(100vw - 32px));
+}
+.group-handoff-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 20px 20px;
+}
+.group-handoff-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--color-ink);
+}
+.group-handoff-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--color-composer-ring);
+  border-radius: 10px;
+  background: var(--color-raised);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+  padding: 10px 12px;
+  resize: vertical;
+  min-height: 88px;
+}
+.group-handoff-textarea:focus {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
+}
+.group-handoff-status {
+  margin: 0;
+  min-height: 18px;
+  font-size: 12px;
+  color: var(--color-ink-secondary);
+}
+.group-handoff-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* 系统设置：引擎、CLI 与工作区（WebView2 状态卡、圆角输入框 & 模型列表） */
+.cs-cli-sandbox .cs-input {
+  height: 34px;
+  min-width: 0;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid var(--color-composer-ring);
+  background: var(--color-raised);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 12.5px;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.cs-cli-sandbox .cs-input:focus {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
+}
+.cs-cli-sandbox .cs-input::placeholder {
+  color: var(--color-ink-tertiary);
+}
+.cs-browser-engine-card {
+  border-color: color-mix(in srgb, var(--color-accent) 26%, var(--color-composer-ring));
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--color-accent) 4.5%, var(--color-panel)),
+    var(--color-panel)
+  );
+}
+.cs-browser-engine-card .cs-cli-env-head.is-nowrap {
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.cs-browser-engine-card .cs-cli-env-head.is-nowrap .cs-cli-env-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.cs-browser-engine-card .cs-cli-btn.is-takeover-right {
+  flex: none;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.cs-cli-meta-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+}
+.cs-cli-meta-key {
+  color: var(--color-ink-secondary);
+  font-weight: 500;
+}
+.cs-cli-models-row {
+  font-size: 11.5px;
+  color: var(--color-ink-secondary);
+  line-height: 1.45;
+  margin-top: 2px;
+}
+
+/* 内置 WebView2 浏览器：弹出原生接管窗口按钮 */
+.wb-tool-btn.is-takeover {
+  border-color: color-mix(in srgb, var(--color-success, #248a59) 42%, var(--color-composer-ring));
+  background: color-mix(in srgb, var(--color-success, #248a59) 11%, var(--color-raised));
+  color: var(--color-ink);
+  font-weight: 600;
+}
+.wb-tool-btn.is-takeover:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-success, #248a59) 19%, var(--color-raised));
+}
+.wb-start-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+/* ==========================================================================
+   Work 模式 Codex 风格输入卡、引擎长方形排、独立审批键、平铺模型浮层、
+   顶部居中浮动气泡胶囊（含双箭头角色切换）与 Work 协同侧拉抽屉
+   ========================================================================== */
+
+/* ── 1. 顶部居中浮动气泡胶囊 + 右侧简约双箭头角色切换器 ── */
+.topbar.has-chrome-balance .identity-pill {
+  justify-self: center;
+}
+.identity-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  pointer-events: none;
+}
+.identity-pill[hidden] {
+  display: none !important;
+}
+.chat-header-switch-btn[hidden] {
+  display: none !important;
+}
+
+.app.is-work-shell .identity-pill {
+  height: 44px;
+  min-height: 44px;
+  padding: 0 5px 0 3px;
+  gap: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--color-edge);
+  background: color-mix(in srgb, var(--color-raised) 94%, transparent);
+  color: var(--color-ink);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-lg);
+  pointer-events: auto;
+  cursor: pointer;
+  transition: box-shadow 160ms ease, border-color 160ms ease, background-color 160ms ease;
+}
+.app.is-work-shell .identity-pill .identity {
+  height: 100%;
+  min-height: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 11px 0 5px;
+  gap: 9px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  transform: none;
+}
+.app.is-work-shell .identity-pill .identity:hover {
+  background: var(--color-menu-hover);
+  box-shadow: none;
+  transform: none;
+}
+.app.is-work-shell .identity-pill .identity[aria-expanded="true"] {
+  background: var(--color-menu-active);
+}
+.app.is-work-shell .identity-pill .identity-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  max-width: 12em;
+}
+.app.is-work-shell .identity-pill .avatar.seal-slot,
+.app.is-work-shell .identity-pill .avatar.seal-slot .paper-seal {
+  width: 30px;
+  height: 30px;
+}
+
+.chat-header-switch-btn {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  padding: 0;
+  margin-left: 2px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.chat-header-switch-btn::before {
+  content: "";
+  position: absolute;
+  left: -2px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1px;
+  height: 16px;
+  background: var(--color-hairline);
+  pointer-events: none;
+}
+.chat-header-switch-btn:hover,
+.chat-header-switch-btn.is-open {
+  background: var(--color-menu-hover);
+  color: var(--color-ink);
+}
+.chat-header-switch-btn:focus-visible {
+  outline: 2px solid var(--color-focus, #d97757);
+  outline-offset: 2px;
+}
+
+/* 顶部角色切换浮层 */
+.work-persona-menu {
+  position: fixed;
+  z-index: 95;
+  width: 236px;
+  max-width: calc(100vw - 16px);
+  max-height: min(320px, calc(100vh - 96px));
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid var(--color-composer-ring);
+  background: var(--color-menu, var(--color-raised));
+  box-shadow: var(--shadow-xl);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.work-persona-menu[hidden] {
+  display: none !important;
+}
+.wpm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 4px 2px 8px;
+}
+.wpm-head-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-ink-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wpm-search-toggle {
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--color-ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.wpm-search-toggle:hover,
+.wpm-search-toggle.is-active {
+  background: var(--color-menu-hover);
+  color: var(--color-ink);
+}
+.wpm-search-toggle:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 1px;
+}
+.wpm-search-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 0.16s ease, opacity 0.14s ease, margin 0.16s ease;
+  margin: 0;
+  pointer-events: none;
+}
+.wpm-search-wrap.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  margin: 1px 2px 3px;
+  pointer-events: auto;
+}
+.wpm-search-row {
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  position: relative;
+  min-height: 0;
+}
+.wpm-search-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 26px 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--color-hairline);
+  background: var(--color-inset);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.wpm-search-input:focus {
+  border-color: var(--color-focus);
+  background: var(--color-raised);
+}
+.wpm-search-clear {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-ink-tertiary);
+  font-size: 14px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.wpm-search-clear:hover {
+  background: var(--color-menu-hover);
+  color: var(--color-ink);
+}
+.wpm-search-clear[hidden] {
+  display: none !important;
+}
+.wpm-empty {
+  padding: 14px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--color-ink-tertiary);
+}
+.wpm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  max-height: 256px;
+}
+.wpm-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+.wpm-item:hover {
+  background: var(--color-menu-hover);
+}
+.wpm-item.is-active {
+  background: var(--color-menu-active);
+  font-weight: 600;
+}
+.wpm-avatar {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.wpm-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wpm-check {
+  flex: 0 0 14px;
+  color: var(--color-accent);
+  visibility: hidden;
+}
+.wpm-item.is-active .wpm-check {
+  visibility: visible;
+}
+
+/* ── 2. Work 模式输入卡与像素桌宠上沿层 ── */
+.app.is-work-shell .composer {
+  position: relative;
+  overflow: visible;
+}
+.app.is-work-shell .composer-card {
+  position: relative;
+  overflow: visible;
+  border-radius: 18px;
+  border: 1px solid var(--color-composer-ring);
+  background: var(--color-composer);
+  box-shadow: 0 4px 18px -6px rgb(31 30 29 / 0.08), 0 1px 3px rgb(31 30 29 / 0.04);
+}
+html[data-theme="nightink"] .app.is-work-shell .composer-card,
+html[data-theme="codex"] .app.is-work-shell .composer-card {
+  box-shadow: 0 8px 28px -8px rgb(0 0 0 / 0.45), 0 1px 3px rgb(0 0 0 / 0.3);
+}
+
+.composer-pet-layer {
+  position: absolute;
+  inset: 0;
+  background: transparent;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 35;
+}
+.composer-pet-layer[hidden] {
+  display: none !important;
+}
+
+/* ── 3. Codex 风格引擎切换按钮与向上弹出竖排浮层（对标右侧模型弹窗 #modelMenu.is-work-codex） ── */
+.work-engine-switcher {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.work-engine-switcher[hidden],
+.app:not(.is-work-shell) .work-engine-switcher {
+  display: none !important;
+}
+.app.is-work-shell .work-engine-switcher {
+  order: 3;
+}
+.work-engine-toggle-btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--color-hairline);
+  background: color-mix(in srgb, var(--color-inset) 58%, transparent);
+  color: var(--color-ink-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.work-engine-toggle-btn:hover,
+.work-engine-toggle-btn.is-open,
+.work-engine-toggle-btn[aria-expanded="true"] {
+  background: var(--color-menu-hover);
+  border-color: var(--color-edge);
+  color: var(--color-ink);
+}
+.work-engine-toggle-btn:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 1px;
+}
+.work-engine-toggle-ico {
+  flex: 0 0 13px;
+  display: block;
+  opacity: 0.85;
+}
+.work-engine-toggle-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.work-engine-toggle-caret {
+  flex: 0 0 12px;
+  display: block;
+  opacity: 0.72;
+  transition: transform 0.16s ease, opacity 0.14s ease;
+}
+#workspace.has-work-dock .composer-toolbar-tier {
+  gap: 4px;
+}
+#workspace.has-work-dock .work-engine-toggle-btn {
+  padding: 0 6px;
+  gap: 4px;
+}
+#workspace.has-work-dock .work-engine-toggle-label {
+  max-width: 68px;
+}
+.work-engine-toggle-btn[aria-expanded="true"] .work-engine-toggle-caret {
+  transform: rotate(180deg);
+  opacity: 1;
+}
+
+.work-engine-menu {
+  position: fixed;
+  z-index: 88;
+  width: 236px;
+  max-width: calc(100vw - 16px);
+  max-height: min(360px, calc(100vh - 110px));
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid var(--color-composer-ring);
+  background: var(--color-menu, var(--color-raised));
+  color: var(--color-ink);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: hidden;
+  transform-origin: bottom left;
+  animation: workEnginePopIn 0.14s ease-out;
+}
+@keyframes workEnginePopIn {
+  from { opacity: 0; transform: translateY(4px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .work-engine-menu {
+    animation: none;
+  }
+}
+.work-engine-menu[hidden] {
+  display: none !important;
+}
+.work-engine-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 272px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.work-engine-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.13s ease, color 0.13s ease;
+}
+.work-engine-pill:hover {
+  background: var(--color-menu-hover);
+}
+.work-engine-pill.is-active {
+  background: var(--color-menu-active);
+  color: var(--color-ink);
+  font-weight: 600;
+}
+.work-engine-pill:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -1px;
+}
+.work-engine-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.work-engine-meta {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.work-engine-sub {
+  font-size: 11px;
+  font-weight: 450;
+  color: var(--color-ink-tertiary);
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.work-engine-check {
+  flex: 0 0 15px;
+  display: block;
+  color: var(--color-accent);
+  visibility: hidden;
+}
+.work-engine-pill.is-active .work-engine-check {
+  visibility: visible;
+}
+
+/* ── 4. 上下文占用微环单行横排（Chat & Work 共用） ── */
+.composer-toolbar-tier .context-usage {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.composer-toolbar-tier .context-usage-ring {
+  flex: none;
+  display: block;
+}
+.composer-toolbar-tier .context-usage-value {
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* Chat 模式下保留纯图标 reviewBtn（若出现） */
+.app:not(.is-work-shell) .review-btn-label {
+  display: none;
+}
+
+/* ── 5. Work 主底栏：[ + | 审批模式 | ◯ 上下文 ] ... [ 当前客户端专属模型 ∨ | 发送/停止 ] ── */
+.app.is-work-shell .composer-toolbar-tier {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 3px 10px 9px;
+  min-width: 0;
+}
+.app.is-work-shell .composer-tools-left,
+.app.is-work-shell .composer-tools-right {
+  display: contents;
+}
+
+/* 隐藏 Work 模式下其余杂项按钮（保留 +、独立审批键 #reviewBtn、上下文、模型选择器、发送/停止） */
+.app.is-work-shell #workCwdBar,
+.app.is-work-shell #chatThinkingToggle,
+.app.is-work-shell #galModeToggleBtn,
+.app.is-work-shell #modelReady,
+.app.is-work-shell #draftStatus,
+.app.is-work-shell #chatSearchBtn,
+.app.is-work-shell #chatImageBtn,
+.app.is-work-shell #chatStickerBtn,
+.app.is-work-shell #workAttachBtn,
+.app.is-work-shell #keyboardHelpBtn {
+  display: none !important;
+}
+
+.work-plus-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+.work-plus-wrap[hidden] {
+  display: none !important;
+}
+
+.app.is-work-shell .work-plus-wrap { order: 1; }
+
+/* Codex 风格独立审批权限按钮（紧邻 + 右侧） */
+.app.is-work-shell #reviewBtn {
+  order: 2;
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: auto;
+  min-width: 0;
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-ink-secondary);
+  font: inherit;
+  font-size: 12.2px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.app.is-work-shell #reviewBtn[hidden] {
+  display: none !important;
+}
+.app.is-work-shell #reviewBtn .review-btn-ico {
+  flex: 0 0 14px;
+  display: block;
+}
+.app.is-work-shell #reviewBtn .review-btn-label {
+  display: inline;
+  white-space: nowrap;
+}
+.app.is-work-shell #reviewBtn:hover,
+.app.is-work-shell #reviewBtn[aria-expanded="true"] {
+  background: var(--color-menu-hover);
+  color: var(--color-ink);
+}
+.app.is-work-shell #reviewBtn[data-mode="full"] {
+  color: var(--color-accent-text, var(--color-accent));
+  background: var(--color-accent-soft, color-mix(in srgb, var(--color-accent) 12%, transparent));
+  border-color: color-mix(in srgb, var(--color-accent) 28%, transparent);
+}
+.app.is-work-shell #reviewBtn[data-mode="full"]:hover {
+  background: color-mix(in srgb, var(--color-accent) 18%, transparent);
+  color: var(--color-accent-text, var(--color-accent));
+}
+.app.is-work-shell #reviewBtn[data-mode="ask"] {
+  color: var(--color-warning);
+  background: color-mix(in srgb, var(--color-warning) 12%, transparent);
+  border-color: color-mix(in srgb, var(--color-warning) 28%, transparent);
+}
+.app.is-work-shell #reviewBtn[data-mode="ask"]:hover {
+  background: color-mix(in srgb, var(--color-warning) 18%, transparent);
+}
+
+.app.is-work-shell #contextUsageBtn {
+  order: 4;
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--color-ink-secondary);
+  flex: 0 0 auto;
+}
+.app.is-work-shell #contextUsageBtn:hover {
+  background: var(--color-menu-hover);
+  color: var(--color-ink);
+}
+
+.app.is-work-shell .composer-tools-left > .model-switch,
+.app.is-work-shell .model-switch {
+  display: inline-flex;
+  align-items: center;
+  order: 10;
+  margin-left: auto;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+.app.is-work-shell .model-trigger {
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-ink-secondary);
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+.app.is-work-shell .model-trigger:hover {
+  background: var(--color-menu-hover);
+  color: var(--color-ink);
+}
+.app.is-work-shell .model-trigger-spark {
+  display: none;
+}
+.app.is-work-shell .model-trigger-name {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--color-ink);
+  max-width: clamp(96px, 24vw, 220px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work-plus-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.work-plus-btn:hover,
+.work-plus-btn.is-open {
+  background: var(--color-menu-hover);
+  color: var(--color-ink);
+}
+
+/* ── 6. Codex 风格平铺模型菜单 + 底部推理深度分段条 ── */
+.model-menu.is-work-codex {
+  padding: 6px;
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: min(420px, calc(100vh - 110px));
+  overflow: hidden;
+}
+.codex-model-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 2px;
+}
+.codex-model-head-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-ink-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.codex-model-head-btn {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border: 1px solid var(--color-hairline);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-ink-secondary);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.codex-model-head-btn:hover {
+  background: var(--color-menu-hover);
+  color: var(--color-ink);
+}
+.codex-model-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 256px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.codex-model-opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.13s ease;
+}
+.codex-model-opt:hover {
+  background: var(--color-menu-hover);
+}
+.codex-model-opt.is-active {
+  background: var(--color-menu-active);
+  font-weight: 600;
+}
+.codex-model-opt-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.codex-model-opt-sub {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--color-ink-tertiary);
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.codex-model-opt .model-option-check {
+  flex: 0 0 15px;
+  color: var(--color-accent);
+  visibility: hidden;
+}
+.codex-model-opt.is-active .model-option-check {
+  visibility: visible;
+}
+.codex-model-empty {
+  padding: 14px 10px;
+  text-align: center;
+  color: var(--color-ink-secondary);
+  font-size: 12.5px;
+}
+.codex-model-empty p {
+  margin: 0 0 8px;
+}
+.codex-model-empty-btn {
+  padding: 5px 12px;
+  border: 1px solid var(--color-edge);
+  border-radius: 8px;
+  background: var(--color-raised);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.codex-effort-footer {
+  border-top: 1px solid var(--color-hairline);
+  padding: 8px 4px 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.codex-effort-footer.is-auto {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 6px 4px;
+  gap: 8px;
+}
+.codex-effort-label {
+  padding: 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-ink-tertiary);
+  white-space: nowrap;
+}
+.codex-effort-auto-note {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--color-ink-tertiary);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-inset) 85%, transparent);
+  border: 1px solid var(--color-hairline);
+  white-space: nowrap;
+}
+.codex-effort-seg {
+  display: grid;
+  grid-template-columns: repeat(var(--effort-cols, 4), minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--color-inset) 85%, transparent);
+  border: 1px solid var(--color-hairline);
+}
+.codex-effort-btn {
+  height: 26px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--color-ink-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+.codex-effort-btn:hover {
+  color: var(--color-ink);
+}
+.codex-effort-btn.is-active {
+  background: var(--color-raised);
+  color: var(--color-ink);
+  font-weight: 650;
+  box-shadow: var(--shadow-sm);
+}
+html:is([data-theme="nightink"], [data-theme="codex"]) .codex-effort-btn.is-active {
+  background: var(--color-control);
+  color: var(--color-ink);
+}
+
+/* ── 7. 向上弹出的 + 收纳菜单 ── */
+.work-composer-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  min-width: 228px;
+  max-width: min(300px, calc(100vw - 32px));
+  padding: 5px;
+  border-radius: 13px;
+  border: 1px solid var(--color-composer-ring);
+  background: var(--color-menu, var(--color-raised));
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 80;
+}
+.work-composer-popover[hidden] {
+  display: none !important;
+}
+.wcp-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+.wcp-item:hover {
+  background: var(--color-menu-hover);
+}
+.wcp-item.is-active {
+  background: var(--color-menu-active);
+}
+.wcp-item-main {
+  font-weight: 500;
+  white-space: nowrap;
+}
+.wcp-item-meta {
+  font-size: 11.5px;
+  color: var(--color-ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 110px;
+}
+.wcp-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--color-hairline);
+}
+
+/* ── 8. Work 模式主题联动圆形发送 / 停止按钮 & 单色线框图标对齐 ── */
+.work-mono-ico {
+  flex: 0 0 auto;
+  display: inline-block;
+  vertical-align: middle;
+  color: var(--color-ink-secondary);
+}
+.wcp-item-main,
+.wd-bp-title,
+.wd-quick-main,
+.wd-sec-head h3,
+.wd-file-chip,
+.kc-chat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.wcp-item:hover .work-mono-ico,
+.wd-bp-btn:hover .work-mono-ico,
+.wd-quick-btn:hover .work-mono-ico,
+.wd-file-chip:hover .work-mono-ico {
+  color: var(--color-ink);
+}
+
+.app.is-work-shell #workStopBtn {
+  order: 11;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--work-cta-bg, var(--color-ink));
+  color: var(--work-cta-ink, var(--color-raised));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.14s ease, opacity 0.14s ease, background 0.14s ease;
+}
+.app.is-work-shell #workStopBtn[hidden] {
+  display: none !important;
+}
+.app.is-work-shell #workStopBtn:hover {
+  background: var(--work-cta-bg-hover, color-mix(in srgb, var(--work-cta-bg, var(--color-ink)) 86%, var(--color-accent)));
+  transform: scale(1.04);
+}
+.app.is-work-shell #sendBtn {
+  order: 12;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  flex: 0 0 32px;
+  padding: 0;
+  border-radius: 50%;
+  border: 0;
+  background: var(--work-cta-bg, var(--color-ink));
+  color: var(--work-cta-ink, var(--color-raised));
+  box-shadow: none;
+  transition: transform 0.14s ease, opacity 0.14s ease, background 0.14s ease;
+}
+.app.is-work-shell #sendBtn[hidden] {
+  display: none !important;
+}
+.app.is-work-shell #sendBtn:hover:not(:disabled) {
+  background: var(--work-cta-bg-hover, color-mix(in srgb, var(--work-cta-bg, var(--color-ink)) 86%, var(--color-accent)));
+  color: var(--work-cta-ink, var(--color-raised));
+  transform: translateY(-0.5px);
+}
+.app.is-work-shell #sendBtn:disabled {
+  background: color-mix(in srgb, var(--work-cta-bg, var(--color-ink)) 26%, transparent);
+  color: color-mix(in srgb, var(--work-cta-ink, var(--color-raised)) 82%, transparent);
+  opacity: 1;
+}
+
+/* ── 9. Work 协同侧拉抽屉（Work 模式下彻底隐藏图四 #drawerBotList 与 .drawer-hero） ── */
+.app.is-work-shell #drawerBotList,
+.app.is-work-shell .drawer-hero,
+.app.is-work-shell #drawerGroup {
+  display: none !important;
+}
+.drawer-work[hidden] {
+  display: none !important;
+}
+.drawer-work {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-bottom: 20px;
+}
+.wd-hero {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid var(--color-hairline);
+  background: var(--color-raised);
+}
+.wd-hero-avatar {
+  flex: 0 0 54px;
+  width: 54px;
+  height: 54px;
+}
+.wd-hero-text {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.wd-hero-name {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--color-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wd-hero-meta {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--color-ink-secondary);
+}
+.wd-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.wd-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 2px;
+}
+.wd-sec-head h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-ink-secondary);
+}
+.wd-bp-list,
+.wd-quick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wd-bp-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 11px;
+  border: 1px solid var(--color-hairline);
+  background: var(--color-raised);
+  color: var(--color-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.wd-bp-btn:hover {
+  border-color: var(--color-accent-border, var(--color-accent));
+  background: color-mix(in srgb, var(--color-accent) 6%, var(--color-raised));
+}
+.wd-bp-title {
+  font-size: 12.8px;
+  font-weight: 600;
+  color: var(--color-ink);
+}
+.wd-bp-desc {
+  font-size: 11.5px;
+  color: var(--color-ink-secondary);
+}
+.wd-bp-canvas-btn {
+  width: 100%;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--color-edge);
+  background: transparent;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.wd-bp-canvas-btn:hover {
+  background: var(--color-menu-hover);
+  border-color: var(--color-accent-border, var(--color-accent));
+}
+.wd-quick-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--color-hairline);
+  background: var(--color-raised);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.wd-quick-btn:hover {
+  background: var(--color-menu-hover);
+  border-color: var(--color-edge);
+}
+.wd-quick-main {
+  font-weight: 550;
+  white-space: nowrap;
+}
+.wd-quick-meta {
+  font-size: 11.5px;
+  color: var(--color-ink-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 110px;
+}
+.wd-kanban-title {
+  margin: 2px 2px 4px;
+}
+.wd-kanban-subhead {
+  margin-top: 8px;
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-ink-tertiary);
+}
+.wd-kanban-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.wd-kanban-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--color-ink-secondary);
+}
+.wd-kanban-step.is-done {
+  opacity: 0.72;
+}
+.wd-step-idx {
+  flex: 0 0 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--color-inset);
+  color: var(--color-ink-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.wd-step-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wd-step-tag {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  color: var(--color-ink-tertiary);
+}
+.wd-kanban-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.wd-file-chip {
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--color-hairline);
+  background: var(--color-inset);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.wd-file-chip:hover {
+  border-color: var(--color-accent-border, var(--color-accent));
+  background: var(--color-menu-hover);
+}
+.wd-kanban-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-ink-tertiary);
+}
+
+/* ==========================================================================
+   Chat 模式输入底栏自适应对齐 Work（0 增减功能数量） & 模型选取框质感重构
+   ========================================================================== */
+
+/* ── 1. Chat 输入卡与单行自适应底栏（对齐 Work 精致圆角、紧凑高度与弹性防碰撞） ── */
+.app:not(.is-work-shell) #composerCard {
+  width: 100%;
+  container-type: inline-size;
+  container-name: chat-composer;
+  padding: 0;
+  gap: 0;
+  border-radius: 18px;
+}
+.app:not(.is-work-shell) #composerCard .composer-input-tier {
+  padding: 11px 14px 4px;
+}
+.app:not(.is-work-shell) #composerCard .composer-toolbar-tier {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 6px;
+  padding: 3px 10px 9px;
+  border-top: 0;
+  min-width: 0;
+}
+.app:not(.is-work-shell) #composerCard .composer-tools-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.app:not(.is-work-shell) #composerCard .composer-tools-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 3px;
+  flex: 0 0 auto;
+  min-width: 0;
+  margin-left: auto;
+}
+.app:not(.is-work-shell) #composerCard .model-switch {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 68px;
+  max-width: clamp(128px, 26vw, 240px);
+  overflow: hidden;
+}
+.app:not(.is-work-shell) #composerCard .model-trigger {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px 0 9px;
+  gap: 5px;
+  border-radius: 8px;
+  border: 1px solid var(--color-hairline);
+  background: color-mix(in srgb, var(--color-inset) 62%, transparent);
+  color: var(--color-ink);
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.app:not(.is-work-shell) #composerCard .model-trigger:hover,
+.app:not(.is-work-shell) #composerCard .model-trigger[aria-expanded="true"] {
+  background: var(--color-menu-hover);
+  border-color: var(--color-composer-ring);
+}
+.app:not(.is-work-shell) #composerCard .model-trigger-name {
+  min-width: 0;
+  flex: 1 1 auto;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--color-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app:not(.is-work-shell) #composerCard .chat-thinking-toggle,
+.app:not(.is-work-shell) #composerCard .gal-immerse-btn {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 9px;
+  gap: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--color-hairline);
+  background: transparent;
+  color: var(--color-ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.app:not(.is-work-shell) #composerCard .chat-thinking-toggle:hover,
+.app:not(.is-work-shell) #composerCard .gal-immerse-btn:hover {
+  background: var(--color-menu-hover);
+  border-color: var(--color-composer-ring);
+  color: var(--color-ink);
+}
+.app:not(.is-work-shell) #composerCard .chat-thinking-toggle.is-active,
+.app:not(.is-work-shell) #composerCard .chat-thinking-toggle[aria-pressed="true"],
+.app:not(.is-work-shell) #composerCard .gal-immerse-btn[aria-pressed="true"] {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-accent-ink, #ffffff);
+  font-weight: 600;
+}
+.app:not(.is-work-shell) #composerCard .composer-icon-btn {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  border-radius: 8px;
+}
+.app:not(.is-work-shell) #composerCard #contextUsageBtn {
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 8px;
+  flex: 0 0 auto;
+}
+.app:not(.is-work-shell) #composerCard #sendBtn {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  flex: 0 0 30px;
+  border-radius: 50%;
+  margin-left: 2px;
+}
+.app:not(.is-work-shell) #composerCard .draft-status {
+  max-width: 112px;
+  margin: 0 4px 0 0;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 紧凑宽度自适应（40% 小窗、右侧抽屉展开或窄容器：自动隐藏非功能草稿文案、平滑收紧间距与内边距，0 换行 0 截断） */
+.app:not(.is-work-shell) #workspace.drawer-rail #composerCard .draft-status {
+  display: none !important;
+}
+@media (max-width: 1240px) {
+  .app:not(.is-work-shell) #composerCard .draft-status {
+    display: none !important;
+  }
+  .app:not(.is-work-shell) #composerCard .composer-toolbar-tier {
+    gap: 4px;
+    padding: 3px 9px 8px;
+  }
+  .app:not(.is-work-shell) #composerCard .composer-tools-left {
+    gap: 4px;
+  }
+  .app:not(.is-work-shell) #composerCard .composer-tools-right {
+    gap: 2px;
+  }
+}
+@container chat-composer (max-width: 660px) {
+  .composer-toolbar-tier {
+    gap: 4px !important;
+    padding: 3px 8px 8px !important;
+  }
+  .composer-tools-left {
+    gap: 4px !important;
+  }
+  .composer-tools-right {
+    gap: 2px !important;
+  }
+  .draft-status {
+    display: none !important;
+  }
+  .model-switch {
+    min-width: 64px !important;
+    max-width: clamp(104px, 34cqi, 196px) !important;
+  }
+  .model-trigger {
+    padding: 0 6px 0 7px !important;
+    gap: 4px !important;
+  }
+  .model-trigger-name {
+    font-size: 12px !important;
+  }
+  .chat-thinking-toggle,
+  .gal-immerse-btn {
+    padding: 0 7px !important;
+    gap: 3px !important;
+    font-size: 11.5px !important;
+  }
+  #contextUsageBtn {
+    padding: 0 5px !important;
+  }
+}
+@container chat-composer (max-width: 520px) {
+  .composer-icon-btn {
+    width: 26px !important;
+    height: 26px !important;
+    flex: 0 0 26px !important;
+  }
+  .model-trigger-spark {
+    display: none !important;
+  }
+  .model-switch {
+    min-width: 56px !important;
+  }
+  .chat-thinking-toggle,
+  .gal-immerse-btn {
+    padding: 0 6px !important;
+    font-size: 11px !important;
+  }
+  #contextUsageBtn {
+    padding: 0 4px !important;
+    font-size: 11px !important;
+  }
+}
+
+/* ── 2. Chat 模式模型选取框（#modelMenu.is-chat-refined，参考 Work 质感全面重构并适配全主题） ── */
+#modelMenu.is-chat-refined {
+  width: min(312px, calc(100vw - 16px));
+  min-width: min(268px, calc(100vw - 16px));
+  max-height: min(440px, calc(100vh - 96px));
+  padding: 8px;
+  border-radius: 14px;
+  border: 1px solid var(--color-composer-ring);
+  background: var(--color-menu, var(--color-raised));
+  box-shadow: var(--shadow-xl);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: hidden;
+}
+#modelMenu.is-chat-refined[hidden] {
+  display: none !important;
+}
+#modelMenu.is-chat-refined .chat-model-top {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+#modelMenu.is-chat-refined .model-menu-key {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 34px;
+  margin: 0;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+#modelMenu.is-chat-refined .model-menu-key:hover {
+  background: var(--color-menu-hover);
+}
+#modelMenu.is-chat-refined .model-menu-key-icon {
+  flex: 0 0 15px;
+  color: var(--color-ink-secondary);
+}
+#modelMenu.is-chat-refined .model-menu-key:hover .model-menu-key-icon {
+  color: var(--color-accent);
+}
+#modelMenu.is-chat-refined .chat-model-chevron {
+  flex: 0 0 12px;
+  color: var(--color-ink-tertiary);
+  opacity: 0.72;
+  transition: transform 0.14s ease, opacity 0.14s ease;
+}
+#modelMenu.is-chat-refined .model-menu-key:hover .chat-model-chevron {
+  transform: translateX(1.5px);
+  opacity: 1;
+}
+
+/* 双段圆角「本机 CLI 模型」精致卡片（彻底覆写 cli-reception-modal.css 的亮色硬编码） */
+#modelMenu.is-chat-refined .model-menu-cli-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin: 1px 0 0;
+  padding: 3px 6px 3px 3px;
+  border-radius: 11px;
+  border: 1px solid var(--color-hairline);
+  background: color-mix(in srgb, var(--color-inset) 62%, transparent);
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+#modelMenu.is-chat-refined .model-menu-cli-row:hover {
+  background: color-mix(in srgb, var(--color-menu-hover) 90%, var(--color-inset));
+  border-color: var(--color-composer-ring);
+}
+#modelMenu.is-chat-refined .model-menu-cli-row.is-active {
+  background: color-mix(in srgb, var(--color-accent) 10%, var(--color-raised));
+  border-color: color-mix(in srgb, var(--color-accent) 36%, var(--color-hairline));
+}
+html:is([data-theme="nightink"], [data-theme="codex"]) #modelMenu.is-chat-refined .model-menu-cli-row {
+  background: color-mix(in srgb, var(--color-inset) 78%, transparent);
+  border-color: var(--color-hairline);
+}
+html:is([data-theme="nightink"], [data-theme="codex"]) #modelMenu.is-chat-refined .model-menu-cli-row.is-active {
+  background: color-mix(in srgb, var(--color-accent) 16%, var(--color-raised));
+  border-color: color-mix(in srgb, var(--color-accent) 44%, var(--color-hairline));
+}
+#modelMenu.is-chat-refined .model-menu-cli-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 38px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-ink);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+#modelMenu.is-chat-refined .model-menu-cli-badge {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--color-accent) 12%, var(--color-raised));
+  color: var(--color-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+#modelMenu.is-chat-refined .model-menu-cli-icon {
+  color: currentColor;
+}
+#modelMenu.is-chat-refined .model-menu-cli-copy {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+#modelMenu.is-chat-refined .model-menu-cli-title {
+  font-size: 12.8px;
+  font-weight: 600;
+  color: var(--color-ink);
+  line-height: 1.25;
+}
+#modelMenu.is-chat-refined .model-menu-cli-sub {
+  font-size: 11px;
+  color: var(--color-ink-secondary);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#modelMenu.is-chat-refined .model-menu-cli-row.is-active .model-menu-cli-sub {
+  color: var(--color-accent-text, var(--color-accent));
+  font-weight: 550;
+}
+#modelMenu.is-chat-refined .model-menu-cli-row .model-option-check {
+  visibility: visible;
+  color: var(--color-accent);
+  flex: 0 0 14px;
+}
+#modelMenu.is-chat-refined .model-menu-cli-gear {
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 9px;
+  margin-right: 0;
+  border-radius: 999px;
+  border: 1px solid var(--color-hairline);
+  background: var(--color-raised);
+  color: var(--color-ink-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+#modelMenu.is-chat-refined .model-menu-cli-gear:hover {
+  background: var(--color-menu-hover);
+  border-color: var(--color-composer-ring);
+  color: var(--color-ink);
+}
+html:is([data-theme="nightink"], [data-theme="codex"]) #modelMenu.is-chat-refined .model-menu-cli-gear {
+  background: var(--color-inset);
+  border-color: var(--color-hairline);
+  color: var(--color-ink-secondary);
+}
+html:is([data-theme="nightink"], [data-theme="codex"]) #modelMenu.is-chat-refined .model-menu-cli-gear:hover {
+  background: var(--color-menu-hover);
+  color: var(--color-ink);
+}
+
+/* 轻盈分区小标题 + 紧凑模型列表 */
+#modelMenu.is-chat-refined .chat-model-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+  padding: 6px 8px 2px;
+  border-top: 1px solid color-mix(in srgb, var(--color-hairline) 75%, transparent);
+  flex: 0 0 auto;
+}
+#modelMenu.is-chat-refined .chat-model-section-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-ink-tertiary);
+}
+#modelMenu.is-chat-refined .chat-model-section-count {
+  font-size: 11px;
+  color: var(--color-ink-tertiary);
+  opacity: 0.85;
+}
+#modelMenu.is-chat-refined .chat-model-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 248px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+#modelMenu.is-chat-refined .chat-model-empty {
+  padding: 14px 10px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--color-ink-tertiary);
+}
+#modelMenu.is-chat-refined .model-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: auto;
+  min-height: 34px;
+  margin: 0;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 450;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.13s ease, color 0.13s ease;
+}
+#modelMenu.is-chat-refined .model-option:hover {
+  background: var(--color-menu-hover);
+}
+#modelMenu.is-chat-refined .model-option.is-active {
+  background: var(--color-menu-active);
+  font-weight: 600;
+}
+#modelMenu.is-chat-refined .model-option-name {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#modelMenu.is-chat-refined .model-option-sub {
+  flex: 0 0 auto;
+  max-width: 88px;
+  font-size: 11px;
+  font-weight: 450;
+  color: var(--color-ink-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#modelMenu.is-chat-refined .model-option .model-option-check {
+  flex: 0 0 15px;
+  color: var(--color-accent);
+  visibility: hidden;
+}
+#modelMenu.is-chat-refined .model-option.is-active .model-option-check {
+  visibility: visible;
+}
+
+/* 推理深度展开编辑器与隐藏切换胶囊（与整套菜单风格一致） */
+#modelMenu.is-chat-refined .model-effort-editor {
+  margin: 2px 0 4px;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--color-hairline);
+  background: var(--color-inset);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+}
+#modelMenu.is-chat-refined .model-effort-editor button {
+  align-self: flex-end;
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 0;
+  background: var(--color-accent);
+  color: var(--color-accent-ink, #ffffff);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+#modelMenu.is-chat-refined .model-hide-toggle {
+  align-self: flex-end;
+  margin: -1px 4px 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--color-hairline);
+  background: transparent;
+  color: var(--color-ink-tertiary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.13s ease, color 0.13s ease, border-color 0.13s ease;
+}
+#modelMenu.is-chat-refined .model-hide-toggle:hover {
+  background: var(--color-menu-hover);
+  border-color: var(--color-composer-ring);
+  color: var(--color-ink);
+}
+
+/* 底部「显示全部 / 隐藏」全宽居中精致底栏切换按钮（带淡分割线 + 平滑翻转微箭头） */
+#modelMenu.is-chat-refined .model-list-controls {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  margin-top: 2px;
+  padding: 6px 0 0;
+  border-top: 1px solid var(--color-hairline);
+}
+#modelMenu.is-chat-refined .model-list-controls button {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-ink-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+#modelMenu.is-chat-refined .model-list-controls button:hover {
+  background: var(--color-menu-hover);
+  color: var(--color-ink);
+}
+#modelMenu.is-chat-refined .model-list-controls button:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 1px;
+}
+#modelMenu.is-chat-refined .model-list-controls button::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg) translateY(-1.5px);
+  opacity: 0.72;
+  transition: transform 0.16s ease, opacity 0.14s ease;
+}
+#modelMenu.is-chat-refined .model-list-controls button[aria-expanded="true"]::after {
+  transform: rotate(-135deg) translateY(-1px);
+  opacity: 0.9;
 }

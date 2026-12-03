@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { access, copyFile, link, mkdir, mkdtemp, open, readFile, readdir, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { CoreClient } from '../work/core-client.mjs';
+import { CoreClient } from '../work/dimension-client.mjs';
 
 const options = new Map();
 for (let i = 2; i < process.argv.length; i += 2) {

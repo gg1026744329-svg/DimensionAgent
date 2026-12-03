@@ -1,6 +1,8 @@
 // 维度工坊统一程序化推流组件（批次动作自动合并 + 垂直图标步骤树 + 群聊轻量传信路标与选项确认卡）
 import { renderRichMessage } from './markdown-lite.js';
 import { createChangeDiff } from './change-diff-ui.js';
+import { iconNode } from './ui-icons.js';
+import { notifyStreamRendered } from './typing-fx.js';
 
 const mk = (tag, className = '', text) => {
   const node = document.createElement(tag);
@@ -174,10 +176,14 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
   headBar.append(headAvatar, headLabel, headChev);
 
   const bodyWrap = mk('div', 'wrs-body');
-  headBar.onclick = () => {
-    const collapsed = root.classList.toggle('is-body-collapsed');
+  const setCollapsed = collapsed => {
+    root.classList.toggle('is-body-collapsed', collapsed);
     bodyWrap.hidden = collapsed;
+    headBar.setAttribute('aria-expanded', String(!collapsed));
   };
+  setCollapsed(false);
+  headBar.onclick = () => setCollapsed(!bodyWrap.hidden);
+  let finished = false;
 
   // 2. Bot 代理人守界润色透视区（可选展示）
   const brokerZone = mk('div', 'wrs-broker-zone');
@@ -231,6 +237,7 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
   let activeCommentary = null;
   let lastSettledCommentary = null;
   const stepMap = new Map(); // callId -> stepEntry
+  const webQueries = new Map();
 
   const flushCommentaryDom = cur => {
     if (!cur) return;
@@ -300,6 +307,7 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
 
   const setActiveState = (active, endedIso = '') => {
     const nextActive = Boolean(active);
+    if (nextActive && finished) { finished = false; setCollapsed(false); }
     const endParsed = parseValidMs(endedIso);
     if (endParsed != null) {
       fallbackEndMs = endParsed;
@@ -394,7 +402,7 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
 
   const refreshThoughtLabel = t => {
     if (!t) return;
-    t.verbEl.textContent = t.sealed ? `✦ 思考了 ${thoughtSeconds(t)}s` : `✦ 思考中 · ${thoughtSeconds(t)}s`;
+    t.verbEl.textContent = t.sealed ? `思考了 ${thoughtSeconds(t)}s` : `思考中 · ${thoughtSeconds(t)}s`;
   };
 
   const stopThoughtTicker = t => {
@@ -424,6 +432,7 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
     if (!t || t.writtenLen === t.text.length) return;
     t.body.textContent = t.text.trim();
     t.writtenLen = t.text.length;
+    if (!t.sealed) notifyStreamRendered(t.body);
   };
 
   const sealActiveThought = () => {
@@ -464,14 +473,14 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
       sum.addEventListener('click', () => {
         row.dataset.userToggled = '1';
       });
+      const ico = mk('span', 'wrs-step-icon');
+      ico.innerHTML = STEP_ICONS.think;
+      sum.append(ico);
       if (currentBatch) {
-        const ico = mk('span', 'wrs-step-icon');
-        ico.innerHTML = STEP_ICONS.think;
-        sum.append(ico);
         currentBatch.stats.thoughts += 1;
         currentBatch.refreshSummary();
       }
-      const verbEl = mk('span', 'wrs-step-verb', '✦ 思考中 · 1s');
+      const verbEl = mk('span', 'wrs-step-verb', '思考中 · 1s');
       sum.append(verbEl);
       const body = mk('pre', 'wrs-step-detail');
       row.append(sum, body);
@@ -535,18 +544,20 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
     return activeCommentary;
   };
 
-  const pushCommentaryDelta = delta => {
+  const pushCommentaryDelta = (delta, verbatim = false) => {
     const str = String(delta || '');
     if (!str) return;
     ensureHeaderVisible();
     sealActiveThought();
     const cur = ensureCommentary();
+    if (verbatim) cur.block.classList.add('work-cli-original');
     cur.text += str;
     if (!cur.rafId) {
       cur.rafId = requestAnimationFrame(() => {
         cur.rafId = 0;
         if (activeCommentary === cur) {
           cur.block.textContent = cur.text;
+          notifyStreamRendered(cur.block);
         }
       });
     }
@@ -607,7 +618,8 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
     cur.block.classList.remove('is-streaming');
     const trimmed = cur.text.trim();
     if (trimmed) {
-      renderRichMessage(cur.block, trimmed);
+      if (cur.block.classList.contains('work-cli-original')) cur.block.textContent = cur.text;
+      else renderRichMessage(cur.block, trimmed);
       lastSettledCommentary = { block: cur.block, text: trimmed };
     } else {
       cur.block.remove();
@@ -738,7 +750,10 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
       const pill = mk('details', 'wrs-broker-pill');
       const sum = mk('summary', 'wrs-broker-pill-sum');
       const engineBadge = engineName ? ` · 幕后工匠：${engineName}${modelLabel ? ` (${modelLabel})` : ''}` : '';
-      sum.textContent = directDispatch ? `原始任务已直达 CLI${engineBadge}` : `✦ 已由「${botName}」守界润色委托书${engineBadge}`;
+      sum.append(
+        iconNode(directDispatch ? 'terminal' : 'sparkles', 'wrs-broker-ico', 13),
+        mk('span', '', directDispatch ? `原始任务已直达 CLI${engineBadge}` : `已由「${botName}」守界润色委托书${engineBadge}`)
+      );
       const body = mk('div', 'wrs-broker-pill-body');
       if (Array.isArray(hardConstraints) && hardConstraints.length) {
         const lockBox = mk('div', 'wrs-broker-locks');
@@ -757,6 +772,34 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
   return {
     node: root,
     setActiveState,
+    finishTurn(endedIso = '') {
+      setActiveState(false, endedIso);
+      if (!finished) setCollapsed(true);
+      finished = true;
+    },
+    recordWebQuery(rawUrl, open) {
+      let url;
+      try { url = new URL(rawUrl); } catch { return; }
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return;
+      ensureHeaderVisible();
+      sealActiveThought(); sealCommentary(); sealCurrentBatch();
+      let site = webQueries.get(url.host);
+      if (!site) {
+        const details = mk('details', 'wrs-web-query');
+        const summary = mk('summary');
+        details.append(summary); feed.append(details);
+        site = { details, summary, urls: new Set(), count: 0 };
+        webQueries.set(url.host, site);
+      }
+      site.count++;
+      site.summary.textContent = '查询了 ' + url.host + (site.count > 1 ? '（' + site.count + ' 次）' : '');
+      if (site.urls.has(url.href)) return;
+      site.urls.add(url.href);
+      const link = mk('button', 'work-query-url', url.href);
+      link.type = 'button';
+      link.onclick = () => open(url.href);
+      site.details.append(link);
+    },
     setStartedAt(isoStr) {
       const parsed = parseValidMs(isoStr);
       if (parsed != null) {
@@ -823,15 +866,33 @@ export function createWhisperMarker({ direction = 'to', botId = '', botName = '�
 }
 
 /**
- * 群聊/单聊主面板极简交互式 A/B 选项确认卡（如图 3：“你要看的是哪个客户端怎么跑？ [A] 维度 Agent  [B] 别的”）
+ * 群聊/单聊主面板极简高级交互式 A/B/C/D 选项确认卡
+ * 支持单选直点提交与 multiSelect 多选切换 + 底部确认提交
  */
-export function createChoicePromptCard({ question = '', options = [], onSelect } = {}) {
-  const card = mk('div', 'wrs-choice-card');
+export function createChoicePromptCard({ question = '', subtitle = '', multiSelect = false, options = [], onSelect } = {}) {
+  const isMulti = Boolean(multiSelect);
+  const card = mk('div', `wrs-choice-card${isMulti ? ' is-multi' : ''}`);
+  card.setAttribute('role', 'group');
+
   if (question) {
     card.append(mk('div', 'wrs-choice-title', question));
   }
+
+  const subText = String(subtitle || '').trim() || (isMulti ? '选择所有适用项' : '选择一项');
+  card.append(mk('div', 'wrs-choice-subtitle', subText));
+
   const list = mk('div', 'wrs-choice-list');
-  const letters = 'ABCDEFGH';
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const entries = [];
+  const pickedSet = new Set();
+
+  let confirmBtn = null;
+  const syncMultiConfirm = () => {
+    if (!confirmBtn) return;
+    const count = pickedSet.size;
+    confirmBtn.disabled = count === 0 || card.dataset.resolved === '1';
+    confirmBtn.textContent = count > 0 ? `确认选择 (${count})` : '确认选择';
+  };
 
   (options || []).forEach((opt, idx) => {
     const label = typeof opt === 'string' ? opt : (opt?.label || opt?.text || '');
@@ -840,12 +901,31 @@ export function createChoicePromptCard({ question = '', options = [], onSelect }
 
     const item = mk('button', 'wrs-choice-btn');
     item.type = 'button';
-    const keyBadge = mk('span', 'wrs-choice-key', letters[idx] || String(idx + 1));
+    if (isMulti) item.setAttribute('aria-pressed', 'false');
+
+    const keyText = letters[idx] || String(idx + 1);
+    const keyBadge = mk('span', 'wrs-choice-key', keyText);
     const textSpan = mk('span', 'wrs-choice-label', label);
     item.append(keyBadge, textSpan);
 
+    const entry = { item, value, label, key: keyText };
+    entries.push(entry);
+
     item.onclick = () => {
       if (card.dataset.resolved === '1') return;
+      if (isMulti) {
+        if (pickedSet.has(entry)) {
+          pickedSet.delete(entry);
+          item.classList.remove('is-picked');
+          item.setAttribute('aria-pressed', 'false');
+        } else {
+          pickedSet.add(entry);
+          item.classList.add('is-picked');
+          item.setAttribute('aria-pressed', 'true');
+        }
+        syncMultiConfirm();
+        return;
+      }
       card.dataset.resolved = '1';
       card.classList.add('is-resolved');
       item.classList.add('is-picked');
@@ -856,5 +936,27 @@ export function createChoicePromptCard({ question = '', options = [], onSelect }
   });
 
   card.append(list);
+
+  if (isMulti) {
+    const footer = mk('div', 'wrs-choice-footer');
+    confirmBtn = mk('button', 'wrs-choice-confirm', '确认选择');
+    confirmBtn.type = 'button';
+    confirmBtn.disabled = true;
+    confirmBtn.onclick = () => {
+      if (card.dataset.resolved === '1' || pickedSet.size === 0) return;
+      card.dataset.resolved = '1';
+      card.classList.add('is-resolved');
+      const orderedPicked = entries.filter(e => pickedSet.has(e));
+      list.querySelectorAll('button').forEach(b => { b.disabled = true; });
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = `已确认 (${orderedPicked.length})`;
+      const values = orderedPicked.map(e => e.value);
+      const labels = orderedPicked.map(e => e.label);
+      onSelect?.(values.join('、'), labels, values);
+    };
+    footer.append(confirmBtn);
+    card.append(footer);
+  }
+
   return card;
 }

@@ -5,6 +5,9 @@
 //   lite（精简）→ 只保留功能性过渡（消息入场、切换淡入、弹窗进出、状态反馈）
 //   full（完整）→ 再叠加装饰与庆祝：发送星屑、完成彩带、季节粒子、流星、印章盖章光晕等
 
+import { startTypingFx } from './typing-fx.js';
+import { startCustomTooltips } from './ui-tooltip.js';
+
 const html = document.documentElement;
 const reducedQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
 const level = () => (reducedQuery?.matches ? 'off' : (html.dataset.motion || 'full'));
@@ -300,6 +303,8 @@ export function startMotionFx() {
   bindSend();
   bindModeSwap();
   bindDrawer();
+  startTypingFx();
+  startCustomTooltips();
   // 欢迎页可能在 anime-fx 增强前就渲染了：稍后再补一次
   setTimeout(() => decorateWelcome($('transcript')?.querySelector('.conversation-welcome')), 600);
 }

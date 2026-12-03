@@ -1,9 +1,9 @@
 /* ==========================================================================
-   DimensionAgent · 接待模型「本机 CLI」选项与可用模型设置弹窗样式
+   DimensionAgent · 本机 CLI 模型选项与设置弹窗样式
    - 极简单色线性 SVG / 暖纸白高质感卡片 / 兼容全屏沉浸舞台 top-layer <dialog>
    ========================================================================== */
 
-/* Chat / 沉浸舞台模型下拉菜单中的「本机 CLI 接待」组合行 */
+/* Chat / 沉浸舞台模型下拉菜单中的「本机 CLI 模型」组合行 */
 .model-menu-cli-row {
   display: flex;
   align-items: center;
@@ -88,7 +88,7 @@
   color: #6B3C12;
 }
 
-/* 像素剧院 / 沉浸舞台底栏「模型」弹窗中的 CLI 接待行 */
+/* 沉浸舞台底栏「模型」弹窗中的本机 CLI 行 */
 .gal-model-cli-row {
   display: flex;
   align-items: center;
@@ -163,7 +163,7 @@
   color: #6B3C12;
 }
 
-/* 顶层 CLI 接待模型设置 <dialog> */
+/* 顶层本机 CLI 模型设置 <dialog> */
 dialog.cli-rec-dialog {
   width: min(740px, calc(100vw - 28px));
   max-height: min(84vh, 720px);

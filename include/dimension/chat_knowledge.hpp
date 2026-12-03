@@ -59,6 +59,9 @@ struct HttpGetResult {
     std::string error;
 };
 
+// 纯原生 Windows WinHTTP 只读 GET（不携带 Cookie/凭据，遵守客户端代理设置，零 WSL 依赖）。
+HttpGetResult native_winhttp_get(const std::string& url, int timeout_ms = 12000, std::stop_token stop = {});
+
 // 免配置多源并行查梗与百科引擎（Bing CN + 百度百科 + 梗Wiki + B站视频详情/Tags + 维基百科 + 自定义搜索地址）。
 // 严格只读、短超时（默认 3500ms）、线程安全并带内存 TTL 缓存与配置持久化。
 class ChatWebLookupEngine {

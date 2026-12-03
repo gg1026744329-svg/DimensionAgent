@@ -322,7 +322,7 @@ export function bindWorkShellUi(opts) {
     };
 
     addSecTitle('工作目录');
-    addOpt('隔离沙盒', '默认安全隔离环境', isManaged, () => opts.onSelectCwdDirect?.(''));
+    addOpt('默认工作区', '应用托管的默认工作目录', isManaged, () => opts.onSelectCwdDirect?.(''));
     for (const p of recents) {
       const name = String(p).replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() || p;
       const active = !isManaged && String(curCwd).toLowerCase() === String(p).toLowerCase();
@@ -332,10 +332,10 @@ export function bindWorkShellUi(opts) {
 
     if (!isManaged) {
       const curMode = settings.workspaceMode || 'auto';
-      const eff = settings.effectiveWorkspaceMode === 'windows_native' ? '原生直改' : '沙盒检入';
+      const eff = settings.effectiveWorkspaceMode === 'windows_native' ? '原生直改' : '副本检入';
       addSecTitle('本地项目工位模式');
       addOpt(`智能自动 (${eff})`, '按项目类型自动匹配最优工位', curMode === 'auto', () => opts.onWorkspaceModeChange?.('auto'));
-      addOpt('沙盒隔离检入', '在隔离副本修改，支持彩色 Diff 一键回写', curMode === 'sandbox_checkout', () => opts.onWorkspaceModeChange?.('sandbox_checkout'));
+      addOpt('副本检入', '先在独立副本中修改，确认彩色 Diff 后一键写回', curMode === 'sandbox_checkout', () => opts.onWorkspaceModeChange?.('sandbox_checkout'));
       addOpt('Windows 原生直改', '直接读写本地文件夹并调用本机编译器', curMode === 'windows_native', () => opts.onWorkspaceModeChange?.('windows_native'));
     }
     cwdMenu.hidden = false;

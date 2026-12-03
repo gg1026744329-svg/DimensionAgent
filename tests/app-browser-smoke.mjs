@@ -285,7 +285,8 @@ try {
     await screenshot('03-chat-history');
     pass('Bot switching isolates conversations; older Chat history loads through its cursor API');
 
-    await click('[data-shell-target="work"]');
+    if (!await visible('[data-brand-target="work"]')) await click('#brandModeBtn');
+    await click('[data-brand-target="work"]');
     await waitFor(() => cdp.evaluate(`document.querySelector('#modeSwitch').textContent==='Work'`), 'Work mode');
     await waitFor(() => visible('.work-new-thread-stage'), 'Chat selection opens a fresh Work thread');
     assert.equal(await cdp.evaluate(`document.querySelectorAll('.work-run').length`), 0);
@@ -313,7 +314,8 @@ try {
     const originalBytes = await readFile(artifactPath);
     try {
         await writeFile(artifactPath,Buffer.alloc(9 * 1024 * 1024));
-        await click(runSelector + ' [data-action="handoff"]');
+        await click('#workPlusBtn');
+        await click('#workPlusMenu [data-wplus="handoff"]');
         const dialog = '.work-handoff-dialog[open]';
         await waitFor(()=>cdp.evaluate(`document.querySelector('${dialog}')?.textContent.includes('超过单文件上限：browser.txt')`),'actual oversized attachment named before export');
         await click(dialog + ' footer .is-primary');
@@ -341,24 +343,27 @@ try {
         const task = await api('/api/dimension/work/runs', { method: 'POST', body: { botId: alpha, text: `APPTEST:older${i}`, requestId: `browser-older-${i}`, deliveryMode: 'queue' } });
         await waitFor(async () => (await api(`/api/dimension/work/runs/${task.run.id}`)).status === 'completed', `history Work task ${i}`);
     }
-    await click(`.wrt-owner-btn[data-id="${beta}"]`);
-    await waitFor(() => cdp.evaluate(`document.querySelector('#identityName').textContent.includes('原生测试乙')`), 'Work bot isolation');
-    assert.equal(await cdp.evaluate(`document.querySelectorAll('.work-run').length`), 0);
-    await click(`.wrt-owner-btn[data-id="${alpha}"]`);
+    const secondRun = (await api('/api/dimension/work/runs', {method:'POST', body:{botId:beta,
+        text:'APPTEST:second-bot',requestId:'browser-beta-run',deliveryMode:'queue'}})).run.id;
+    await click(`.wrt-thread[data-run-id="${secondRun}"] .wrt-thread-btn`);
+    await waitFor(() => visible(`.work-run[data-run-id="${secondRun}"]`), 'second bot thread selected');
+    assert.equal(await visible(runSelector), false);
     const olderRow = `.wrt-thread[data-run-id="${run.id}"] .wrt-thread-btn`;
     await waitFor(() => visible(olderRow), 'older work remains available in the project tree');
     await click(olderRow);
     await waitFor(() => visible(runSelector), 'selected historical run restored');
     await screenshot('06-work-history');
-    await click('[data-shell-target="chat"]');
+    if (!await visible('[data-brand-target="chat"]')) await click('#brandModeBtn');
+    await click('[data-brand-target="chat"]');
     await waitFor(() => cdp.evaluate(`document.querySelector('#modeSwitch').textContent==='Chat' && document.querySelector('#transcript').textContent.includes('Chat reply')`), 'restore Chat conversation after Work');
     assert.equal(await cdp.evaluate(`document.querySelectorAll('.work-run').length`), 0);
     pass('Work sessions stay isolated, older runs reopen from the project tree, and mode switching restores Chat');
 
     await click('#contextUsageBtn');
-    await waitFor(() => cdp.evaluate(`document.querySelectorAll('.cs-pane[data-cs-pane="context"] input[type=number]').length===4 && !document.querySelector('.cs-pane[data-cs-pane="context"] input').disabled`), 'context settings loaded');
+    await waitFor(() => cdp.evaluate(`document.querySelectorAll('.cs-pane[data-cs-pane="context"] input[type=number]').length===2 && !document.querySelector('.cs-pane[data-cs-pane="context"] input').disabled`), 'context settings loaded');
     const contextLabels = await cdp.evaluate(`document.querySelector('.cs-pane[data-cs-pane="context"]').textContent`);
     assert(!contextLabels.includes('undefined') && !contextLabels.includes('NaN'));
+    assert(contextLabels.includes('严格遵守模型能力'), 'work context policy notice is rendered');
     await fill('.cs-pane[data-cs-pane="context"] input[name="chat"]', '49152');
     await click('.cs-pane[data-cs-pane="context"] button[type="submit"]');
     await waitFor(() => cdp.evaluate(`document.querySelector('.context-status').textContent.includes('已保存')`), 'context save confirmed');

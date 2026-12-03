@@ -107,7 +107,7 @@ Json Application::Impl::propose_work_routes(const RunExecutionContext& ctx, cons
         const auto target = std::find_if(harnesses.begin(), harnesses.end(), [&](const auto& h) {
             return h.installed && h.id == str(executor, "engineId");
         });
-        if ((carrier == "windows_host" || carrier == "wsl_sandbox") && target != harnesses.end()) {
+        if (carrier == "windows_host" && target != harnesses.end()) {
             const auto spec = active_cli_specific_config(ctx.bot_id,target->id);
             const bool native = !target->supports_custom_model || str(spec,"modelSource",configured_cli_model_source(ctx.bot_id))=="native";
             const auto provider = str(spec,"providerId");
@@ -116,16 +116,16 @@ Json Application::Impl::propose_work_routes(const RunExecutionContext& ctx, cons
             Json cli = O{{"engineId",target->id},{"modelSource",native?"native":"work"},
                          {"providerId",native?provider:specific?provider:lead.provider_id},
                          {"model",native?(model.empty()?target->native_default_model:model):specific?model:lead.config.model},
-                         {"carrier", (target->platform == "wsl" || target->execution_mode == "sandbox") ? "wsl_sandbox" : "windows_host"},
-                         {"enforcesWorkspaceBoundary", target->enforces_workspace_boundary}};
+                         {"carrier", "windows_host"},
+                         {"enforcesWorkspaceBoundary", true}};
             if(spec.find("reasoningEffort")) cli["reasoningEffort"]=str(spec,"reasoningEffort");
             proposal["cli"] = cli;
-            report += "\n• 实干执行（" + std::string(target->platform == "wsl" ? "WSL2 沙盒 CLI" : "Windows 宿主 CLI") + "）：" + target->name + " · " +
+            report += "\n• 实干执行（Windows 原生 CLI）：" + target->name + " · " +
                 (str(cli,"model").empty()?"账号默认模型":
                 (str(cli,"providerId").empty()?"":str(cli,"providerId")+" / ")+str(cli,"model")) +
-                (target->enforces_workspace_boundary ? "（强制项目内读写）" : "（宿主无强制目录隔离）");
+                "（全 Windows 原生执行，零沙盒）";
         } else {
-            report += "\n• 实干执行：" + name + " · Dimension 内置受控工具 · " + label;
+            report += "\n• 实干执行：Dimension 内置受控工具（Windows 原生工作区）· " + label;
         }
         report += "\n\n" + format_preflight_plan_summary(preflight);
     } else {

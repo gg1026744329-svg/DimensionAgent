@@ -16,42 +16,40 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="author" content="Lzum1Guce">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-sy4nqBvC/8cHFH75Fvd0Oeyr2hmoaAQO74hn+9q6NU8=' 'sha256-UUEwS7kV043i9hTDV0D3M5CnW1XNtbdSyln8Pgb9T8c='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:* https:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:* wss://127.0.0.1:* ws://localhost:* wss://localhost:* http://127.0.0.1:* http://localhost:*; frame-src 'self' blob: data: http://127.0.0.1:* http://localhost:* https://localhost:*; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-gCdaczTjIEf7+Ymbb24aZg5SvPS3teNEp7YYIztYhvM=' 'sha256-UUEwS7kV043i9hTDV0D3M5CnW1XNtbdSyln8Pgb9T8c='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:* https:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:* wss://127.0.0.1:* ws://localhost:* wss://localhost:* http://127.0.0.1:* http://localhost:*; frame-src 'self' blob: data: http://127.0.0.1:* http://localhost:* https://localhost:*; object-src 'none'; base-uri 'self';">
   <title>维度 Agent</title>
-  <script src="/dimension-ui/boot-guard.js?v=f02cedbb1a"></script>
+  <script src="/dimension-ui/boot-guard.js?v=212d56e5b5"></script>
+  <script src="/dimension-ui/i18n-en.js?v=1bc0d5ce00"></script>
+  <script src="/dimension-ui/i18n-en-backend.js?v=8746fa31c5"></script>
+  <script src="/dimension-ui/i18n.js?v=c12706b052"></script>
   <style id="bootSplashInlineStyle">
     :root, html[data-theme="paperlight"] {
       --boot-bg: #FAF9F5;
       --boot-accent: #D97757;
-      --boot-gold: #EAB676;
-      --boot-ink: #2C2925;
+      --boot-ink: #1F1E1C;
       --boot-sub: #7C756B;
     }
     html[data-theme="warmamber"] {
       --boot-bg: #F6F3ED;
       --boot-accent: #C67A3C;
-      --boot-gold: #E3AC67;
-      --boot-ink: #2C2925;
+      --boot-ink: #221E1A;
       --boot-sub: #7A7267;
     }
     html[data-theme="nightink"] {
       --boot-bg: #191715;
       --boot-accent: #E08364;
-      --boot-gold: #E8B578;
-      --boot-ink: #F3EEE6;
+      --boot-ink: #F5F1EB;
       --boot-sub: #A69E93;
     }
     html[data-theme="codex"] {
       --boot-bg: #0D0E11;
       --boot-accent: #60A5FA;
-      --boot-gold: #94A3B8;
       --boot-ink: #F3F4F6;
       --boot-sub: #9CA3AF;
     }
     html[data-theme="codexlight"] {
       --boot-bg: #FFFFFF;
       --boot-accent: #2563EB;
-      --boot-gold: #94A3B8;
       --boot-ink: #0D0E11;
       --boot-sub: #525866;
     }
@@ -66,11 +64,9 @@
       background: var(--boot-bg);
       overflow: hidden;
       user-select: none;
-      transition: opacity 0.48s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.48s ease;
     }
     .boot-curtain.is-leaving {
-      opacity: 0;
-      visibility: hidden;
+      display: none !important;
       pointer-events: none;
     }
     .boot-stage {
@@ -80,225 +76,49 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
+      padding: 0 4vw;
       pointer-events: none;
-      transition: transform 0.52s cubic-bezier(0.22, 1, 0.36, 1);
     }
-    .boot-curtain.is-leaving .boot-stage {
-      transform: scale(1.035);
-    }
-    /* Seamless closest-side central halo: decays to exact 0 before box edges */
-    .boot-halo {
-      position: absolute;
-      left: 50%;
-      top: 48%;
-      width: min(88vw, 800px);
-      height: min(56vh, 400px);
-      transform: translate(-50%, -50%);
-      pointer-events: none;
-      z-index: 0;
-      background: radial-gradient(
-        ellipse closest-side at 50% 50%,
-        color-mix(in srgb, var(--boot-accent) 21%, transparent) 0%,
-        color-mix(in srgb, var(--boot-accent) 12%, transparent) 30%,
-        color-mix(in srgb, var(--boot-accent) 4.8%, transparent) 58%,
-        color-mix(in srgb, var(--boot-accent) 1.2%, transparent) 80%,
-        transparent 94%
-      );
-      animation: bootHaloBreathe 4.6s ease-in-out infinite;
-    }
-    html[data-theme="nightink"] .boot-halo,
-    html[data-theme="codex"] .boot-halo {
-      background: radial-gradient(
-        ellipse closest-side at 50% 50%,
-        color-mix(in srgb, var(--boot-accent) 26%, transparent) 0%,
-        color-mix(in srgb, var(--boot-accent) 15%, transparent) 32%,
-        color-mix(in srgb, var(--boot-accent) 6%, transparent) 60%,
-        transparent 94%
-      );
-    }
-    .boot-astrolabe {
-      position: absolute;
-      left: 50%;
-      top: 48%;
-      width: clamp(272px, 42vmin, 368px);
-      height: clamp(272px, 42vmin, 368px);
-      transform: translate(-50%, -50%);
-      pointer-events: none;
-      z-index: 1;
-      overflow: visible;
-      transition: transform 0.56s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.44s ease;
-    }
-    .boot-curtain.is-leaving .boot-astrolabe {
-      transform: translate(-50%, -50%) scale(1.16) rotate(18deg);
-      opacity: 0;
-    }
-    .boot-ring-outer {
-      transform-origin: 140px 140px;
-      animation: bootOrbitSpin 16s linear infinite;
-    }
-    .boot-ring-comet {
-      transform-origin: 140px 140px;
-      animation: bootOrbitSpin 3.2s linear infinite;
-    }
-    .boot-ring-inner {
-      transform-origin: 140px 140px;
-      animation: bootOrbitSpinRev 4.8s linear infinite;
-    }
-    .boot-wordmark-wrap {
-      position: absolute;
-      left: 50%;
-      top: 48%;
-      z-index: 2;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      width: clamp(420px, 56vw, 620px);
-      max-width: 80vw;
-      transform: translate(-50%, -50%);
-      animation: bootFloat 4.2s ease-in-out infinite;
-    }
-    .boot-wordmark-img {
-      width: 100%;
+    .boot-brand-img {
+      width: clamp(260px, 66vw, 720px);
+      max-height: 46vh;
       height: auto;
+      object-fit: contain;
       display: block;
-      opacity: 0.9;
+      margin: 0;
+      opacity: 0.94;
     }
-    html[data-theme="nightink"] .boot-wordmark-img {
+    html[data-theme="nightink"] .boot-brand-img,
+    html[data-theme="codex"] .boot-brand-img {
       filter: invert(0.94) sepia(0.08) saturate(0.35) hue-rotate(345deg);
       opacity: 0.94;
     }
-    html[data-theme="codex"] .boot-wordmark-img {
-      filter: invert(0.96) brightness(1.06) contrast(1.06);
-      opacity: 0.95;
-    }
-    .boot-ciallo {
-      align-self: flex-end;
-      margin: -4px 8px 0 0;
-      font-family: "Segoe UI", system-ui, sans-serif;
-      font-size: 13.5px;
-      letter-spacing: 0.02em;
-      color: var(--boot-sub);
-      opacity: 0.85;
-    }
-    .boot-motes {
-      position: absolute;
-      left: 50%;
-      top: 48%;
-      width: min(76vw, 680px);
-      height: 300px;
-      transform: translate(-50%, -50%);
-      pointer-events: none;
-      z-index: 1;
-    }
-    .boot-mote {
-      position: absolute;
-      border-radius: 999px;
-      background: var(--boot-accent);
-      box-shadow: 0 0 8px color-mix(in srgb, var(--boot-accent) 45%, transparent);
-      opacity: 0;
-      animation: bootMoteDrift 3.6s ease-in-out infinite;
-    }
-    .boot-mote.m1 { width: 4px; height: 4px; left: 16%; top: 62%; animation-delay: -0.4s; }
-    .boot-mote.m2 { width: 3.5px; height: 3.5px; left: 82%; top: 34%; animation-delay: -1.7s; }
-    .boot-mote.m3 { width: 4.5px; height: 4.5px; left: 72%; top: 74%; animation-delay: -2.5s; }
-    .boot-mote.m4 { width: 3.5px; height: 3.5px; left: 26%; top: 26%; animation-delay: -1.1s; }
+    /* 正常加载隐藏错误降级容器，仅在启动失败态显示原因与重试操作 */
     .boot-footer {
+      display: none;
       position: absolute;
       left: 50%;
-      top: calc(48% + clamp(126px, 16.5vh, 162px));
+      top: calc(50% + clamp(72px, 14vh, 136px));
       transform: translateX(-50%);
       z-index: 2;
-      display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 13px;
+      gap: 12px;
+      pointer-events: auto;
     }
-    .boot-progress-track {
-      position: relative;
-      width: 240px;
-      height: 3px;
-      border-radius: 999px;
-      overflow: hidden;
-      background: linear-gradient(
-        90deg,
-        transparent 0%,
-        color-mix(in srgb, var(--boot-ink) 13%, transparent) 18%,
-        color-mix(in srgb, var(--boot-ink) 13%, transparent) 82%,
-        transparent 100%
-      );
-    }
-    .boot-progress-shuttle {
-      position: absolute;
-      top: 0;
-      bottom: 0;
-      left: 0;
-      width: 40%;
-      border-radius: 999px;
-      background: linear-gradient(90deg, transparent 0%, var(--boot-accent) 50%, transparent 100%);
-      animation: bootShuttleGlide 1.9s ease-in-out infinite alternate;
-      transition: width 0.28s ease, transform 0.28s ease, background 0.28s ease;
-    }
-    .boot-curtain.is-ready .boot-progress-shuttle {
-      animation: none;
-      width: 100%;
-      transform: translateX(0);
-      background: linear-gradient(90deg, transparent 0%, var(--boot-accent) 22%, var(--boot-accent) 78%, transparent 100%);
+    .boot-curtain.is-error .boot-footer {
+      display: flex !important;
     }
     .boot-status-text {
       font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
-      font-size: 14.5px;
-      letter-spacing: 0.03em;
-      color: var(--boot-sub);
-      white-space: nowrap;
-      transition: color 0.22s ease, transform 0.22s ease;
+      font-size: 14px;
+      letter-spacing: 0.02em;
+      color: #c0503a;
+      text-align: center;
+      max-width: min(80vw, 460px);
     }
-    .boot-curtain.is-ready .boot-status-text {
-      color: var(--boot-accent);
-    }
-    @keyframes bootHaloBreathe {
-      0%, 100% { transform: translate(-50%, -50%) scale(0.95); opacity: 0.82; }
-      50% { transform: translate(-50%, -50%) scale(1.05); opacity: 1; }
-    }
-    @keyframes bootOrbitSpin {
-      from { transform: rotate(0deg); }
-      to { transform: rotate(360deg); }
-    }
-    @keyframes bootOrbitSpinRev {
-      from { transform: rotate(360deg); }
-      to { transform: rotate(0deg); }
-    }
-    @keyframes bootFloat {
-      0%, 100% { transform: translate(-50%, -50%); }
-      50% { transform: translate(-50%, calc(-50% - 3.5px)); }
-    }
-    @keyframes bootMoteDrift {
-      0% { transform: translateY(8px) scale(0.7); opacity: 0; }
-      40% { opacity: 0.55; }
-      100% { transform: translateY(-16px) scale(1.05); opacity: 0; }
-    }
-    @keyframes bootShuttleGlide {
-      0% { transform: translateX(-10%); }
-      100% { transform: translateX(148%); }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .boot-halo, .boot-ring-outer, .boot-ring-comet, .boot-ring-inner, .boot-wordmark-wrap, .boot-mote, .boot-progress-shuttle {
-        animation: none !important;
-      }
-      .boot-curtain.is-leaving .boot-astrolabe { transform: translate(-50%, -50%); }
-      .boot-curtain.is-leaving .boot-stage { transform: none; }
-    }
-    /* 启动失败态：停止进度梭，给出原因与操作，而不是假装“就绪” */
-    .boot-curtain.is-error .boot-progress-shuttle {
-      animation: none;
-      width: 100%;
-      transform: none;
-      background: linear-gradient(90deg, transparent 0%, #c0503a 22%, #c0503a 78%, transparent 100%);
-      opacity: 0.55;
-    }
-    .boot-curtain.is-error .boot-ring-comet { animation-duration: 12s; }
-    .boot-curtain.is-error .boot-status-text { color: #c0503a; white-space: normal; text-align: center; max-width: min(80vw, 460px); }
-    html[data-theme="nightink"] .boot-curtain.is-error .boot-status-text,
-    html[data-theme="codex"] .boot-curtain.is-error .boot-status-text { color: #f87171; }
+    html[data-theme="nightink"] .boot-status-text,
+    html[data-theme="codex"] .boot-status-text { color: #f87171; }
     .boot-error-detail {
       max-width: min(80vw, 460px);
       font: 12px/1.5 "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
@@ -320,156 +140,106 @@
     }
     .boot-error-actions button.is-primary { background: var(--boot-accent); border-color: var(--boot-accent); color: #fff; }
     .boot-error-actions button:focus-visible { outline: 2px solid var(--boot-accent); outline-offset: 2px; }
-    .boot-curtain.is-error .boot-footer { pointer-events: auto; }
-    /* 共享元素退场：字标飞向欢迎页字标的位置，其余元素与背景淡出，消除“双影” */
-    .boot-curtain.is-flying {
-      background: transparent;
-      transition: background-color 0.5s cubic-bezier(0.22, 1, 0.36, 1);
-      pointer-events: none;
-    }
-    .boot-curtain.is-flying .boot-halo,
-    .boot-curtain.is-flying .boot-motes,
-    .boot-curtain.is-flying .boot-astrolabe,
-    .boot-curtain.is-flying .boot-footer,
-    .boot-curtain.is-flying .boot-ciallo {
-      opacity: 0;
-      transition: opacity 0.32s ease;
-    }
-    .boot-curtain.is-flying .boot-wordmark-wrap { animation: none; }
-    .boot-curtain.is-flying .boot-wordmark-img {
-      transform-origin: center center;
-      transition: transform 0.56s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.56s ease;
-    }
   </style>
-  <link rel="stylesheet" href="/dimension-ui/styles.css?v=f4daa96b47">
-  <link rel="stylesheet" href="/dimension-ui/design-polish.css?v=1414aef350">
-  <link rel="stylesheet" href="/dimension-ui/dimension-bot.css?v=34c1bd2f49">
-  <link rel="stylesheet" href="/dimension-ui/panels-p1.css?v=277b9cb80b">
-  <link rel="stylesheet" href="/dimension-ui/p1-polish.css?v=b8e021c8b1">
-  <link rel="stylesheet" href="/dimension-ui/motion-fx.css?v=f2f47772bf">
-  <link rel="stylesheet" href="/dimension-ui/codex-theme.css?v=5df5ba447d">
-  <link rel="stylesheet" href="/dimension-ui/playground-ui.css?v=4a202e7a6f">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/app-bridge.css?v=c72fa039cf">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/conversation-archive.css?v=7242104f85">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/message-actions.css?v=87073e0faa">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/group-invite.css?v=0686440082">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/work-task-panel.css?v=68544f333f">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/context-usage.css?v=4a0f97881e">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/task-templates.css?v=d9db6dcbad">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/experience.css?v=d4faffaf7b">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/galgame-stage.css?v=c1b12174df">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/pixel-theater-stage.css?v=39ff7690ce">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/story-theater-v3.css?v=6bd7c71c14">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/cli-reception-modal.css?v=2b11f5a66d">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/model-canvas.css?v=c277976794">
+  <link rel="stylesheet" href="/dimension-ui/styles.css?v=87d3116121">
+  <link rel="stylesheet" href="/dimension-ui/design-polish.css?v=135ac3df51">
+  <link rel="stylesheet" href="/dimension-ui/dimension-bot.css?v=a2748300e1">
+  <link rel="stylesheet" href="/dimension-ui/panels-p1.css?v=c1c974c7d7">
+  <link rel="stylesheet" href="/dimension-ui/p1-polish.css?v=cc99c14cf3">
+  <link rel="stylesheet" href="/dimension-ui/motion-fx.css?v=eba62dea2b">
+  <link rel="stylesheet" href="/dimension-ui/codex-theme.css?v=c7cbaa1680">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/app-bridge.css?v=204a7dec61">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/conversation-archive.css?v=eab6626294">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/message-actions.css?v=343d002d3b">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/group-invite.css?v=19fbc3ab90">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/work-task-panel.css?v=39b59b5fa9">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/context-usage.css?v=7f5fa6c027">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/task-templates.css?v=8a16704da2">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/experience.css?v=f76fd05c1b">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/galgame-stage.css?v=e65f47fd56">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/story-theater-v3.css?v=38ffb9bf14">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/cli-reception-modal.css?v=6898221190">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/model-canvas.css?v=2ff53ce829">
+  <link rel="stylesheet" href="/dimension-ui/work-pet-companion.css?v=86c4c204d5">
+  <link rel="stylesheet" href="/dimension-ui/ui-refresh.css?v=527268d9e0">
   <link rel="icon" type="image/png" href="/dimension-ui/dimensionagent-icon.png?v=e6a9f59f5a">
   <script type="importmap">
   {
     "imports": {
-      "/dimension-ui/anime-fx.js": "/dimension-ui/anime-fx.js?v=c8fd2a8b9b",
-      "/dimension-ui/app-bridge-ui.js": "/dimension-ui/app-bridge-ui.js?v=04d2877d57",
-      "/dimension-ui/cli-engine-catalog.js": "/dimension-ui/cli-engine-catalog.js?v=e622ce27e6",
+      "/dimension-ui/anime-fx.js": "/dimension-ui/anime-fx.js?v=3136f592d9",
+      "/dimension-ui/app-bridge-ui.js": "/dimension-ui/app-bridge-ui.js?v=afa35a3e6e",
+      "/dimension-ui/app.js": "/dimension-ui/app.js?v=962c4fe6ea",
+      "/dimension-ui/galgame-bgm.js": "/dimension-ui/galgame-bgm.js?v=e8bac075e3",
+      "/dimension-ui/galgame-stage.js": "/dimension-ui/galgame-stage.js?v=4bb65fadfb",
+      "/dimension-ui/galgame-voice.js": "/dimension-ui/galgame-voice.js?v=b3c6eb8265",
+      "/dimension-ui/story-theater-v3.js": "/dimension-ui/story-theater-v3.js?v=766a860e86",
+      "/dimension-ui/archived-work-ui.js": "/dimension-ui/archived-work-ui.js?v=3f725c27d5",
+      "/dimension-ui/attachment-library-ui.js": "/dimension-ui/attachment-library-ui.js?v=5fa8fe5467",
+      "/dimension-ui/dimension-bot-avatar.js": "/dimension-ui/dimension-bot-avatar.js?v=34d0dd9fc1",
+      "/dimension-ui/motion-fx.js": "/dimension-ui/motion-fx.js?v=f3cb93aead",
+      "/dimension-ui/bot-archive-ui.js": "/dimension-ui/bot-archive-ui.js?v=4983188757",
+      "/dimension-ui/capability-status-ui.js": "/dimension-ui/capability-status-ui.js?v=ba4b611298",
+      "/dimension-ui/change-diff-ui.js": "/dimension-ui/change-diff-ui.js?v=4d5c0950c6",
+      "/dimension-ui/client-settings-ui.js": "/dimension-ui/client-settings-ui.js?v=36bebad72a",
+      "/dimension-ui/cli-engine-catalog.js": "/dimension-ui/cli-engine-catalog.js?v=52e108d87a",
+      "/dimension-ui/cli-reception-modal.js": "/dimension-ui/cli-reception-modal.js?v=03aceb26aa",
+      "/dimension-ui/cli-sandbox-settings-ui.js": "/dimension-ui/cli-sandbox-settings-ui.js?v=c23259a7b6",
+      "/dimension-ui/network-proxy-ui.js": "/dimension-ui/network-proxy-ui.js?v=3d678a2e47",
+      "/dimension-ui/context-limits-ui.js": "/dimension-ui/context-limits-ui.js?v=df89fd869d",
+      "/dimension-ui/context-usage-ui.js": "/dimension-ui/context-usage-ui.js?v=000f4eeb61",
+      "/dimension-ui/conversation-archive-ui.js": "/dimension-ui/conversation-archive-ui.js?v=76f5053cc0",
+      "/dimension-ui/conversation-services-ui.js": "/dimension-ui/conversation-services-ui.js?v=e066681e44",
+      "/dimension-ui/experience-drafts.js": "/dimension-ui/experience-drafts.js?v=d6cc110c03",
+      "/dimension-ui/global-search-ui.js": "/dimension-ui/global-search-ui.js?v=09386b17b0",
+      "/dimension-ui/group-invite-ui.js": "/dimension-ui/group-invite-ui.js?v=7ca1081e8a",
+      "/dimension-ui/group-message-ui.js": "/dimension-ui/group-message-ui.js?v=6d0f995586",
+      "/dimension-ui/group-relay-fx.js": "/dimension-ui/group-relay-fx.js?v=0b6bb8cc76",
+      "/dimension-ui/group-roster.js": "/dimension-ui/group-roster.js?v=e819430a6b",
+      "/dimension-ui/group-stream-state.js": "/dimension-ui/group-stream-state.js?v=c889cecb59",
+      "/dimension-ui/group-work-ui.js": "/dimension-ui/group-work-ui.js?v=785470d057",
+      "/dimension-ui/living-memory-ui.js": "/dimension-ui/living-memory-ui.js?v=99d9d27c72",
+      "/dimension-ui/markdown-lite.js": "/dimension-ui/markdown-lite.js?v=e4c3e487f4",
+      "/dimension-ui/message-context-ui.js": "/dimension-ui/message-context-ui.js?v=f0cb1d2f0d",
       "/dimension-ui/model-catalog-view.js": "/dimension-ui/model-catalog-view.js?v=b7dda6c105",
-      "/dimension-ui/app.js": "/dimension-ui/app.js?v=b188f2af2e",
-      "/dimension-ui/galgame-bgm.js": "/dimension-ui/galgame-bgm.js?v=403bbe7a4e",
-      "/dimension-ui/galgame-stage.js": "/dimension-ui/galgame-stage.js?v=29d61b814f",
-      "/dimension-ui/pixel-theater-stage.js": "/dimension-ui/pixel-theater-stage.js?v=d0f3cb993e",
-      "/dimension-ui/galgame-voice.js": "/dimension-ui/galgame-voice.js?v=058d7282cb",
-      "/dimension-ui/story-theater-v3.js": "/dimension-ui/story-theater-v3.js?v=df3674cdf5",
-      "/dimension-ui/archived-work-ui.js": "/dimension-ui/archived-work-ui.js?v=958960df56",
-      "/dimension-ui/attachment-library-ui.js": "/dimension-ui/attachment-library-ui.js?v=4842727f65",
-      "/dimension-ui/dimension-bot-avatar.js": "/dimension-ui/dimension-bot-avatar.js?v=7e3effcd23",
-      "/dimension-ui/motion-fx.js": "/dimension-ui/motion-fx.js?v=85614c898d",
-      "/dimension-ui/bot-archive-ui.js": "/dimension-ui/bot-archive-ui.js?v=0ca2195c37",
-      "/dimension-ui/capability-status-ui.js": "/dimension-ui/capability-status-ui.js?v=aa9ca21456",
-      "/dimension-ui/change-diff-ui.js": "/dimension-ui/change-diff-ui.js?v=21401e0229",
-      "/dimension-ui/client-settings-ui.js": "/dimension-ui/client-settings-ui.js?v=a18289f7c1",
-      "/dimension-ui/cli-reception-modal.js": "/dimension-ui/cli-reception-modal.js?v=5bcfec9b42",
-      "/dimension-ui/cli-sandbox-settings-ui.js": "/dimension-ui/cli-sandbox-settings-ui.js?v=4ea096193c",
-      "/dimension-ui/network-proxy-ui.js": "/dimension-ui/network-proxy-ui.js?v=0825d7d779",
-      "/dimension-ui/context-limits-ui.js": "/dimension-ui/context-limits-ui.js?v=44df7bbf2f",
-      "/dimension-ui/context-usage-ui.js": "/dimension-ui/context-usage-ui.js?v=0d9f3a963f",
-      "/dimension-ui/conversation-archive-ui.js": "/dimension-ui/conversation-archive-ui.js?v=69bb777b20",
-      "/dimension-ui/conversation-services-ui.js": "/dimension-ui/conversation-services-ui.js?v=325c97380a",
-      "/dimension-ui/experience-drafts.js": "/dimension-ui/experience-drafts.js?v=1c2bfc47a8",
-      "/dimension-ui/global-search-ui.js": "/dimension-ui/global-search-ui.js?v=2ef16ba50e",
-      "/dimension-ui/group-invite-ui.js": "/dimension-ui/group-invite-ui.js?v=6bb95ba45d",
-      "/dimension-ui/group-message-ui.js": "/dimension-ui/group-message-ui.js?v=157caedf9a",
-      "/dimension-ui/group-relay-fx.js": "/dimension-ui/group-relay-fx.js?v=480dc454d6",
-      "/dimension-ui/group-roster.js": "/dimension-ui/group-roster.js?v=9090fcf343",
-      "/dimension-ui/group-stream-state.js": "/dimension-ui/group-stream-state.js?v=8d2706d4ad",
-      "/dimension-ui/group-work-ui.js": "/dimension-ui/group-work-ui.js?v=9d8ad98c28",
-      "/dimension-ui/linux-desktop-ui.js": "/dimension-ui/linux-desktop-ui.js?v=48da53a43b",
-      "/dimension-ui/living-memory-ui.js": "/dimension-ui/living-memory-ui.js?v=dde3717897",
-      "/dimension-ui/markdown-lite.js": "/dimension-ui/markdown-lite.js?v=300fd4e8ba",
-      "/dimension-ui/message-context-ui.js": "/dimension-ui/message-context-ui.js?v=4b916c4918",
-      "/dimension-ui/model-canvas-ui.js": "/dimension-ui/model-canvas-ui.js?v=8d45dde96f",
-      "/dimension-ui/notification-inbox-ui.js": "/dimension-ui/notification-inbox-ui.js?v=17c8ed17cd",
+      "/dimension-ui/model-canvas-ui.js": "/dimension-ui/model-canvas-ui.js?v=7a7f09c168",
+      "/dimension-ui/notification-inbox-ui.js": "/dimension-ui/notification-inbox-ui.js?v=8a2334bbd7",
       "/dimension-ui/paper-seal.js": "/dimension-ui/paper-seal.js?v=b052b68715",
-      "/dimension-ui/playground-ui.js": "/dimension-ui/playground-ui.js?v=1bd59f382d",
-      "/dimension-ui/plugin-market-ui.js": "/dimension-ui/plugin-market-ui.js?v=7b84d11d44",
+      "/dimension-ui/plugin-market-ui.js": "/dimension-ui/plugin-market-ui.js?v=db9bc65d8d",
       "/dimension-ui/proactive-reminders-ui.js": "/dimension-ui/proactive-reminders-ui.js?v=c3b874a4c7",
-      "/dimension-ui/shared-capabilities-ui.js": "/dimension-ui/shared-capabilities-ui.js?v=c0fcfb4cea",
-      "/dimension-ui/sidebar-state-ui.js": "/dimension-ui/sidebar-state-ui.js?v=6da8c5b272",
-      "/dimension-ui/skill-learning-ui.js": "/dimension-ui/skill-learning-ui.js?v=b2464aa36a",
-      "/dimension-ui/stickers.js": "/dimension-ui/stickers.js?v=302fd4f60a",
-      "/dimension-ui/studio-workstations-ui.js": "/dimension-ui/studio-workstations-ui.js?v=e2e6e36bc3",
-      "/dimension-ui/task-templates-ui.js": "/dimension-ui/task-templates-ui.js?v=bbd1d66f42",
-      "/dimension-ui/thought-stream.js": "/dimension-ui/thought-stream.js?v=8db870e4e9",
-      "/dimension-ui/transcript-scroll.js": "/dimension-ui/transcript-scroll.js?v=77f81bac44",
-      "/dimension-ui/ui-icons.js": "/dimension-ui/ui-icons.js?v=be2d0b218b",
-      "/dimension-ui/work-artifacts-dock.js": "/dimension-ui/work-artifacts-dock.js?v=670a17f70b",
-      "/dimension-ui/work-cli-picker.js": "/dimension-ui/work-cli-picker.js?v=43cc56b049",
+      "/dimension-ui/qq-bridge-settings-ui.js": "/dimension-ui/qq-bridge-settings-ui.js?v=c7ac290b6b",
+      "/dimension-ui/shared-capabilities-ui.js": "/dimension-ui/shared-capabilities-ui.js?v=0822906ac5",
+      "/dimension-ui/sidebar-state-ui.js": "/dimension-ui/sidebar-state-ui.js?v=8292c84421",
+      "/dimension-ui/skill-learning-ui.js": "/dimension-ui/skill-learning-ui.js?v=f9ef02bea1",
+      "/dimension-ui/stickers.js": "/dimension-ui/stickers.js?v=876b9c2369",
+      "/dimension-ui/studio-workstations-ui.js": "/dimension-ui/studio-workstations-ui.js?v=97257979c2",
+      "/dimension-ui/task-templates-ui.js": "/dimension-ui/task-templates-ui.js?v=87ed52a38a",
+      "/dimension-ui/thought-stream.js": "/dimension-ui/thought-stream.js?v=2ee27347a4",
+      "/dimension-ui/transcript-scroll.js": "/dimension-ui/transcript-scroll.js?v=9188ca7c1c",
+      "/dimension-ui/typing-fx.js": "/dimension-ui/typing-fx.js?v=39f849c59f",
+      "/dimension-ui/ui-icons.js": "/dimension-ui/ui-icons.js?v=c2915e91d0",
+      "/dimension-ui/ui-tooltip.js": "/dimension-ui/ui-tooltip.js?v=a1799b015e",
+      "/dimension-ui/work-artifacts-dock.js": "/dimension-ui/work-artifacts-dock.js?v=e59620af1c",
+      "/dimension-ui/work-cli-picker.js": "/dimension-ui/work-cli-picker.js?v=43d41299a8",
       "/dimension-ui/work-github-ui.js": "/dimension-ui/work-github-ui.js?v=9dee8626f1",
       "/dimension-ui/work-model-ui.js": "/dimension-ui/work-model-ui.js?v=f132d607fc",
-      "/dimension-ui/work-rollup-stream.js": "/dimension-ui/work-rollup-stream.js?v=ac7944ab8a",
-      "/dimension-ui/work-roster-tree.js": "/dimension-ui/work-roster-tree.js?v=60331f350d",
-      "/dimension-ui/work-session-ui.js": "/dimension-ui/work-session-ui.js?v=492b778fbc",
+      "/dimension-ui/work-pet-detail.js": "/dimension-ui/work-pet-detail.js?v=396798c174",
+      "/dimension-ui/work-pet-review.js": "/dimension-ui/work-pet-review.js?v=45f5e9ad2d",
+      "/dimension-ui/work-pet-companion.js": "/dimension-ui/work-pet-companion.js?v=286ec21b93",
+      "/dimension-ui/work-pet-prompt-fx.js": "/dimension-ui/work-pet-prompt-fx.js?v=0447067a93",
+      "/dimension-ui/work-rollup-stream.js": "/dimension-ui/work-rollup-stream.js?v=9ab28af197",
+      "/dimension-ui/work-roster-tree.js": "/dimension-ui/work-roster-tree.js?v=e89edb47c6",
+      "/dimension-ui/work-session-ui.js": "/dimension-ui/work-session-ui.js?v=f9716c04e7",
       "/dimension-ui/work-task-groups.js": "/dimension-ui/work-task-groups.js?v=359acdc1ab"
     }
   }
   </script>
 </head>
 <body>
-  <div id="bootSplashCurtain" class="boot-curtain" role="status" aria-live="polite" aria-label="维度 Agent 启动加载中">
+  <div id="bootSplashCurtain" class="boot-curtain" role="status" aria-live="polite" aria-label="DimensionAgent 启动加载中">
     <div class="boot-stage">
-      <div class="boot-halo" aria-hidden="true"></div>
-      <div class="boot-motes" aria-hidden="true">
-        <span class="boot-mote m1"></span>
-        <span class="boot-mote m2"></span>
-        <span class="boot-mote m3"></span>
-        <span class="boot-mote m4"></span>
-      </div>
-      <svg class="boot-astrolabe" viewBox="0 0 280 280" fill="none" aria-hidden="true">
-        <defs>
-          <linearGradient id="bootCometGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="var(--boot-accent)" stop-opacity="0"/>
-            <stop offset="55%" stop-color="var(--boot-accent)" stop-opacity="0.45"/>
-            <stop offset="100%" stop-color="var(--boot-accent)" stop-opacity="0.92"/>
-          </linearGradient>
-        </defs>
-        <g class="boot-ring-outer">
-          <circle cx="140" cy="140" r="124" stroke="var(--boot-accent)" stroke-opacity="0.16" stroke-width="1.15" stroke-dasharray="5 6"/>
-        </g>
-        <circle cx="140" cy="140" r="95" stroke="var(--boot-ink)" stroke-opacity="0.09" stroke-width="1"/>
-        <g class="boot-ring-comet">
-          <path d="M 140 16 A 124 124 0 0 1 251 85" stroke="url(#bootCometGrad)" stroke-width="2.2" stroke-linecap="round"/>
-          <circle cx="251" cy="85" r="3" fill="var(--boot-accent)"/>
-          <circle cx="251" cy="85" r="6.5" fill="var(--boot-accent)" fill-opacity="0.26"/>
-        </g>
-        <g class="boot-ring-inner">
-          <path d="M 62 196 A 95 95 0 0 1 46 125" stroke="var(--boot-gold)" stroke-opacity="0.48" stroke-width="1.6" stroke-linecap="round"/>
-        </g>
-      </svg>
-      <div class="boot-wordmark-wrap">
-        <img class="boot-wordmark-img" src="/dimension-ui/startup-wordmark.png?v=673d8762a6" alt="DimensionAgent">
-        <span class="boot-ciallo" aria-hidden="true">Ciallo ～(∠・ω&lt; )⌒★</span>
-      </div>
-      <div class="boot-footer">
-        <div class="boot-progress-track" aria-hidden="true">
-          <div class="boot-progress-shuttle"></div>
-        </div>
-        <div class="boot-status-text" id="bootStatusText">✦ 正在唤醒次元工坊与伙伴记忆…</div>
+      <img class="boot-brand-img" id="bootBrandImg" src="/dimension-ui/startup-wordmark.png?v=673d8762a6" alt="DimensionAgent">
+      <div class="boot-footer" hidden>
+        <div class="boot-status-text" id="bootStatusText"></div>
       </div>
     </div>
   </div>
@@ -536,66 +306,73 @@
   <div id="app" class="app">
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-resizer" id="sidebarResizer" aria-hidden="true"></div>
-      <div class="sidebar-head">
-        <div class="sidebar-toolbar">
-          <div class="mode-seg-pill" id="modeSegPill" role="group" aria-label="闲谈、工坊与游乐场模式切换">
-            <button type="button" class="mode-seg-tab is-active" data-shell-target="chat" title="切换到日常闲谈与茶会（Ctrl+Shift+M）">
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.75A1.5 1.5 0 0 1 4 2.25h8a1.5 1.5 0 0 1 1.5 1.5v5.5a1.5 1.5 0 0 1-1.5 1.5H6.4L3.25 13.5v-2.75H4a1.5 1.5 0 0 1-1.5-1.5v-5.5Z"/></svg>
-              <span>闲谈</span>
+      <div class="sidebar-head is-brand-header">
+        <div class="sidebar-brand-row">
+          <div class="brand-mode-wrap">
+            <button type="button" class="brand-mode-btn" id="brandModeBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="brandModeMenu" title="切换 DimensionAgent / DimensionChat（Ctrl+Shift+M）">
+              <span class="brand-mode-title" id="brandModeTitle">DimensionChat</span>
+              <svg class="brand-mode-chev" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4.25 6.25 8 10l3.75-3.75"/>
+              </svg>
             </button>
-            <button type="button" class="mode-seg-tab" data-shell-target="work" title="切换到委托共创工坊（Ctrl+Shift+M）">
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.25" y="4.25" width="11.5" height="8.5" rx="1.5"/><path d="M5.5 4.25v-1a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1"/><path d="M2.25 8.25h11.5"/></svg>
-              <span>工坊</span>
-            </button>
-            <button type="button" class="mode-seg-tab" data-shell-target="playground" title="切换到游乐场 · 外部游戏伴玩库">
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.75" y="4.25" width="12.5" height="7.75" rx="3.2"/><path d="M5.5 6.8v2.6M4.2 8.1h2.6"/><circle cx="10.4" cy="7.4" r="0.65" fill="currentColor" stroke="none"/><circle cx="11.9" cy="8.8" r="0.65" fill="currentColor" stroke="none"/></svg>
-              <span>游乐场</span>
-            </button>
-            <button type="button" class="mode-switch mode-switch-sr" id="modeSwitch" aria-label="切换模式，当前：Chat" title="切换 Chat / Work（Ctrl+Shift+M）" tabindex="-1">Chat</button>
-          </div>
-          <div class="sidebar-actions-bar">
-            <span class="sidebar-mode-caption" id="sidebarModeCaption">伙伴与茶会</span>
-            <div class="sidebar-icon-row">
-              <button type="button" class="sidebar-icon-btn" id="openTarotGalleryBtn" aria-label="命运牌库" title="命运牌库 · 3D 全息大阿卡纳展柜">
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-                  <path d="M8 1.8 9.55 6.45 14.2 8 9.55 9.55 8 14.2 6.45 9.55 1.8 8 6.45 6.45 8 1.8Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>
-                </svg>
+            <div class="brand-mode-menu" id="brandModeMenu" role="menu" hidden>
+              <button type="button" class="brand-mode-opt" role="menuitemradio" data-brand-target="work" aria-checked="false">
+                <span class="brand-mode-opt-copy">
+                  <strong>DimensionAgent</strong>
+                  <small>Windows 原生执行 · 桌宠旁聊与蓝图拓展</small>
+                </span>
+                <span class="brand-mode-check" aria-hidden="true">✓</span>
               </button>
-              <button type="button" class="sidebar-icon-btn" id="searchBotBtn" aria-label="筛选伙伴与茶会" title="筛选伙伴与茶会（只筛选左侧列表）" aria-expanded="false" aria-controls="sidebarSearch">
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-                  <path d="M2.75 4h10.5M4.75 8h6.5M6.75 12h2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-                </svg>
-              </button>
-              <button type="button" class="sidebar-icon-btn" id="newBotBtn" aria-label="新建" title="新建：邂逅新伙伴 / 缔结茶会（群聊）" aria-haspopup="menu" aria-expanded="false" aria-controls="createMenu">
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-                  <path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-                </svg>
-              </button>
-              <button type="button" class="sidebar-icon-btn" id="sidebarCollapseBtn" aria-label="收起侧栏" title="收起侧栏">
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-                  <path d="M10 3.75 5.75 8 10 12.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
+              <button type="button" class="brand-mode-opt is-active" role="menuitemradio" data-brand-target="chat" aria-checked="true">
+                <span class="brand-mode-opt-copy">
+                  <strong>DimensionChat</strong>
+                  <small>AI 角色闲谈与群聊</small>
+                </span>
+                <span class="brand-mode-check" aria-hidden="true">✓</span>
               </button>
             </div>
+            <button type="button" class="mode-switch mode-switch-sr" id="modeSwitch" aria-label="切换模式，当前：Chat" title="切换 Chat / Work（Ctrl+Shift+M）" tabindex="-1">Chat</button>
+          </div>
+          <div class="sidebar-brand-tools">
+            <div class="sidebar-filter-wrap">
+              <button type="button" class="sidebar-mini-icon-btn" id="sidebarFilterBtn" aria-label="筛选列表" title="筛选列表" aria-haspopup="menu" aria-expanded="false" aria-controls="sidebarFilterMenu">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+                  <path d="M2.5 4h11M4.5 8h7M6.5 12h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                </svg>
+              </button>
+              <div class="sidebar-filter-menu" id="sidebarFilterMenu" role="menu" hidden></div>
+            </div>
+            <button type="button" class="sidebar-mini-icon-btn" id="sidebarSearchToggleBtn" aria-label="搜索" title="搜索侧栏列表" aria-expanded="false" aria-controls="sidebarSearch">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false">
+                <circle cx="7.1" cy="7.1" r="4.35"/>
+                <path d="m10.5 10.5 3 3"/>
+              </svg>
+            </button>
           </div>
         </div>
         <div class="sidebar-search" id="sidebarSearch" hidden>
-          <input type="text" id="sidebarSearchInput" class="sidebar-search-input" placeholder="筛选伙伴、茶会或委托卷宗…" aria-label="筛选伙伴与茶会" autocomplete="off">
+          <input type="text" id="sidebarSearchInput" class="sidebar-search-input" placeholder="搜索会话、伙伴或群聊…" aria-label="搜索侧栏列表" autocomplete="off">
           <button type="button" class="sidebar-search-clear" id="sidebarSearchClear" hidden aria-label="清空搜索" title="清空搜索">
             <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true" focusable="false">
               <path d="M2 2l6 6M8 2l-6 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
             </svg>
           </button>
         </div>
+        <button type="button" class="sidebar-new-chat-row" id="sidebarNewChatBtn" aria-label="新聊天">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10.8 2.4a1.45 1.45 0 0 1 2.05 2.05L7.1 10.2l-2.6.65.65-2.6 5.65-5.85Z"/>
+            <path d="M13 8.8v3.15A1.55 1.55 0 0 1 11.45 13.5h-7.4A1.55 1.55 0 0 1 2.5 11.95v-7.4A1.55 1.55 0 0 1 4.05 3h3.15"/>
+          </svg>
+          <span>新聊天</span>
+        </button>
       </div>
 
       <div class="sidebar-roster" id="sidebarRoster">
-        <div class="pg-sidebar-host" id="playgroundSidebarHost" hidden></div>
         <div class="work-roster-host" id="workRosterHost" hidden></div>
         <section class="group-section" id="groupSection" aria-label="组群">
-          <h2 class="group-section-title">茶会与结社</h2>
+          <h2 class="group-section-title" title="茶会与结社">群聊</h2>
           <div class="group-list" id="groupList">
-            <p class="group-empty" id="groupEmpty">席位尚空 · 点右上「＋」缔结新茶会吧</p>
+            <p class="group-empty" id="groupEmpty">还没有群聊 · 点右上「＋」新建一个</p>
           </div>
         </section>
         <div class="pinned-bots" id="pinnedBots" hidden></div>
@@ -616,7 +393,7 @@
           </svg>
           <span class="notif-badge" id="notificationUnreadBadge" hidden>0</span>
         </button>
-        <button type="button" class="sidebar-dock-workbench is-workbench" id="openPublicWorkbenchBtn" title="打开扩展中枢（技能库、插件扩展、模型路由与工作台配置）">
+        <button type="button" class="sidebar-dock-workbench is-workbench" id="openPublicWorkbenchBtn" title="打开扩展中枢（技能库、插件扩展、模型路由与环境配置）">
           <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="2.25" y="2.25" width="4.6" height="4.6" rx="1.1"/>
             <rect x="9.15" y="2.25" width="4.6" height="4.6" rx="1.1"/>
@@ -625,7 +402,7 @@
           </svg>
           <span>扩展中枢</span>
         </button>
-        <button type="button" class="sidebar-dock-icon" id="clientSettingsBtn" aria-label="客户端设置" title="客户端设置：外观、通知、群聊">
+        <button type="button" class="sidebar-dock-icon" id="clientSettingsBtn" aria-label="客户端设置" title="客户端设置（Ctrl+,）">
           <svg width="16" height="16" viewBox="0 0 18 18" fill="none" aria-hidden="true" focusable="false">
             <circle cx="9" cy="9" r="2.25" stroke="currentColor" stroke-width="1.55"/>
             <path d="M9 2.4v1.7M9 13.9v1.7M2.4 9h1.7M13.9 9h1.7M4.3 4.3l1.2 1.2M12.5 12.5l1.2 1.2M13.7 4.3l-1.2 1.2M5.5 12.5l-1.2 1.2" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/>
@@ -636,24 +413,26 @@
 
     <div class="workspace" id="workspace">
     <div class="main-shell">
-      <button type="button" class="sidebar-icon-btn pg-floating-expand" id="pgSidebarExpandBtn" aria-label="展开侧栏" title="展开左侧游戏库">
-        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-          <path d="M6 3.75 10.25 8 6 12.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-      </button>
-      <section class="pg-stage-host" id="playgroundStageHost" hidden aria-label="游乐场"></section>
       <div class="chat-top-fade" id="chatTopFade" aria-hidden="true"></div>
       <header class="topbar has-chrome-balance" id="chatTopbar">
-        <button type="button" class="sidebar-icon-btn sidebar-expand-btn" id="sidebarExpandBtn" hidden aria-label="打开侧栏" title="展开左侧栏">
+        <button type="button" class="sidebar-icon-btn sidebar-expand-btn" id="sidebarExpandBtn" hidden aria-label="打开侧栏" title="展开左侧栏（Ctrl+B）">
           <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
             <path d="M6 3.75 10.25 8 6 12.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         </button>
         <span class="chrome-balance" aria-hidden="true"></span>
-        <button type="button" class="identity" id="identityBtn" aria-expanded="false" aria-controls="drawer" title="打开详细栏" aria-label="打开详细栏">
-          <span id="avatarSlot" class="avatar seal-slot" aria-hidden="true"></span>
-          <span id="identityName" class="identity-name" hidden></span>
-        </button>
+        <div class="identity-pill" id="identityPill">
+          <button type="button" class="identity" id="identityBtn" aria-expanded="false" aria-controls="drawer" title="打开详细栏" aria-label="打开详细栏">
+            <span id="avatarSlot" class="avatar seal-slot" aria-hidden="true"></span>
+            <span id="identityName" class="identity-name" hidden></span>
+          </button>
+          <button type="button" class="chat-header-switch-btn" id="chatHeaderSwitchBtn" hidden aria-haspopup="listbox" aria-expanded="false" aria-controls="workPersonaMenu" title="切换当前旁聊角色" aria-label="切换当前角色">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M3 5.5h10M10.5 3 13 5.5 10.5 8"/>
+              <path d="M13 10.5H3M5.5 8 3 10.5 5.5 13"/>
+            </svg>
+          </button>
+        </div>
         <span class="chrome-balance" aria-hidden="true"></span>
       </header>
 
@@ -707,6 +486,7 @@
           <div id="chatImageDraft" class="chat-image-draft" hidden aria-label="待发送的图片"></div>
 
           <div class="composer-card" id="composerCard">
+            <div class="composer-pet-layer" id="workPetHost" hidden></div>
             <div class="composer-row composer-input-tier" id="composerRow">
               <span class="think-slot" id="thinkSlot" hidden aria-hidden="true"></span>
               <textarea id="composerInput" rows="1" placeholder="轻叩门扉聊点日常，或递交一份灵感委托…" autocomplete="off"></textarea>
@@ -714,6 +494,14 @@
 
             <div class="composer-meta composer-toolbar-tier">
               <div class="composer-tools-left">
+                <div class="work-plus-wrap" id="workPlusWrap" hidden>
+                  <button type="button" class="work-plus-btn" id="workPlusBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="workPlusMenu" title="附件、工作目录、右侧工作台与快捷键" aria-label="更多操作">
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">
+                      <path d="M8 3.25v9.5M3.25 8h9.5"/>
+                    </svg>
+                  </button>
+                  <div class="work-composer-popover" id="workPlusMenu" role="menu" hidden></div>
+                </div>
                 <div class="model-switch">
                   <span class="model-switch-label sr-only" id="modelSwitchLabel">模型</span>
                   <button type="button" class="model-trigger" id="modelTrigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="modelMenu" aria-label="选择模型">
@@ -743,14 +531,7 @@
                     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <path d="M2.25 4.5A1.5 1.5 0 0 1 3.75 3h2.6a1.5 1.5 0 0 1 1.15.54l.9 1.08h3.85a1.5 1.5 0 0 1 1.5 1.5v5.63a1.5 1.5 0 0 1-1.5 1.5h-8.5a1.5 1.5 0 0 1-1.5-1.5V4.5Z"/>
                     </svg>
-                    <span class="work-cwd-path" id="workCwdPath">隔离沙盒</span>
-                  </button>
-                  <button type="button" class="work-cwd-pick is-desktop-pill" id="linuxDesktopBtn" hidden title="在右侧工作区打开 Linux 隔离桌面">
-                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <rect x="2" y="2.75" width="12" height="8.25" rx="1.4"/>
-                      <path d="M5.5 13.5h5M8 11v2.5"/>
-                    </svg>
-                    <span>桌面</span>
+                    <span class="work-cwd-path" id="workCwdPath">默认工作区</span>
                   </button>
                   <button type="button" class="work-cwd-pick is-browser-pill" id="workBrowserBtn" hidden title="展开或收起右侧内置浏览器与工作台">
                     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -761,11 +542,24 @@
                   </button>
                 </div>
 
-                <button type="button" class="review-btn" id="reviewBtn" hidden title="审批模式" aria-label="审批模式" aria-haspopup="menu" aria-expanded="false" aria-controls="reviewMenu">
-                  <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true" focusable="false">
+                <button type="button" class="review-btn" id="reviewBtn" hidden data-mode="auto" title="审批模式" aria-label="审批模式" aria-haspopup="menu" aria-expanded="false" aria-controls="reviewMenu">
+                  <svg class="review-btn-ico" width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true" focusable="false">
                     <path d="M4.25 4.7c3.4-1.35 8.1-1.35 11.5 0v5.05c0 3.2-2.35 5.85-5.75 6.85-3.4-1-5.75-3.65-5.75-6.85Z" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
                   </svg>
+                  <span class="review-btn-label" id="reviewBtnLabel">自动护航</span>
                 </button>
+                <div class="work-engine-switcher" id="workEngineSwitcher" hidden>
+                  <button type="button" class="work-engine-toggle-btn" id="workEngineToggleBtn" aria-haspopup="listbox" aria-expanded="false" aria-controls="workEngineBar" title="切换执行引擎（内置 API 与本机 Code CLI）" aria-label="切换执行引擎">
+                    <svg class="work-engine-toggle-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                      <path d="M2.5 4.25 6 7.75 2.5 11.25"/>
+                      <path d="M7.5 11.25h6"/>
+                    </svg>
+                    <span class="work-engine-toggle-label" id="workEngineToggleLabel">内置 API</span>
+                    <svg class="work-engine-toggle-caret" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+                      <path d="M4.5 6.5 8 10l3.5-3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                  </button>
+                </div>
               </div>
 
               <div class="composer-tools-right">
@@ -808,7 +602,7 @@
                   </svg>
                 </button>
 
-                <button type="button" class="context-usage" id="contextUsageBtn" data-state="unknown" title="上下文用量（思绪视界）· 点击调整容量" aria-label="上下文用量未知，打开上下文设置">
+                <button type="button" class="context-usage" id="contextUsageBtn" data-state="unknown" title="上下文用量 · 点击调整容量" aria-label="上下文用量未知，打开上下文设置">
                   <svg class="context-usage-ring" width="15" height="15" viewBox="0 0 18 18" fill="none" aria-hidden="true" focusable="false">
                     <circle class="context-usage-track" cx="9" cy="9" r="7" stroke-width="2"/>
                     <circle class="context-usage-progress" id="contextUsageProgress" cx="9" cy="9" r="7" stroke-width="2" pathLength="100" stroke-dasharray="0 100" transform="rotate(-90 9 9)"/>
@@ -929,38 +723,39 @@
         <h3 class="group-kanban-title">桌案进行时 · 成员任务</h3>
         <div class="group-kanban" id="groupKanban"></div>
       </div>
+      <div class="drawer-work" id="drawerWork" hidden></div>
       <nav class="drawer-list" id="drawerBotList">
         <button type="button" class="drawer-item" data-open="persona">
-          <span class="item-title">真名与灵魂</span>
-          <span class="item-desc">人设 · 性格、说话习惯与你们的关系</span>
+          <span class="item-title">人设</span>
+          <span class="item-desc">真名与灵魂 · 性格、说话习惯与你们的关系</span>
         </button>
         <button type="button" class="drawer-item" data-open="memory">
-          <span class="item-title">记忆回廊</span>
-          <span class="item-desc">记忆 · 近期动态、长期记忆与相处手札</span>
+          <span class="item-title">记忆</span>
+          <span class="item-desc">记忆回廊 · 近期动态、长期记忆与相处手札</span>
         </button>
         <button type="button" class="drawer-item" id="botArchiveBtn" data-open="bot-archive" data-bot-archive-entry hidden>
-          <span class="item-title">时光封存</span>
-          <span class="item-desc">导出备份 · 打包人设、对话与记忆</span>
+          <span class="item-title">导出备份</span>
+          <span class="item-desc">时光封存 · 打包人设、对话与记忆</span>
         </button>
         <button type="button" class="drawer-item" id="archivedWorkBtn" data-open="archived-work" data-bot-archive-entry hidden>
-          <span class="item-title">往昔足迹</span>
-          <span class="item-desc">历史委托 · 查看过往在工坊交给 TA 的任务</span>
+          <span class="item-title">历史委托</span>
+          <span class="item-desc">往昔足迹 · 查看过往在工坊交给 TA 的任务</span>
         </button>
         <button type="button" class="drawer-item" data-open="space">
-          <span class="item-title">心智庭园</span>
-          <span class="item-desc">思考过程 · 心智环、潜台词与内心独白</span>
+          <span class="item-title">思考过程</span>
+          <span class="item-desc">心智庭园 · 心智环、潜台词与内心独白</span>
         </button>
         <button type="button" class="drawer-item" id="contextLimitsBtn" hidden>
-          <span class="item-title">思绪视界</span>
-          <span class="item-desc">上下文容量 · 调整单次对话可记住的长度（4K–2M）</span>
+          <span class="item-title">上下文容量</span>
+          <span class="item-desc">思绪视界 · 调整单次对话可记住的长度（4K–2M）</span>
         </button>
         <button type="button" class="drawer-item" data-open="models">
-          <span class="item-title">灵装回路</span>
-          <span class="item-desc">模型与密钥 · 为 TA 指定专属模型或 API Key</span>
+          <span class="item-title">模型与密钥</span>
+          <span class="item-desc">灵装回路 · 为 TA 指定专属模型或 API Key</span>
         </button>
       </nav>
     </aside>
-    <aside class="work-dock" id="workDock" hidden aria-label="工坊内置浏览器、成果预览与桌面工作区"></aside>
+    <aside class="work-dock" id="workDock" hidden aria-label="内置浏览器、蓝图画布与产物工作台"></aside>
     </div>
 
     <div class="create-menu" id="createMenu" hidden role="menu" aria-label="新建">
@@ -970,7 +765,7 @@
           <path d="M2.4 13.1c0-2.45 1.65-4.2 3.7-4.2s3.7 1.75 3.7 4.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
           <path d="M12.15 3.05v4.2M10.05 5.15h4.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
         </svg>
-        <span>邂逅新伙伴</span>
+        <span title="邂逅新伙伴">新建伙伴</span>
       </button>
       <button type="button" class="create-menu-item" role="menuitem" id="createMenuGroup">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
@@ -978,21 +773,23 @@
           <circle cx="8.05" cy="8.35" r="2.35" stroke="currentColor" stroke-width="1.5"/>
           <path d="M12.2 3.05v4.2M10.1 5.15h4.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
         </svg>
-        <span>缔结新茶会</span>
+        <span title="缔结新茶会">新建群聊</span>
       </button>
       <button type="button" class="create-menu-item" role="menuitem" id="createMenuGroupPool">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M3 5.5h10M3 10.5h10M6 3l-3 2.5L6 8M10 8l3 2.5L10 13"/>
         </svg>
-        <span>召回既有结社</span>
+        <span title="召回既有结社">调入已有群聊</span>
       </button>
     </div>
     <div class="model-menu" id="modelMenu" hidden role="listbox" aria-label="选择模型"></div>
-    <div class="review-menu" id="reviewMenu" hidden role="menu" aria-label="审核模式">
+    <div class="work-engine-menu" id="workEngineBar" hidden role="listbox" aria-label="选择执行引擎"></div>
+    <div class="work-persona-menu" id="workPersonaMenu" hidden role="listbox" aria-label="切换当前角色"></div>
+    <div class="review-menu" id="reviewMenu" hidden role="menu" aria-label="审批模式">
       <button type="button" class="review-option" role="menuitemradio" data-mode="full" aria-checked="false">
         <span class="review-option-text">
-          <span class="review-option-name">全权托付</span>
-          <span class="review-option-desc">全自动执行，不再请示（风险自担）</span>
+          <span class="review-option-name">完全访问</span>
+          <span class="review-option-desc">全自动执行，不再逐项询问（风险自担）</span>
         </span>
         <svg class="review-check" width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true" focusable="false">
           <path d="M2.75 7.2 5.7 10.1 11.25 3.9" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
@@ -1000,8 +797,8 @@
       </button>
       <button type="button" class="review-option" role="menuitemradio" data-mode="auto" aria-checked="false">
         <span class="review-option-text">
-          <span class="review-option-name">默契护航</span>
-          <span class="review-option-desc">日常操作自动放行，高风险操作前先请示你</span>
+          <span class="review-option-name">自动护航</span>
+          <span class="review-option-desc">日常操作自动放行，高风险操作前先询问</span>
         </span>
         <svg class="review-check" width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true" focusable="false">
           <path d="M2.75 7.2 5.7 10.1 11.25 3.9" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
@@ -1009,8 +806,8 @@
       </button>
       <button type="button" class="review-option" role="menuitemradio" data-mode="ask" aria-checked="false">
         <span class="review-option-text">
-          <span class="review-option-name">步步过目</span>
-          <span class="review-option-desc">每一步操作都先经你批准</span>
+          <span class="review-option-name">逐项询问</span>
+          <span class="review-option-desc">每一步操作前都先经你批准</span>
         </span>
         <svg class="review-check" width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true" focusable="false">
           <path d="M2.75 7.2 5.7 10.1 11.25 3.9" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
@@ -1061,11 +858,11 @@
     <aside class="cs-nav" aria-label="设置分组">
       <button type="button" class="cs-nav-item is-active" data-cs-pane="window">窗口</button>
       <button type="button" class="cs-nav-item" data-cs-pane="appearance">外观</button>
-      <button type="button" class="cs-nav-item" data-cs-pane="language" hidden>语言</button>
+      <button type="button" class="cs-nav-item" data-cs-pane="language">语言</button>
       <button type="button" class="cs-nav-item" data-cs-pane="notifications">通知</button>
       <button type="button" class="cs-nav-item" data-cs-pane="group">群聊</button>
       <button type="button" class="cs-nav-item" data-cs-pane="context">上下文</button>
-      <button type="button" class="cs-nav-item" data-cs-pane="cli-sandbox">工坊 CLI 与沙盒</button>
+      <button type="button" class="cs-nav-item" data-cs-pane="cli-sandbox">引擎、CLI 与工作区</button>
       <button type="button" class="cs-nav-item" data-cs-pane="network-proxy">网络代理</button>
     </aside>
     <div class="cs-body">
@@ -1086,20 +883,25 @@
           <button type="button" class="cs-theme-card" data-theme="codexlight" aria-pressed="false"><span class="cs-theme-preview is-codex-light"></span><span>Codex · 纯白</span></button>
         </div>
         <label class="cs-check"><input type="checkbox" id="csThemeSystem"> 跟随系统深浅色自动切换</label>
+        <label class="cs-check" for="csPetQuality">桌宠清晰度
+          <select id="csPetQuality"><option value="pixel">经典像素</option><option value="medium">细腻像素</option><option value="original">原画细节</option></select>
+        </label>
         <div class="cs-motion" role="radiogroup" aria-labelledby="csMotionLabel">
           <span class="cs-motion-label" id="csMotionLabel">界面动效</span>
           <div class="cs-motion-seg">
             <button type="button" role="radio" class="cs-motion-opt" data-motion="full" aria-checked="true">完整</button>
             <button type="button" role="radio" class="cs-motion-opt" data-motion="lite" aria-checked="false">精简</button>
-            <button type="button" role="radio" class="cs-motion-opt" data-motion="off" aria-checked="false">关闭</button>
+            <button type="button" role="radio" class="cs-motion-opt" data-motion="off" aria-checked="false" data-i18n-en="Off">关闭</button>
           </div>
           <p class="cs-note" id="csMotionHint">完整：保留星芽粒子、头像漂浮等全部动效。</p>
         </div>
+        <label class="cs-check"><input type="checkbox" id="csSmoothTyping" checked> 丝滑流光光标与五级水墨流式吐字</label>
+        <p class="cs-note">输入时启用 55ms 丝滑流光跟手光标（停顿后恢复呼吸闪烁），AI 回复与思考过程启用零回流五级水墨渐显。</p>
       </section>
       <section class="cs-pane" data-cs-pane="language" hidden>
-        <label class="cs-radio"><input type="radio" name="csLanguage" value="zh-CN" checked> 中文（简体）</label>
-        <label class="cs-radio" hidden><input type="radio" name="csLanguage" value="en" disabled> English</label>
-        <p class="cs-note" id="csLanguageNote">当前客户端界面固定使用简体中文；多语言语言包将在后续版本开放。</p>
+        <label class="cs-radio" data-i18n-skip><input type="radio" name="csLanguage" value="zh-CN" checked> 中文（简体）</label>
+        <label class="cs-radio" data-i18n-skip><input type="radio" name="csLanguage" value="en"> English</label>
+        <p class="cs-note" id="csLanguageNote">选择界面语言，切换后立即生效。</p>
         <button type="button" class="cs-restart" id="csRestart" hidden>重启以套用</button>
       </section>
       <section class="cs-pane" data-cs-pane="notifications" hidden>
@@ -1125,7 +927,7 @@
             <input type="number" id="csGroupActCustomInput" min="0" max="999" step="1" value="8">
             <button type="button" class="group-activity-apply" id="csGroupActCustomSave">保存</button>
           </div>
-          <p class="group-activity-hint" id="csGroupActHint">全员自由思考插嘴，气氛拉满！⚠ Token 消耗最高。</p>
+          <p class="group-activity-hint" id="csGroupActHint">全员自由思考插嘴，气氛拉满（注意：Token 消耗最高）。</p>
           <p class="cs-note" id="csGroupActStatus" role="status"></p>
         </div>
         <p class="cs-note">此项作为全部群聊的默认活跃挡位，推荐「日常」；「狂欢」最热闹但 Token 消耗最高。你也可以在任意群右侧详情抽屉里为单个群单独覆写。自定义设为 0 表示静默，大于群人数时允许群友多轮自由接梗，直到达到上限或你插话打断。</p>
@@ -1146,40 +948,40 @@
     <header class="pwb-head">
       <div>
         <h2 id="publicWorkbenchTitle">扩展中枢</h2>
-        <p class="pwb-sub">角色共享的技能库、插件扩展、模型路由与工作台配置</p>
+        <p class="pwb-sub">共享技能库、插件扩展、模型路由与原生工作区配置</p>
       </div>
       <button type="button" class="pwb-close" id="publicWorkbenchClose">关闭</button>
     </header>
     <div class="pwb-sections">
       <section class="pwb-group">
-        <h3>技能与模型</h3>
+        <h3>常用</h3>
         <div class="pwb-grid">
+          <button type="button" class="pwb-card" id="sharedWorkModelsBtn"><strong>模型路由</strong><span>配置内置 API 主模型、协办路由与推理策略</span></button>
+          <button type="button" class="pwb-card" id="sharedStudioWorkstationsBtn"><strong>CLI 引擎与分工</strong><span>本机 Code CLI 自动探测、版本状态与分工配置</span></button>
           <button type="button" class="pwb-card" id="sharedSkillsBtn"><strong>技能库</strong><span>共享工作流技能与按需检索</span></button>
           <button type="button" class="pwb-card" id="sharedPluginsBtn"><strong>插件扩展</strong><span>内置与本地扩展插件管理及授权</span></button>
-          <button type="button" class="pwb-card" id="workGitHubBtn"><strong>GitHub 连接</strong><span>查看工位账号与目标仓库</span></button>
-          <button type="button" class="pwb-card" id="sharedWorkModelsBtn"><strong>模型路由</strong><span>配置主模型、协办模型与深度推理策略</span></button>
-          <button type="button" class="pwb-card" id="sharedCapabilityStatusBtn"><strong>系统诊断</strong><span>检查运行环境、接口连通与沙盒状态</span></button>
+          <button type="button" class="pwb-card" id="sharedTaskTemplatesBtn"><strong>任务模板</strong><span>一键套用常用项目模板与起手框架</span></button>
         </div>
       </section>
       <section class="pwb-group">
-        <h3>工作台与环境</h3>
+        <h3>连接与自动化</h3>
         <div class="pwb-grid">
-          <button type="button" class="pwb-card" id="sharedTaskTemplatesBtn"><strong>任务模板</strong><span>一键套用常用项目模板与起手框架</span></button>
-          <button type="button" class="pwb-card" id="sharedSoftwareBtn"><strong>沙盒桌面</strong><span>查看共享软件工具链与隔离 Linux 桌面</span></button>
-          <button type="button" class="pwb-card" id="sharedStudioWorkstationsBtn"><strong>CLI 引擎与分工</strong><span>外部 CLI 工具探测与角色分工能力卡</span></button>
-          <button type="button" class="pwb-card" id="sharedApplicationsBtn"><strong>外部服务桥接</strong><span>连接绘图、渲染与本机外部服务</span></button>
+          <button type="button" class="pwb-card" id="sharedQqBridgeBtn"><strong>QQ / TIM 通道</strong><span>让伙伴通过 QQ 或 TIM 收发消息</span></button>
+          <button type="button" class="pwb-card" id="workGitHubBtn"><strong>GitHub 连接</strong><span>管理 GitHub 账号与目标仓库连接</span></button>
+          <button type="button" class="pwb-card" id="sharedApplicationsBtn"><strong>外部服务桥接</strong><span>连接本机与外部绘图、渲染及工具服务</span></button>
           <button type="button" class="pwb-card" id="sharedProactiveRemindersBtn"><strong>定时与主动提醒</strong><span>按时间或事件触发的后台自动提醒</span></button>
         </div>
       </section>
-      <section class="pwb-group">
-        <h3>资料库与归档</h3>
+      <details class="pwb-group pwb-more">
+        <summary><h3>更多工具</h3><span class="pwb-more-hint">素材库、经验笔记、存储清理、系统诊断与备份</span></summary>
         <div class="pwb-grid">
           <button type="button" class="pwb-card" id="sharedAttachmentLibraryBtn"><strong>共享素材库</strong><span>统一管理与检索对话附件及生成成品</span></button>
           <button type="button" class="pwb-card" id="sharedSkillLearningBtn"><strong>经验笔记</strong><span>沉淀实战踩坑记录与最佳实践</span></button>
           <button type="button" class="pwb-card" id="sharedStorageCleanupBtn"><strong>存储清理</strong><span>扫描并安全释放旧版本包、缓存与过期任务</span></button>
+          <button type="button" class="pwb-card" id="sharedCapabilityStatusBtn"><strong>系统诊断</strong><span>检查 Windows 原生工作区、内置浏览器与引擎状态</span></button>
           <button type="button" class="pwb-card" id="conversationArchiveBtn" hidden><strong>数据备份与迁移</strong><span>导出或迁移完整角色数据与群聊记录</span></button>
         </div>
-      </section>
+      </details>
     </div>
   </dialog>
 
@@ -1223,7 +1025,8 @@
     </div>
   </dialog>
 
-  <script defer src="/dimension-ui/tarot-holo.js?v=3d6612c896"></script>
-  <script id="dimensionAppEntry" type="module" src="/dimension-ui/app.js?v=b188f2af2e"></script>
+  <script defer src="/dimension-ui/tarot-holo.js?v=b81e64df53"></script>
+  <script defer src="/dimension-ui/ui-refresh.js?v=836e99f844"></script>
+  <script id="dimensionAppEntry" type="module" src="/dimension-ui/app.js?v=962c4fe6ea"></script>
 </body>
 </html>

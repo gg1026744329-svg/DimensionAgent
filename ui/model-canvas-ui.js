@@ -1,28 +1,74 @@
 import { arrangeModels, effortLevels, effortSlider, modelChoice } from './model-catalog-view.js';
 import { CLI_ORDER, cliOptions } from './cli-engine-catalog.js';
+import { svgIcon } from './ui-icons.js';
 
 // Right-side Hand-Journal Bookmark Tab: Model Canvas (UE Blueprint + Circuit Loop + Edge-Attachment)
 // Pure native ES Module: HTML node chips + SVG cubic Bezier wires + live junction dots + real-time execution view.
+
+const MC_SVG_PATHS = {
+  play: '<path d="M5.25 3.5 12.25 8 5.25 12.5V3.5Z"/>',
+  stop: '<rect x="4" y="4" width="8" height="8" rx="1.25"/>',
+  pause: '<path d="M5.75 3.5v9M10.25 3.5v9"/>',
+  bolt: '<path d="M9 2 3.75 9h4L7 14l5.25-7h-4L9 2Z"/>',
+  scissors: '<circle cx="4.75" cy="4.75" r="1.75"/><circle cx="4.75" cy="11.25" r="1.75"/><path d="m6.2 5.9 7 4.6M13.2 5.5 6.2 10.1"/>',
+  globe: '<circle cx="8" cy="8" r="5.75"/><path d="M2.5 8h11M8 2.25c1.7 1.65 2.55 3.57 2.55 5.75S9.7 12.1 8 13.75C6.3 12.1 5.45 10.18 5.45 8S6.3 3.9 8 2.25Z"/>',
+  search: '<circle cx="7.25" cy="7.25" r="4.5"/><path d="m10.6 10.6 3.15 3.15"/>',
+  lock: '<rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5.25a2.5 2.5 0 0 1 5 0V7"/>',
+  blueprint: '<rect x="2.25" y="2.75" width="4.25" height="4.25" rx="1"/><rect x="9.5" y="9" width="4.25" height="4.25" rx="1"/><path d="M6.5 4.9h2.25a1.5 1.5 0 0 1 1.5 1.5V9"/>',
+  branch: '<circle cx="4.5" cy="4" r="1.5"/><circle cx="11.5" cy="4" r="1.5"/><circle cx="8" cy="12" r="1.5"/><path d="M4.5 5.5v1.25A2.25 2.25 0 0 0 6.75 9h2.5a2.25 2.25 0 0 0 2.25-2.25V5.5M8 9v1.5"/>',
+  toggle: '<rect x="2" y="4.75" width="12" height="6.5" rx="3.25"/><circle cx="10.75" cy="8" r="1.75"/>',
+  persona: '<circle cx="8" cy="5.25" r="2.5"/><path d="M3.25 13.25a4.75 4.75 0 0 1 9.5 0"/>',
+  close: '<path d="m4.25 4.25 7.5 7.5m0-7.5-7.5 7.5"/>',
+  loop: '<path d="M12.75 8a4.75 4.75 0 1 1-1.25-3.2"/><path d="M13 2.75v2.5h-2.5"/>',
+  settings: '<circle cx="8" cy="8" r="2.2"/><path d="M8 2v1.4M8 12.6V14M2 8h1.4M12.6 8H14M3.75 3.75l1 1M11.25 11.25l1 1M12.25 3.75l-1 1M4.75 11.25l-1 1"/>',
+  copy: '<rect x="5.5" y="5.5" width="7.75" height="7.75" rx="1.4"/><path d="M3.5 10.5H3a1.25 1.25 0 0 1-1.25-1.25V3A1.25 1.25 0 0 1 3 1.75h6.25A1.25 1.25 0 0 1 10.5 3v.5"/>',
+  trash: '<path d="M2.75 4.25h10.5M6 4.25V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.25M4.25 4.25l.6 8.2a1.25 1.25 0 0 0 1.25 1.15h3.8a1.25 1.25 0 0 0 1.25-1.15l.6-8.2"/>',
+  center: '<circle cx="8" cy="8" r="4.5"/><circle cx="8" cy="8" r="1.25" fill="currentColor"/>',
+  undo: '<path d="M4.5 6.25H10a3.25 3.25 0 1 1 0 6.5H6.5"/><path d="M6.75 3.75 4.25 6.25l2.5 2.5"/>',
+  redo: '<path d="M11.5 6.25H6a3.25 3.25 0 1 0 0 6.5h3.5"/><path d="M9.25 3.75 11.75 6.25l-2.5 2.5"/>',
+  chevronUp: '<path d="m3.75 9.75 4.25-4.25 4.25 4.25"/>',
+  dot: '<circle cx="8" cy="8" r="3" fill="currentColor" stroke="none"/>',
+  circle: '<circle cx="8" cy="8" r="4.25"/>',
+};
+
+function mcSvgIcon(name, size = 12) {
+  const body = MC_SVG_PATHS[name];
+  if (!body) return svgIcon(name, size);
+  return `<svg class="ui-svg-icon" width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
+}
+
+function setIconLabel(target, iconName, text, size = 12) {
+  target.replaceChildren();
+  if (iconName) {
+    const ico = document.createElement('span');
+    ico.className = 'ui-icon-wrap';
+    ico.setAttribute('aria-hidden', 'true');
+    ico.innerHTML = mcSvgIcon(iconName, size);
+    target.append(ico, document.createTextNode(' '));
+  }
+  target.append(document.createTextNode(String(text ?? '')));
+  return target;
+}
 
 const NODE_W = 216;
 const NODE_H_DEFAULT = 96;
 
 const NODE_TYPE_META = {
-  input:         { label: '开始任务', short: '开始', tone: 'input',    icon: '▶' },
-  action:        { label: '执行动作', short: '动作', tone: 'action',   icon: '⚡' },
-  reference:     { label: '读取资料', short: '资料', tone: 'ref',      icon: '📄' },
-  agent:         { label: '让伙伴处理', short: '伙伴', tone: 'agent',  icon: '✦' },
-  compress:      { label: '提炼整理', short: '整理', tone: 'compress', icon: '✂' },
-  gate:          { label: '确认与检查', short: '确认', tone: 'gate',   icon: '✔' },
-  function_call: { label: '组合步骤', short: '组合', tone: 'func',     icon: '📦' },
+  input:         { label: '开始任务', short: '开始', tone: 'input',    icon: 'play' },
+  action:        { label: '执行动作', short: '动作', tone: 'action',   icon: 'bolt' },
+  reference:     { label: '读取资料', short: '资料', tone: 'ref',      icon: 'file' },
+  agent:         { label: '让伙伴处理', short: '伙伴', tone: 'agent',  icon: 'sparkles' },
+  compress:      { label: '提炼整理', short: '整理', tone: 'compress', icon: 'scissors' },
+  gate:          { label: '确认与检查', short: '确认', tone: 'gate',   icon: 'check' },
+  function_call: { label: '组合步骤', short: '组合', tone: 'func',     icon: 'box' },
 };
 
 const ACTION_KIND_META = {
-  open_app:    { label: '打开软件 / 文件夹', icon: '⚡', targetLbl: '软件名、文件或文件夹路径（留空打开当前项目目录）', placeholder: '例如：notepad.exe 或 L:\\MyProject' },
-  open_url:    { label: '打开网页',         icon: '🌐', targetLbl: '要打开的网址', placeholder: '例如：https://github.com 或 localhost:5173' },
-  read_file:   { label: '读取文件 / 目录',   icon: '📂', targetLbl: '文件或目录路径（留空自动读取当前项目目录）', placeholder: '例如：README.md 或 L:\\Docs\\notes.txt' },
-  fetch_url:   { label: '获取网页 / 接口信息', icon: '🔍', targetLbl: '要读取信息的网页或接口地址', placeholder: '例如：https://example.com/status' },
-  run_command: { label: '运行命令 / 脚本',   icon: '💻', targetLbl: '要运行的命令行（支持 {{input}} 变量）', placeholder: '例如：git status --short 或 python script.py' },
+  open_app:    { label: '打开软件 / 文件夹', icon: 'bolt',       targetLbl: '软件名、文件或文件夹路径（留空打开当前项目目录）', placeholder: '例如：notepad.exe 或 L:\\MyProject' },
+  open_url:    { label: '打开网页',         icon: 'globe',      targetLbl: '要打开的网址', placeholder: '例如：https://github.com 或 localhost:5173' },
+  read_file:   { label: '读取文件 / 目录',   icon: 'folderOpen', targetLbl: '文件或目录路径（留空自动读取当前项目目录）', placeholder: '例如：README.md 或 L:\\Docs\\notes.txt' },
+  fetch_url:   { label: '获取网页 / 接口信息', icon: 'search',   targetLbl: '要读取信息的网页或接口地址', placeholder: '例如：https://example.com/status' },
+  run_command: { label: '运行命令 / 脚本',   icon: 'terminal',   targetLbl: '要运行的命令行（支持 {{input}} 变量）', placeholder: '例如：git status --short 或 python script.py' },
 };
 
 const LOGIC_OP_OPTIONS = [
@@ -218,9 +264,9 @@ export function createModelCanvasPane({
   const btnCollapse = el('button', 'mc-btn is-blueprint', '封装函数');
   btnCollapse.type = 'button'; btnCollapse.title = '把选中的多个步骤打包成一个常用组合，以后一键重复使用';
   btnCollapse.disabled = true;
-  const btnRunToggle = el('button', 'mc-btn is-primary', '▶ 运行');
+  const btnRunToggle = setIconLabel(el('button', 'mc-btn is-primary'), 'play', '运行', 12);
   btnRunToggle.type = 'button';
-  const btnCancelRun = el('button', 'mc-btn is-danger', '■ 停止');
+  const btnCancelRun = setIconLabel(el('button', 'mc-btn is-danger'), 'stop', '停止', 11);
   btnCancelRun.type = 'button'; btnCancelRun.hidden = true;
   const btnClose = el('button', 'work-dock-close', '收起');
   btnClose.type = 'button'; btnClose.title = '收起右侧工作区';
@@ -426,7 +472,7 @@ export function createModelCanvasPane({
     if (curDone && !linkedWork.readyToStart) {
       const ok = curRun.status === 'completed';
       info.append(
-        el('span', `mc-work-link-badge${ok ? ' is-live' : ''}`, ok ? '✓ 蓝图已完成交付' : '○ 蓝图已结束'),
+        setIconLabel(el('span', `mc-work-link-badge${ok ? ' is-live' : ''}`), ok ? 'check' : 'circle', ok ? '蓝图已完成交付' : '蓝图已结束', 12),
         el('span', 'mc-work-link-text', ok
           ? '执行成果已回流到左侧工坊会话，可继续微调后再次运行或另存模板'
           : (curRun.error || '可调整节点或连线后重新运行'))
@@ -436,14 +482,14 @@ export function createModelCanvasPane({
     }
     if (isExec) {
       info.append(
-        el('span', 'mc-work-link-badge is-live', '⚡ 协同蓝图运行中'),
+        setIconLabel(el('span', 'mc-work-link-badge is-live'), 'bolt', '协同蓝图运行中', 12),
         el('span', 'mc-work-link-text', '正在实时同步步骤进度与产出到左侧工坊会话')
       );
       workLinkBar.append(info);
       return;
     }
     info.append(
-      el('span', 'mc-work-link-badge', '📐 协同蓝图'),
+      setIconLabel(el('span', 'mc-work-link-badge'), 'blueprint', '协同蓝图', 12),
       el('span', 'mc-work-link-text', dirty
         ? '已修改 Bot / 模型或连线（开工时将自动保存并按此蓝图执行）'
         : '点任意节点可直接改 Bot / 模型 / CLI，或拖线改流向')
@@ -451,14 +497,14 @@ export function createModelCanvasPane({
     workLinkBar.append(info);
     if (linkedWork.manualAssignment && linkedWork.readyToStart) {
       for (const n of graph.nodes.filter(n=>n.type==='agent')) {
-        const pick = el('button','mc-btn',(n.assignmentLocked?'🔒 ':'')+(n.title || n.id));
+        const pick = setIconLabel(el('button', 'mc-btn'), n.assignmentLocked ? 'lock' : '', n.title || n.id, 11);
         pick.type='button';
         pick.onclick=()=>{selectedNodeIds.clear(); selectedNodeIds.add(n.id); selectedEdgeId=null; inspectorOpen=true; renderAll();};
         workLinkBar.append(pick);
       }
     }
     if (linkedWork.readyToStart && typeof linkedWork.onExecute === 'function') {
-      const goBtn = el('button', 'mc-btn is-run mc-work-link-go', dirty ? '▶ 保存并按蓝图开工' : '▶ 按当前蓝图开工');
+      const goBtn = setIconLabel(el('button', 'mc-btn is-run mc-work-link-go'), 'play', dirty ? '保存并按蓝图开工' : '按当前蓝图开工', 12);
       goBtn.type = 'button';
       goBtn.disabled = starting;
       goBtn.onclick = () => void startCircuitRun('');
@@ -933,10 +979,18 @@ export function createModelCanvasPane({
     crumbBar.replaceChildren();
     if (navStack.length > 1) {
       for (let i = 0; i < navStack.length; i++) {
-        if (i > 0) crumbBar.append(el('span', 'mc-crumb-sep', '▸'));
+        if (i > 0) {
+          const sep = el('span', 'mc-crumb-sep');
+          sep.innerHTML = svgIcon('chevronRight', 11);
+          crumbBar.append(sep);
+        }
         const item = navStack[i];
-        const b = el('button', `mc-crumb-btn${i === navStack.length - 1 ? ' is-cur' : ''}`,
-          `${item.kind === 'function' ? '📦 ' : ''}${item.name}`);
+        const b = setIconLabel(
+          el('button', `mc-crumb-btn${i === navStack.length - 1 ? ' is-cur' : ''}`),
+          item.kind === 'function' ? 'box' : '',
+          item.name,
+          12
+        );
         b.type = 'button';
         b.onclick = async () => {
           if (i === navStack.length - 1 || !await mayLeaveGraph()) return;
@@ -965,7 +1019,7 @@ export function createModelCanvasPane({
       for (const c of (library.canvases || [])) {
         const opt = document.createElement('option');
         opt.value = c.id;
-        opt.textContent = `${c.builtin ? '✦ ' : ''}${c.name}`;
+        opt.textContent = `${c.builtin ? '[内置] ' : ''}${c.name}`;
         grpC.append(opt);
       }
       tplSelect.append(grpC);
@@ -976,7 +1030,7 @@ export function createModelCanvasPane({
         for (const f of library.functions) {
           const opt = document.createElement('option');
           opt.value = f.id;
-          opt.textContent = `📦 ${f.name}`;
+          opt.textContent = f.name;
           grpF.append(opt);
         }
         tplSelect.append(grpF);
@@ -995,7 +1049,7 @@ export function createModelCanvasPane({
 
   const renderAddMenu = () => {
     addMenu.replaceChildren();
-    addMenu.append(el('div', 'mc-add-sec', '⚡ 常用自动化动作'));
+    addMenu.append(setIconLabel(el('div', 'mc-add-sec'), 'bolt', '常用自动化动作', 11));
     const actionItems = [
       { type: 'action', actionKind: 'open_app', title: '打开软件 / 文件夹', desc: '启动本机软件、打开文档或项目文件夹' },
       { type: 'action', actionKind: 'open_url', title: '打开网页', desc: '打开指定网站或本地预览链接' },
@@ -1008,7 +1062,7 @@ export function createModelCanvasPane({
       const row = el('button', 'mc-add-item');
       row.type = 'button';
       const ico = it.actionKind ? ACTION_KIND_META[it.actionKind].icon : NODE_TYPE_META[it.type].icon;
-      row.append(el('strong', '', `${ico} ${it.title}`), el('span', '', it.desc));
+      row.append(setIconLabel(el('strong', ''), ico, it.title, 12), el('span', '', it.desc));
       row.onclick = () => {
         addNodeToCanvas(it.type, it.actionKind ? { actionKind: it.actionKind, title: it.title } : {});
         addMenu.hidden = true;
@@ -1016,7 +1070,7 @@ export function createModelCanvasPane({
       addMenu.append(row);
     }
 
-    addMenu.append(el('div', 'mc-add-sec', '🔀 布尔与逻辑条件'));
+    addMenu.append(setIconLabel(el('div', 'mc-add-sec'), 'branch', '布尔与逻辑条件', 11));
     const logicItems = [
       { type: 'gate', gateMode: 'bool_switch', boolSource: 'fixed', boolValue: true, title: '布尔值（真 / 假）', desc: '固定开关真/假，或自动判断上游真假（支持取反）' },
       { type: 'gate', gateMode: 'logic_and', conditionRules: [{ op: 'not_empty', value: '' }, { op: 'is_true', value: '' }], title: '和 / 且条件 (AND)', desc: '全部条件或所有上游都满足才继续，否则走备用/重做' },
@@ -1025,8 +1079,10 @@ export function createModelCanvasPane({
     for (const it of logicItems) {
       const row = el('button', 'mc-add-item');
       row.type = 'button';
-      const ico = it.gateMode === 'bool_switch' ? '🔘' : it.gateMode === 'logic_and' ? '∧' : '∨';
-      row.append(el('strong', '', `${ico} ${it.title}`), el('span', '', it.desc));
+      const strong = el('strong', '');
+      if (it.gateMode === 'bool_switch') setIconLabel(strong, 'toggle', it.title, 12);
+      else strong.textContent = `${it.gateMode === 'logic_and' ? '∧' : '∨'} ${it.title}`;
+      row.append(strong, el('span', '', it.desc));
       row.onclick = () => {
         addNodeToCanvas('gate', {
           title: it.title,
@@ -1041,9 +1097,9 @@ export function createModelCanvasPane({
       addMenu.append(row);
     }
 
-    addMenu.append(el('div', 'mc-add-sec', '✦ AI 伙伴与流程控制'));
+    addMenu.append(setIconLabel(el('div', 'mc-add-sec'), 'sparkles', 'AI 引擎节点与流程控制', 11));
     const flowItems = [
-      { type: 'agent', title: '让伙伴处理', desc: '选用常驻伙伴或新建临时角色 · 支持模型 / 沙盒 CLI' },
+      { type: 'agent', title: 'AI 模型 / CLI 步骤', desc: '纯 API / 原生 CLI 引擎直驱，或可选角色人设拓展' },
       { type: 'compress', title: '提炼整理信息', desc: '把前面内容提炼成精简要点或交接单，不爆上下文' },
       { type: 'gate', title: '等我确认 / 自动检查', desc: '停下来等我点通过/重做，或按关键词自动返工' },
       { type: 'gate', title: '最终验收', desc: '每个直接上游须在末行给出通过结论；返工用尽后停止交付', preset: {title:'最终验收', gateMode:'auto_condition', requirePass:true} },
@@ -1052,7 +1108,7 @@ export function createModelCanvasPane({
     for (const it of flowItems) {
       const row = el('button', 'mc-add-item');
       row.type = 'button';
-      row.append(el('strong', '', `${NODE_TYPE_META[it.type].icon} ${it.title}`), el('span', '', it.desc));
+      row.append(setIconLabel(el('strong', ''), NODE_TYPE_META[it.type].icon, it.title, 12), el('span', '', it.desc));
       row.onclick = () => {
         addNodeToCanvas(it.type, it.preset);
         addMenu.hidden = true;
@@ -1065,7 +1121,7 @@ export function createModelCanvasPane({
         if (graph?.kind === 'function' && fn.id === graph.id) continue;
         const row = el('button', 'mc-add-item is-fn');
         row.type = 'button';
-        row.append(el('strong', '', `📦 ${fn.name}`), el('span', '', fn.description || `包含 ${(fn.nodes || []).length} 个内部步骤 · 双击可展开查看`));
+        row.append(setIconLabel(el('strong', ''), 'box', fn.name, 12), el('span', '', fn.description || `包含 ${(fn.nodes || []).length} 个内部步骤 · 双击可展开查看`));
         row.onclick = () => {
           addNodeToCanvas('function_call', { functionId: fn.id, title: fn.name });
           addMenu.hidden = true;
@@ -1088,8 +1144,8 @@ export function createModelCanvasPane({
       title: extra.title || NODE_TYPE_META[type]?.label || '新步骤',
       x: hasExactPos ? Math.max(20, Math.round(extra.x / 8) * 8) : Math.max(40, cx + jitter),
       y: hasExactPos ? Math.max(20, Math.round(extra.y / 8) * 8) : Math.max(40, cy + jitter),
-      botMode: 'existing',
-      botId: getActiveBotId?.() || (getBots?.()?.[0]?.id || 'ai-claude'),
+      botMode: extra.botMode || 'none',
+      botId: extra.botMode === 'existing' ? (extra.botId || getActiveBotId?.() || (getBots?.()?.[0]?.id || 'ai-claude')) : '',
       inlineName: '',
       inlinePersona: '',
       engineKind: 'api',
@@ -1399,14 +1455,20 @@ export function createModelCanvasPane({
     markDirty();
     renderAll();
     requestAnimationFrame(() => fitViewport());
-    notify('✨ 已自动整理蓝图排版（可 Ctrl+Z 撤回）');
+    notify('已自动整理蓝图排版（可 Ctrl+Z 撤回）');
   };
 
   const renderRunChrome = () => {
     const curRun = getRunForCurrentGraph();
     const running = Boolean(curRun && (curRun.status === 'running' || curRun.status === 'waiting_approval'));
     btnCancelRun.hidden = !running;
-    btnRunToggle.textContent = showRunBar ? '收起运行栏' : (running ? '● 运行中' : '▶ 运行');
+    if (showRunBar) {
+      btnRunToggle.textContent = '收起运行栏';
+    } else if (running) {
+      setIconLabel(btnRunToggle, 'dot', '运行中', 11);
+    } else {
+      setIconLabel(btnRunToggle, 'play', '运行', 12);
+    }
 
     // Render Run Input & Status Bar
     runBar.replaceChildren();
@@ -1437,7 +1499,9 @@ export function createModelCanvasPane({
         }
       };
 
-      const goBtn = el('button', 'mc-btn is-primary', running ? '流程执行中…' : '▶ 开始执行');
+      const goBtn = running
+        ? el('button', 'mc-btn is-primary', '流程执行中…')
+        : setIconLabel(el('button', 'mc-btn is-primary'), 'play', '开始执行', 12);
       goBtn.type = 'button';
       goBtn.disabled = Boolean(running) || starting;
       goBtn.onclick = () => void startCircuitRun(inp.value);
@@ -1449,18 +1513,20 @@ export function createModelCanvasPane({
         const stRow = el('div', 'mc-run-status');
         const badge = el('span', `mc-run-badge is-${curRun.status}`);
         const mapLabel = {
-          running: '▶ 执行中',
-          waiting_approval: '⏸ 等待确认',
-          completed: '✔ 已完成',
-          failed: '✖ 执行失败',
-          cancelled: '○ 已停止',
+          running: ['play', '执行中'],
+          waiting_approval: ['pause', '等待确认'],
+          completed: ['check', '已完成'],
+          failed: ['close', '执行失败'],
+          cancelled: ['circle', '已停止'],
         };
-        badge.textContent = mapLabel[curRun.status] || curRun.status;
+        const mapped = mapLabel[curRun.status];
+        if (mapped) setIconLabel(badge, mapped[0], mapped[1], 11);
+        else badge.textContent = curRun.status;
         let lastLog = (curRun.logs || []).slice(-1)[0] || '';
         if (!curRun.error && lastLog) {
           lastLog = lastLog
-            .replace(/^(⏸\s*)?(等待人工审批|等待确认)\s*[:：]?\s*/, '')
-            .replace(/^▶\s*节点启动\s*[:：]?\s*/, '正在执行 ')
+            .replace(/^(\u23F8\s*)?(等待人工审批|等待确认)\s*[:：]?\s*/, '')
+            .replace(/^\u25B6\s*节点启动\s*[:：]?\s*/, '正在执行 ')
             .trim();
         }
         const logTxt = el('span', 'mc-run-log-tail', curRun.error || lastLog);
@@ -1487,7 +1553,12 @@ export function createModelCanvasPane({
       approvalBanner.replaceChildren();
       const head = el('div', 'mc-apv-head');
       const headRight = el('div', 'mc-apv-head-right');
-      const toggleApvBtn = el('button', 'mc-apv-toggle', approvalCollapsed ? '▴ 展开确认' : '▾ 暂收看图');
+      const toggleApvBtn = setIconLabel(
+        el('button', 'mc-apv-toggle'),
+        approvalCollapsed ? 'chevronUp' : 'chevronDown',
+        approvalCollapsed ? '展开确认' : '暂收看图',
+        11
+      );
       toggleApvBtn.type = 'button';
       toggleApvBtn.onclick = () => {
         approvalCollapsed = !approvalCollapsed;
@@ -1498,7 +1569,7 @@ export function createModelCanvasPane({
         toggleApvBtn
       );
       head.append(
-        el('strong', '', `✔ 等待你的确认：${gate.title}${gate.framePrefix ? '（组合步骤内）' : ''}`),
+        setIconLabel(el('strong', ''), 'check', `等待你的确认：${gate.title}${gate.framePrefix ? '（组合步骤内）' : ''}`, 12),
         headRight
       );
       approvalBanner.append(head);
@@ -1514,10 +1585,10 @@ export function createModelCanvasPane({
         const noteInp = el('input', 'mc-apv-input');
         noteInp.type = 'text';
         noteInp.placeholder = '可选填补充说明，或不满意时写下修改意见…';
-        const passBtn = el('button', 'mc-btn is-pass', '✓ 通过继续');
+        const passBtn = setIconLabel(el('button', 'mc-btn is-pass'), 'check', '通过继续', 12);
         passBtn.type = 'button';
         passBtn.onclick = () => void submitGateDecision(gate.key, true, noteInp.value);
-        const rejectBtn = el('button', 'mc-btn is-loop', '↻ 不满意重做');
+        const rejectBtn = setIconLabel(el('button', 'mc-btn is-loop'), 'loop', '不满意重做', 12);
         rejectBtn.type = 'button';
         rejectBtn.onclick = () => void submitGateDecision(gate.key, false, noteInp.value || '请按要求修改重做');
         ctrl.append(noteInp, rejectBtn, passBtn);
@@ -1613,8 +1684,8 @@ export function createModelCanvasPane({
       const loopCnt = isBackLoop ? getEdgeLoopCount(e.id) : 0;
       const fromN = graph.nodes.find(x => x.id === e.fromNodeId);
       const pillText = isBackLoop
-        ? (loopCnt > 0 ? `↻ ${loopCnt}/${fromN?.maxIterations || 3}` : (e.label ? `↻ ${e.label}` : '↻ 重做'))
-        : (isLoop ? (e.label || '✗ 不满足') : (e.label || ''));
+        ? (loopCnt > 0 ? `重做 ${loopCnt}/${fromN?.maxIterations || 3}` : (e.label ? `重做 · ${e.label}` : '重做'))
+        : (isLoop ? (e.label || '不满足') : (e.label || ''));
       const showPill = Boolean(pillText) && (isLoop || isSupp || isSel || spanDist >= 72);
       if (showPill) {
         const fo = svgEl('foreignObject', {
@@ -1712,14 +1783,23 @@ export function createModelCanvasPane({
       const fn = (library.functions || []).find(f => f.id === n.functionId);
       return fn ? `双击展开 · 含 ${(fn.nodes || []).length} 个子步骤` : '未选择组合步骤';
     }
-    // Agent node
+    // Agent node: 纯模型/CLI 引擎直驱（botMode === 'none'）或人设拓展（existing / inline）
     const bots = getBots?.() || [];
-    const roleLabel = n.botMode === 'inline'
-      ? `临时:${n.inlineName || '未命名'}`
-      : (bots.find(b => b.id === n.botId)?.name || n.botId || '未选伙伴');
+    const effectiveMode = (n.botMode === 'none' || n.botMode === 'inline' || n.botMode === 'existing')
+      ? n.botMode
+      : (n.botId ? 'existing' : 'none');
+    const cliModelTail = n.cliModelSource === 'native'
+      ? (n.cliNativeModel ? ` / ${n.cliNativeModel}` : '')
+      : (n.model ? ` / ${n.model}` : '');
     const engLabel = n.engineKind === 'cli'
-      ? `CLI:${n.cliEngineId || 'auto'}`
+      ? `CLI:${n.cliEngineId || 'auto'}${cliModelTail}`
       : (n.model || '维度 API');
+    if (effectiveMode === 'none') {
+      return engLabel === '维度 API' ? '纯模型驱动 · 默认 API' : `纯模型 · ${engLabel}`;
+    }
+    const roleLabel = effectiveMode === 'inline'
+      ? `人设拓展 · 临时:${n.inlineName || '未命名'}`
+      : `人设拓展 · ${bots.find(b => b.id === n.botId)?.name || n.botId || '未选伙伴'}`;
     return `${roleLabel} · ${engLabel}`;
   };
 
@@ -1750,16 +1830,31 @@ export function createModelCanvasPane({
 
       // Header bar
       const head = el('div', 'mc-node-head');
-      let badgeText = `${meta.icon} ${meta.short}`;
-      if (n.type === 'action') {
-        const ai = ACTION_KIND_META[n.actionKind || 'read_file']?.icon || meta.icon;
-        badgeText = `${ai} ${meta.short}`;
+      let badgeIcon = meta.icon;
+      let badgeLabel = meta.short;
+      if (n.type === 'agent') {
+        const effectiveMode = (n.botMode === 'none' || n.botMode === 'inline' || n.botMode === 'existing')
+          ? n.botMode
+          : (n.botId ? 'existing' : 'none');
+        if (effectiveMode === 'none') {
+          badgeIcon = n.engineKind === 'cli' ? 'terminal' : 'bolt';
+          badgeLabel = n.engineKind === 'cli' ? '原生 CLI' : '纯模型驱动';
+        } else if (effectiveMode === 'inline') {
+          badgeIcon = 'persona';
+          badgeLabel = '人设拓展·临时';
+        } else {
+          badgeIcon = 'persona';
+          badgeLabel = '人设拓展';
+        }
+      } else if (n.type === 'action') {
+        badgeIcon = ACTION_KIND_META[n.actionKind || 'read_file']?.icon || meta.icon;
+        badgeLabel = meta.short;
       } else if (n.type === 'gate') {
-        if (n.gateMode === 'bool_switch') badgeText = '🔘 布尔';
-        else if (n.gateMode === 'logic_and') badgeText = '∧ 和/AND';
-        else if (n.gateMode === 'logic_or') badgeText = '∨ 或/OR';
+        if (n.gateMode === 'bool_switch') { badgeIcon = 'toggle'; badgeLabel = '布尔'; }
+        else if (n.gateMode === 'logic_and') { badgeIcon = ''; badgeLabel = '∧ 和/AND'; }
+        else if (n.gateMode === 'logic_or') { badgeIcon = ''; badgeLabel = '∨ 或/OR'; }
       }
-      const badge = el('span', 'mc-node-badge', badgeText);
+      const badge = setIconLabel(el('span', 'mc-node-badge'), badgeIcon, badgeLabel, 11);
       const title = el('span', 'mc-node-title', n.title || meta.label);
       head.append(badge, title);
       if (rs && rs.iteration > 1) {
@@ -1795,12 +1890,14 @@ export function createModelCanvasPane({
 
       // Output Ports (right side)
       if (n.type === 'gate') {
-        const passPort = el('button', 'mc-port is-out is-pass', '✓');
+        const passPort = el('button', 'mc-port is-out is-pass');
+        passPort.innerHTML = svgIcon('check', 10);
         passPort.type = 'button';
         passPort.title = isLogicNode ? '满足条件（真 True）时走这条路' : '通过确认后继续下一步';
         passPort.addEventListener('pointerdown', ev => startWireDrag(ev, n.id, 'pass'));
 
-        const loopPort = el('button', 'mc-port is-out is-loop', isLogicNode ? '✗' : '↻');
+        const loopPort = el('button', 'mc-port is-out is-loop');
+        loopPort.innerHTML = mcSvgIcon(isLogicNode ? 'close' : 'loop', 10);
         loopPort.type = 'button';
         loopPort.title = isLogicNode
           ? '不满足条件（假 False）时：连到下游走备用分支，或连回上游重做'
@@ -1978,7 +2075,7 @@ export function createModelCanvasPane({
         const dstName = he?.targetKind === 'node'
           ? (graph.nodes.find(x => x.id === he.targetId)?.title || he.targetId)
           : '连线';
-        wireToast.textContent = `● 松手附着到「${srcName} → ${dstName}」连线，作为「${srcName}」的并行补充信息`;
+        wireToast.textContent = `松手附着到「${srcName} → ${dstName}」连线，作为「${srcName}」的并行补充信息`;
         wireToast.hidden = false;
       } else if (wireDrag.hoverNodeId) {
         const tn = graph.nodes.find(x => x.id === wireDrag.hoverNodeId);
@@ -2077,7 +2174,7 @@ export function createModelCanvasPane({
       if (!edge) { inspector.hidden = true; syncViewportAfterToggle(); return; }
       inspector.hidden = false;
       syncViewportAfterToggle();
-      head.append(el('strong', '', edge.targetKind === 'edge' ? '● 顺带补充连线（并行）' : edge.wireKind === 'feedback' ? '↻ 不满意重做回路' : '→ 下一步连线'), closeInsp);
+      head.append(el('strong', '', edge.targetKind === 'edge' ? '顺带补充连线（并行）' : edge.wireKind === 'feedback' ? '不满意重做回路' : '下一步连线'), closeInsp);
       inspector.append(head);
 
       const fromN = graph.nodes.find(x => x.id === edge.fromNodeId);
@@ -2159,7 +2256,7 @@ export function createModelCanvasPane({
     inspector.hidden = false;
     syncViewportAfterToggle();
     const meta = NODE_TYPE_META[node.type] || NODE_TYPE_META.agent;
-    head.append(el('strong', '', `${meta.icon} ${meta.label}`), closeInsp);
+    head.append(setIconLabel(el('strong', ''), meta.icon, meta.label, 13), closeInsp);
     inspector.append(head);
 
     inspector.append(makeField('步骤名称', 'text', node.title || '', v => {
@@ -2170,7 +2267,7 @@ export function createModelCanvasPane({
       const ak = node.actionKind || 'read_file';
       const am = ACTION_KIND_META[ak] || ACTION_KIND_META.read_file;
       inspector.append(makeSelect('动作类型', Object.entries(ACTION_KIND_META).map(([k, v]) => ({
-        value: k, label: `${v.icon} ${v.label}`,
+        value: k, label: v.label,
       })), ak, v => {
         const prevMeta = ACTION_KIND_META[node.actionKind || 'read_file'];
         node.actionKind = v;
@@ -2201,16 +2298,30 @@ export function createModelCanvasPane({
     }
 
     if (node.type === 'agent') {
-      // Role source: existing resident bot vs canvas-scoped inline temporary bot!
+      // 角色模式：支持纯 API/CLI 引擎直驱（none）与人设拓展（existing / inline）
+      const effectiveBotMode = (node.botMode === 'none' || node.botMode === 'inline' || node.botMode === 'existing')
+        ? node.botMode
+        : (node.botId ? 'existing' : 'none');
       const modeSel = makeSelect('执行角色来源', [
-        { value: 'existing', label: '选用现有常驻伙伴' },
-        { value: 'inline', label: '画布新建专属临时角色（不污染侧边栏）' },
-      ], node.botMode || 'existing', v => {
-        node.botMode = v; markDirty(); renderAll();
+        { value: 'none', label: '不绑定角色（纯 API / CLI 引擎直驱）' },
+        { value: 'existing', label: '选用现有常驻伙伴（人设拓展）' },
+        { value: 'inline', label: '画布新建专属临时角色（人设拓展，不污染侧边栏）' },
+      ], effectiveBotMode, v => {
+        node.botMode = v;
+        if (v === 'none') {
+          node.includeMemory = false;
+        } else if (v === 'existing' && !node.botId) {
+          const botsList = getBots?.() || [];
+          node.botId = getActiveBotId?.() || botsList[0]?.id || 'ai-claude';
+        }
+        markDirty();
+        renderAll();
       });
       inspector.append(modeSel);
 
-      if (node.botMode === 'inline') {
+      if (effectiveBotMode === 'none') {
+        inspector.append(el('small', 'mc-muted', '纯模型 / CLI 引擎直驱：直接由下方选定的 API 模型或 Windows 原生 Code CLI 执行，不注入任何角色扮演人设。'));
+      } else if (effectiveBotMode === 'inline') {
         inspector.append(makeField('临时角色名称', 'text', node.inlineName || '', v => {
           node.inlineName = v; markDirty(); renderNodesAndEdges();
         }, '例如：安全审计员 / 毒舌编辑'));
@@ -2218,7 +2329,7 @@ export function createModelCanvasPane({
           node.inlinePersona = v; markDirty();
         }, '描述这个画布专属角色的性格、专业背景与评判标准…'));
 
-        const promoteBtn = el('button', 'mc-btn', '✦ 将此临时角色转正为常驻伙伴');
+        const promoteBtn = setIconLabel(el('button', 'mc-btn'), 'sparkles', '将此临时角色转正为常驻伙伴', 12);
         promoteBtn.type = 'button';
         promoteBtn.onclick = async () => {
           if (!api) return;
@@ -2248,7 +2359,7 @@ export function createModelCanvasPane({
         const botOpts = [];
         if (grpSet.size) {
           for (const b of bots) {
-            if (grpSet.has(b.id)) botOpts.push({ value: b.id, label: `★ 本群 · ${b.name || b.id}` });
+            if (grpSet.has(b.id)) botOpts.push({ value: b.id, label: `本群 · ${b.name || b.id}` });
           }
           for (const b of bots) {
             if (!grpSet.has(b.id)) botOpts.push({ value: b.id, label: b.name || b.id });
@@ -2260,7 +2371,7 @@ export function createModelCanvasPane({
           botOpts.unshift({ value: node.botId, label: node.botId });
         }
         if (!botOpts.length) botOpts.push({ value: 'ai-claude', label: 'Claude' });
-        inspector.append(makeSelect('选择常驻伙伴', botOpts, node.botId || botOpts[0].value, v => {
+        inspector.append(makeSelect('选择常驻伙伴（人设拓展）', botOpts, node.botId || botOpts[0].value, v => {
           node.botId = v; if (graph.id.startsWith('grp-bp-')) node.assignmentLocked=true; markDirty(); renderNodesAndEdges();
         }));
       }
@@ -2301,7 +2412,7 @@ export function createModelCanvasPane({
       // Always allow full free selection of Dimension API / Official Code CLI / outside-pool models!
       inspector.append(makeSelect('执行引擎', [
         { value: 'api', label: '维度 API（自定义模型直连）' },
-        { value: 'cli', label: '官方 Code CLI（遵循沙盒隔离策略）' },
+        { value: 'cli', label: '官方 Code CLI（Windows 原生执行）' },
       ], node.engineKind || 'api', v => {
         node.engineKind = v; if (graph.id.startsWith('grp-bp-')) node.assignmentLocked = true; markDirty(); renderAll();
       }));
@@ -2309,7 +2420,7 @@ export function createModelCanvasPane({
       if (node.engineKind === 'cli') {
         const cliOpts = CLI_ENGINE_OPTIONS.map(o => {
           const desc = (library.harnesses || []).find(h => h.id === o.id);
-          const tag = desc?.executionMode === 'sandbox' ? ' [沙盒已装]' : desc?.executionMode === 'host' ? ' [宿主机]' : '';
+          const tag = desc?.available || desc?.executionMode === 'host' ? ' [本机已装]' : '';
           return { value: o.id, label: o.label + tag };
         });
         inspector.append(makeSelect('指定 Code CLI', cliOpts, node.cliEngineId || 'auto', v => {
@@ -2317,7 +2428,7 @@ export function createModelCanvasPane({
         }));
         inspector.append(makeSelect('CLI 模型驱动源', [
           { value: 'work', label: '维度 API 驱动（免登录，直接用下方模型）' },
-          { value: 'native', label: '官方原生订阅（使用该 CLI 沙盒登录态）' },
+          { value: 'native', label: '官方原生订阅（使用该 CLI 本机登录态）' },
         ], node.cliModelSource || 'work', v => {
           node.cliModelSource = v; if (graph.id.startsWith('grp-bp-')) node.assignmentLocked = true; markDirty(); renderAll();
         }));
@@ -2349,10 +2460,10 @@ export function createModelCanvasPane({
         { value: 'template_only', label: '仅自定义变量拼装（零多余 Token）' },
       ], node.contextMode || 'handoff', v => { node.contextMode = v; markDirty(); }));
 
-      inspector.append(makeCheckbox('只读分析模式（CLI 沙盒以物理只读挂载工作区）', Boolean(node.readOnly), v => {
+      inspector.append(makeCheckbox('只读分析模式（禁止写入本地工作区）', Boolean(node.readOnly), v => {
         node.readOnly = v; markDirty(); renderNodesAndEdges();
       }));
-      if (node.botMode === 'existing') {
+      if (effectiveBotMode === 'existing') {
         inspector.append(makeCheckbox('附带该伙伴的长期经验记忆', Boolean(node.includeMemory), v => {
           node.includeMemory = v; markDirty();
         }));
@@ -2403,11 +2514,11 @@ export function createModelCanvasPane({
 
     if (node.type === 'gate') {
       inspector.append(makeSelect('判断与检查方式', [
-        { value: 'bool_switch', label: '🔘 布尔值（真/假开关或真假判断）' },
+        { value: 'bool_switch', label: '布尔值（真/假开关或真假判断）' },
         { value: 'logic_and', label: '∧ 和/且条件（AND · 全部满足）' },
         { value: 'logic_or', label: '∨ 或条件（OR · 任一满足）' },
-        { value: 'approval', label: '✔ 等我亲自确认（通过/重做）' },
-        { value: 'auto_condition', label: '🏷 关键词检查（PASS/FAIL）' },
+        { value: 'approval', label: '等我亲自确认（通过/重做）' },
+        { value: 'auto_condition', label: '关键词检查（PASS/FAIL）' },
       ], node.gateMode || 'approval', v => { node.gateMode = v; markDirty(); renderAll(); }));
 
       if (node.gateMode === 'bool_switch') {
@@ -2420,10 +2531,10 @@ export function createModelCanvasPane({
           const swWrap = el('div', 'mc-field');
           swWrap.append(el('span', 'mc-field-lbl', '当前布尔值'));
           const seg = el('div', 'mc-bool-seg');
-          const tBtn = el('button', `mc-bool-btn${node.boolValue !== false ? ' is-true-on' : ''}`, '✓ 真 (True)');
+          const tBtn = setIconLabel(el('button', `mc-bool-btn${node.boolValue !== false ? ' is-true-on' : ''}`), 'check', '真 (True)', 12);
           tBtn.type = 'button';
           tBtn.onclick = () => { node.boolValue = true; markDirty(); renderAll(); };
-          const fBtn = el('button', `mc-bool-btn${node.boolValue === false ? ' is-false-on' : ''}`, '✗ 假 (False)');
+          const fBtn = setIconLabel(el('button', `mc-bool-btn${node.boolValue === false ? ' is-false-on' : ''}`), 'close', '假 (False)', 12);
           fBtn.type = 'button';
           fBtn.onclick = () => { node.boolValue = false; markDirty(); renderAll(); };
           seg.append(tBtn, fBtn);
@@ -2437,8 +2548,8 @@ export function createModelCanvasPane({
         const isAnd = node.gateMode === 'logic_and';
         inspector.append(el('p', 'mc-insp-note',
           isAnd
-            ? '和 (AND) 规则：下方所有条件全部满足才走「✓ 满足」路线；若下方未设条件，则把所有连进来的上游开关/步骤做「全部为真」判断。'
-            : '或 (OR) 规则：下方任意一条条件满足即走「✓ 满足」路线；若下方未设条件，则把所有连进来的上游开关/步骤做「任一为真」判断。'
+            ? '和 (AND) 规则：下方所有条件全部满足才走「满足」路线；若下方未设条件，则把所有连进来的上游开关/步骤做「全部为真」判断。'
+            : '或 (OR) 规则：下方任意一条条件满足即走「满足」路线；若下方未设条件，则把所有连进来的上游开关/步骤做「任一为真」判断。'
         ));
         if (!Array.isArray(node.conditionRules)) node.conditionRules = [];
         const rulesWrap = el('div', 'mc-rules-wrap');
@@ -2515,7 +2626,7 @@ export function createModelCanvasPane({
     if (node.type === 'function_call') {
       const fnOpts = (library.functions || [])
         .filter(f => !(graph.kind === 'function' && f.id === graph.id))
-        .map(f => ({ value: f.id, label: `📦 ${f.name}` }));
+        .map(f => ({ value: f.id, label: f.name }));
       inspector.append(makeSelect('选择的常用组合步骤', fnOpts.length ? fnOpts : [{ value: '', label: '暂无已打包组合' }], node.functionId || '', v => {
         node.functionId = v;
         const found = (library.functions || []).find(f => f.id === v);
@@ -2528,7 +2639,7 @@ export function createModelCanvasPane({
       }, '例如：本次只看前端页面部分，忽略后端脚本…'));
 
       if (node.functionId) {
-        const drillBtn = el('button', 'mc-btn is-blueprint', '📦 双击/点击展开内部步骤 →');
+        const drillBtn = setIconLabel(el('button', 'mc-btn is-blueprint'), 'box', '双击/点击展开内部步骤', 12);
         drillBtn.type = 'button';
         drillBtn.onclick = async () => {
           if (await mayLeaveGraph()) openGraphById(node.functionId, { pushDrill: true, viaChipId: node.id });
@@ -2705,8 +2816,8 @@ export function createModelCanvasPane({
       nodes: [
         { id: 'in-1', type: 'input', title: '开始任务', x: 50, y: 160 },
         {
-          id: 'bot-1', type: 'agent', title: '让伙伴处理', x: 360, y: 160,
-          botMode: 'existing', botId: getActiveBotId?.() || 'ai-claude',
+          id: 'bot-1', type: 'agent', title: '主力模型处理', x: 360, y: 160,
+          botMode: 'none', botId: '',
           engineKind: 'api', contextMode: 'handoff', prompt: '请根据收到的信息完成这一步处理。',
         },
       ],
@@ -2751,11 +2862,14 @@ export function createModelCanvasPane({
     ctxMenu.style.top = `${top}px`;
   };
 
-  const addCtxItem = (label, onClick, { kbd = '', danger = false, disabled = false } = {}) => {
+  const addCtxItem = (label, onClick, { icon = '', kbd = '', danger = false, disabled = false } = {}) => {
     const btn = el('button', `mc-ctx-item${danger ? ' is-danger' : ''}`);
     btn.type = 'button';
     btn.disabled = disabled;
-    btn.append(el('span', 'mc-ctx-lbl', label));
+    const lbl = el('span', 'mc-ctx-lbl');
+    if (icon) setIconLabel(lbl, icon, label, 12);
+    else lbl.textContent = label;
+    btn.append(lbl);
     if (kbd) btn.append(el('span', 'mc-ctx-kbd', kbd));
     btn.onclick = ev => {
       ev.stopPropagation();
@@ -2773,21 +2887,23 @@ export function createModelCanvasPane({
 
     ctxMenu.replaceChildren();
     ctxMenu.append(el('div', 'mc-ctx-sec', '在此处添加步骤'));
-    addCtxItem('✦ 让伙伴处理（AI 步骤）', () => addNodeToCanvas('agent', { x: dropX, y: dropY }));
-    addCtxItem('📖 读取文件 / 目录', () => addNodeToCanvas('action', { actionKind: 'read_file', title: '读取文件 / 目录', x: dropX, y: dropY }));
-    addCtxItem('🌐 获取网页信息', () => addNodeToCanvas('action', { actionKind: 'fetch_url', title: '获取网页信息', x: dropX, y: dropY }));
-    addCtxItem('💻 运行命令 / 脚本', () => addNodeToCanvas('action', { actionKind: 'run_command', title: '运行命令 / 脚本', x: dropX, y: dropY }));
-    addCtxItem('📄 读取文本资料 (.txt)', () => addNodeToCanvas('reference', { title: '读取文本资料', x: dropX, y: dropY }));
-    addCtxItem('🗜 提炼整理信息', () => addNodeToCanvas('compress', { title: '提炼整理信息', x: dropX, y: dropY }));
+    addCtxItem('让伙伴处理（AI 步骤）', () => addNodeToCanvas('agent', { x: dropX, y: dropY }), { icon: 'sparkles' });
+    addCtxItem('读取文件 / 目录', () => addNodeToCanvas('action', { actionKind: 'read_file', title: '读取文件 / 目录', x: dropX, y: dropY }), { icon: 'folderOpen' });
+    addCtxItem('获取网页信息', () => addNodeToCanvas('action', { actionKind: 'fetch_url', title: '获取网页信息', x: dropX, y: dropY }), { icon: 'globe' });
+    addCtxItem('运行命令 / 脚本', () => addNodeToCanvas('action', { actionKind: 'run_command', title: '运行命令 / 脚本', x: dropX, y: dropY }), { icon: 'terminal' });
+    addCtxItem('读取文本资料 (.txt)', () => addNodeToCanvas('reference', { title: '读取文本资料', x: dropX, y: dropY }), { icon: 'file' });
+    addCtxItem('提炼整理信息', () => addNodeToCanvas('compress', { title: '提炼整理信息', x: dropX, y: dropY }), { icon: 'scissors' });
 
     const logicRow = el('div', 'mc-ctx-logic-row');
     const logicDefs = [
-      { label: '🔘 布尔', opts: { gateMode: 'bool_switch', boolSource: 'fixed', boolValue: true, title: '布尔开关' } },
-      { label: '∧ 和(AND)', opts: { gateMode: 'logic_and', title: '和条件 (AND)' } },
-      { label: '∨ 或(OR)', opts: { gateMode: 'logic_or', title: '或条件 (OR)' } },
+      { icon: 'toggle', label: '布尔', opts: { gateMode: 'bool_switch', boolSource: 'fixed', boolValue: true, title: '布尔开关' } },
+      { icon: '', label: '∧ 和(AND)', opts: { gateMode: 'logic_and', title: '和条件 (AND)' } },
+      { icon: '', label: '∨ 或(OR)', opts: { gateMode: 'logic_or', title: '或条件 (OR)' } },
     ];
     for (const ld of logicDefs) {
-      const chip = el('button', 'mc-ctx-chip is-logic', ld.label);
+      const chip = ld.icon
+        ? setIconLabel(el('button', 'mc-ctx-chip is-logic'), ld.icon, ld.label, 11)
+        : el('button', 'mc-ctx-chip is-logic', ld.label);
       chip.type = 'button';
       chip.onclick = ev => {
         ev.stopPropagation();
@@ -2797,14 +2913,14 @@ export function createModelCanvasPane({
       logicRow.append(chip);
     }
     ctxMenu.append(logicRow);
-    addCtxItem('✔ 等我亲自确认', () => addNodeToCanvas('gate', { gateMode: 'approval', title: '等我亲自确认', x: dropX, y: dropY }));
+    addCtxItem('等我亲自确认', () => addNodeToCanvas('gate', { gateMode: 'approval', title: '等我亲自确认', x: dropX, y: dropY }), { icon: 'check' });
 
     ctxMenu.append(el('div', 'mc-ctx-sep'));
-    addCtxItem('✨ 一键自动整理排版', () => autoLayoutGraph());
-    addCtxItem('◎ 居中适配视图', () => fitViewport());
+    addCtxItem('一键自动整理排版', () => autoLayoutGraph(), { icon: 'sparkles' });
+    addCtxItem('居中适配视图', () => fitViewport(), { icon: 'center' });
     ctxMenu.append(el('div', 'mc-ctx-sep'));
-    addCtxItem('↶ 撤销', () => performUndo(), { kbd: 'Ctrl+Z', disabled: undoStack.length === 0 });
-    addCtxItem('↷ 重做', () => performRedo(), { kbd: 'Ctrl+Y', disabled: redoStack.length === 0 });
+    addCtxItem('撤销', () => performUndo(), { icon: 'undo', kbd: 'Ctrl+Z', disabled: undoStack.length === 0 });
+    addCtxItem('重做', () => performRedo(), { icon: 'redo', kbd: 'Ctrl+Y', disabled: redoStack.length === 0 });
     positionContextMenu(clientX, clientY);
   };
 
@@ -2824,62 +2940,72 @@ export function createModelCanvasPane({
 
     ctxMenu.replaceChildren();
     const meta = NODE_TYPE_META[node.type] || NODE_TYPE_META.agent;
-    ctxMenu.append(el('div', 'mc-ctx-head', `${meta.icon} ${node.title || meta.label}`));
+    ctxMenu.append(setIconLabel(el('div', 'mc-ctx-head'), meta.icon, node.title || meta.label, 12));
 
     if (node.type === 'agent') {
       const bots = getBots?.() || [];
-      if (bots.length) {
-        const grpSet = new Set(Array.isArray(linkedWork?.groupMemberIds) ? linkedWork.groupMemberIds : []);
-        const ordered = [...bots].sort((a, b) => Number(grpSet.has(b.id)) - Number(grpSet.has(a.id)));
-        ctxMenu.append(el('div', 'mc-ctx-sec', '⚡ 快速切换伙伴'));
-        const strip = el('div', 'mc-ctx-bot-strip');
-        for (const b of ordered.slice(0, 6)) {
-          const active = node.botMode !== 'inline' && node.botId === b.id;
-          const chip = el('button', `mc-ctx-chip${active ? ' is-active' : ''}`, `${grpSet.has(b.id) ? '★ ' : ''}${b.name || b.id}`);
-          chip.type = 'button';
-          chip.onclick = ev => {
-            ev.stopPropagation();
-            hideContextMenu();
-            node.botMode = 'existing';
-            node.botId = b.id;
-            markDirty();
-            renderAll();
-          };
-          strip.append(chip);
-        }
-        ctxMenu.append(strip);
-        ctxMenu.append(el('div', 'mc-ctx-sep'));
+      const grpSet = new Set(Array.isArray(linkedWork?.groupMemberIds) ? linkedWork.groupMemberIds : []);
+      const ordered = [...bots].sort((a, b) => Number(grpSet.has(b.id)) - Number(grpSet.has(a.id)));
+      ctxMenu.append(setIconLabel(el('div', 'mc-ctx-sec'), 'bolt', '执行驱动模式 / 人设拓展', 11));
+      const strip = el('div', 'mc-ctx-bot-strip');
+      const isPureActive = node.botMode === 'none' || (!node.botMode && !node.botId);
+      const pureChip = setIconLabel(el('button', `mc-ctx-chip${isPureActive ? ' is-active' : ''}`), 'bolt', '纯模型直驱', 11);
+      pureChip.type = 'button';
+      pureChip.onclick = ev => {
+        ev.stopPropagation();
+        hideContextMenu();
+        node.botMode = 'none';
+        node.includeMemory = false;
+        markDirty();
+        renderAll();
+      };
+      strip.append(pureChip);
+      for (const b of ordered.slice(0, 6)) {
+        const active = node.botMode !== 'inline' && node.botMode !== 'none' && node.botId === b.id;
+        const chip = el('button', `mc-ctx-chip${active ? ' is-active' : ''}`, `${grpSet.has(b.id) ? '本群 · ' : ''}${b.name || b.id}`);
+        chip.type = 'button';
+        chip.onclick = ev => {
+          ev.stopPropagation();
+          hideContextMenu();
+          node.botMode = 'existing';
+          node.botId = b.id;
+          markDirty();
+          renderAll();
+        };
+        strip.append(chip);
       }
+      ctxMenu.append(strip);
+      ctxMenu.append(el('div', 'mc-ctx-sep'));
     }
 
     if (node.type === 'gate' && node.gateMode === 'bool_switch' && node.boolSource === 'fixed') {
-      addCtxItem(node.boolValue !== false ? '⇄ 切换为「✗ 假 (False)」' : '⇄ 切换为「✓ 真 (True)」', () => {
+      addCtxItem(node.boolValue !== false ? '切换为「假 (False)」' : '切换为「真 (True)」', () => {
         node.boolValue = !(node.boolValue !== false);
         markDirty();
         renderAll();
-      });
+      }, { icon: 'sync' });
     }
 
-    addCtxItem('⚙ 编辑属性与模型', () => {
+    addCtxItem('编辑属性与模型', () => {
       selectedNodeIds.clear();
       selectedNodeIds.add(node.id);
       selectedEdgeId = '';
       inspectorOpen = true;
       renderAll();
-    });
+    }, { icon: 'settings' });
     if (node.type !== 'input') {
-      addCtxItem('📋 复制此步骤', () => duplicateSelectedNodes([node.id]), { kbd: 'Ctrl+D' });
+      addCtxItem('复制此步骤', () => duplicateSelectedNodes([node.id]), { icon: 'copy', kbd: 'Ctrl+D' });
     }
     const collapsibleCount = [...selectedNodeIds].filter(id => {
       const x = graph.nodes.find(nn => nn.id === id);
       return x && x.type !== 'input';
     }).length;
     if (collapsibleCount >= 2) {
-      addCtxItem(`📦 打包所选 ${collapsibleCount} 个步骤`, () => btnCollapse.click());
+      addCtxItem(`打包所选 ${collapsibleCount} 个步骤`, () => btnCollapse.click(), { icon: 'box' });
     }
     if (node.type !== 'input') {
       ctxMenu.append(el('div', 'mc-ctx-sep'));
-      addCtxItem('🗑 删除此步骤', () => deleteNodesByIds([node.id]), { kbd: 'Del', danger: true });
+      addCtxItem('删除此步骤', () => deleteNodesByIds([node.id]), { icon: 'trash', kbd: 'Del', danger: true });
     }
     positionContextMenu(clientX, clientY);
   };
@@ -2894,23 +3020,23 @@ export function createModelCanvasPane({
     renderEdgesOnly();
 
     ctxMenu.replaceChildren();
-    ctxMenu.append(el('div', 'mc-ctx-head', edge.targetKind === 'edge' ? '● 顺带补充连线' : edge.wireKind === 'feedback' ? '↻ 重做/分支连线' : '→ 下一步连线'));
-    addCtxItem('⚙ 编辑连线标注与属性', () => {
+    ctxMenu.append(el('div', 'mc-ctx-head', edge.targetKind === 'edge' ? '顺带补充连线' : edge.wireKind === 'feedback' ? '重做/分支连线' : '下一步连线'));
+    addCtxItem('编辑连线标注与属性', () => {
       inspectorOpen = true;
       renderAll();
-    });
+    }, { icon: 'settings' });
     if (edge.targetKind === 'node') {
       const fromN = graph.nodes.find(x => x.id === edge.fromNodeId);
       const isFb = edge.wireKind === 'feedback';
-      addCtxItem(isFb ? '⇄ 切换为主干直连' : '⇄ 切换为重做/备用分支线', () => {
+      addCtxItem(isFb ? '切换为主干直连' : '切换为重做/备用分支线', () => {
         edge.wireKind = isFb ? 'main' : 'feedback';
         edge.fromPort = isFb ? (fromN?.type === 'gate' ? 'pass' : 'out') : 'loop';
         markDirty();
         renderAll();
-      });
+      }, { icon: 'sync' });
     }
     ctxMenu.append(el('div', 'mc-ctx-sep'));
-    addCtxItem('✂ 断开此连线', () => deleteEdgeById(edgeId), { kbd: 'Del', danger: true });
+    addCtxItem('断开此连线', () => deleteEdgeById(edgeId), { icon: 'scissors', kbd: 'Del', danger: true });
     positionContextMenu(clientX, clientY);
   };
 

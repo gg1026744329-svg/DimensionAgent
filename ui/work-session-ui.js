@@ -1,15 +1,12 @@
-// DimensionAgent 0.4.3 Work Session Controller:
-// - Solo Work: Claude-style focused continuous thread + inline tool pills + right-side Artifacts & Diff dock.
-// - Group Work: Grok Heavy-style 1v1 Lead Owner dialogue + top Multi-Agent Roundtable bar + click-to-inspect live member thoughts.
+// DimensionAgent Work Session Controller:
+// - Pure Solo Work: Focused continuous thread + inline tool rollup + right-side Artifacts & Diff dock + Blueprint presets.
 import { changeTranscript } from './transcript-scroll.js';
-import { createThoughtStream } from './thought-stream.js';
 import { decorateMessage } from './message-context-ui.js';
 import { workTaskGroups, classifyWorkError } from './work-task-groups.js';
 import { createChangeDiff } from './change-diff-ui.js';
 import { renderRichMessage } from './markdown-lite.js';
 import { svgIcon, iconNode } from './ui-icons.js';
-import { ensureRelaySvg, shootRelayArc } from './group-relay-fx.js';
-import { createWorkRollupStream, createWhisperMarker, createChoicePromptCard } from './work-rollup-stream.js';
+import { createWorkRollupStream, createChoicePromptCard } from './work-rollup-stream.js';
 
 const STATUS_LABELS = {
   queued: '排队中',
@@ -27,18 +24,18 @@ const STATUS_LABELS = {
 };
 
 const TOOL_LABELS = {
-  delegate_work: '并发分派幕僚任务',
-  team_status: '汇总幕僚进度与结论',
+  delegate_work: '并行分派子任务',
+  team_status: '汇总子任务进度与结论',
   delegate_app: '调用应用生成图片',
   app_job_status: '取回应用成果',
   list_apps: '检查可用应用',
-  computer: '操作独立桌面',
+  computer: '桌面辅助',
   desktop_status: '检查桌面状态',
   desktop_observe: '观察桌面画面',
   desktop_capture: '截取桌面画面',
   run_command: '运行命令',
-  run_in_vm: '沙盒运行命令',
-  sandbox_exec: '隔离环境构建/执行',
+  run_in_vm: '受控命令执行',
+  sandbox_exec: '项目构建与执行',
   install_software: '安装软件依赖',
   configure_environment: '配置环境权限',
   environment_info: '读取环境信息',
@@ -60,9 +57,77 @@ const TOOL_LABELS = {
   read_harness_skill: '装载跨引擎技能',
   call_harness_mcp: '调用跨引擎 MCP 工具',
   win_host_inspect: 'Windows 只读诊断探针',
+  browser_navigate: '打开网页',
+  browser_read: '读取网页',
+  browser_click: '点击页面元素',
+  browser_type: '输入网页文本',
+  browser_screenshot: '截取网页画面',
+  browser_close: '关闭网页会话',
 };
 
-const isActive = status => ['queued', 'planning', 'running', 'waiting-approval'].includes(status);
+const WORK_SVG_PATHS = {
+  pause: '<path d="M5.75 3.5v9M10.25 3.5v9"/>',
+  play: '<path d="M5.25 3.5 12.25 8 5.25 12.5V3.5Z"/>',
+  alert: '<path d="M8 2.4 13.75 13H2.25L8 2.4Z"/><path d="M8 6.25v3.25"/><circle cx="8" cy="11.35" r=".4" fill="currentColor"/>',
+  info: '<circle cx="8" cy="8" r="5.75"/><path d="M8 7.25v3.5"/><circle cx="8" cy="5.1" r=".4" fill="currentColor"/>',
+  globe: '<circle cx="8" cy="8" r="5.75"/><path d="M2.5 8h11M8 2.25c1.7 1.65 2.55 3.57 2.55 5.75S9.7 12.1 8 13.75C6.3 12.1 5.45 10.18 5.45 8S6.3 3.9 8 2.25Z"/>',
+  clock: '<circle cx="8" cy="8" r="5.75"/><path d="M8 4.75V8l2.25 1.5"/>',
+  search: '<circle cx="7.25" cy="7.25" r="4.5"/><path d="m10.6 10.6 3.15 3.15"/>',
+  blueprint: '<rect x="2.25" y="2.75" width="4.25" height="4.25" rx="1"/><rect x="9.5" y="9" width="4.25" height="4.25" rx="1"/><path d="M6.5 4.9h2.25a1.5 1.5 0 0 1 1.5 1.5V9"/>',
+  edit: '<path d="m10.8 2.9 2.3 2.3-7.6 7.6-2.9.6.6-2.9 7.6-7.6Z"/><path d="M9.5 4.2 11.8 6.5"/>',
+  scales: '<path d="M8 2.5v11M4.5 13.5h7M3 5.25h10M4.5 5.25 2.75 9.25h3.5L4.5 5.25ZM11.5 5.25 9.75 9.25h3.5l-1.75-4Z"/>',
+  branch: '<circle cx="4.5" cy="4" r="1.5"/><circle cx="11.5" cy="4" r="1.5"/><circle cx="8" cy="12" r="1.5"/><path d="M4.5 5.5v1.25A2.25 2.25 0 0 0 6.75 9h2.5a2.25 2.25 0 0 0 2.25-2.25V5.5M8 9v1.5"/>',
+  compass: '<circle cx="8" cy="8" r="5.75"/><path d="m10.5 5.5-1.6 3.9-3.9 1.6 1.6-3.9 3.9-1.6Z"/>',
+};
+
+function workSvgIcon(name, size = 14) {
+  const body = WORK_SVG_PATHS[name];
+  if (!body) return svgIcon(name, size);
+  return `<svg class="ui-svg-icon" width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
+}
+
+function workIconNode(name, className = 'ui-icon-wrap', size = 14) {
+  const span = document.createElement('span');
+  if (className) span.className = className;
+  span.setAttribute('aria-hidden', 'true');
+  span.innerHTML = workSvgIcon(name, size);
+  return span;
+}
+
+const SOLO_BLUEPRINT_PRESETS = [
+  {
+    id: 'creator_reviewer',
+    icon: 'scales',
+    title: '主创 + 异模型审校',
+    desc: '主力实现 → 异模型挑刺 → 验收回流',
+  },
+  {
+    id: 'parallel_research',
+    icon: 'branch',
+    title: '双模型并行调研 + 融合',
+    desc: '双视角并跑 → 交叉融合',
+  },
+  {
+    id: 'plan_build_verify',
+    icon: 'compass',
+    title: '规划 → 原生 CLI 实操 → 独立核验',
+    desc: 'API 规划 → 原生 CLI → 审校',
+  },
+];
+
+const isActive = status => ['queued', 'planning', 'running', 'waiting', 'waiting-approval'].includes(status);
+
+// 统一 7 时段专属单句问候（按本机时间精准划分，用于空白新建会话页）
+function getWorkGreeting(now = new Date()) {
+  const mins = now.getHours() * 60 + now.getMinutes();
+  if (mins < 5 * 60) return '夜深了，此刻想静静推进哪件事？';
+  if (mins < 9 * 60) return '早安，今天先从哪项任务开始？';
+  if (mins < 11 * 60 + 30) return '上午好，今天想一起推进什么工程任务？';
+  if (mins < 14 * 60) return '中午好，趁着间隙想顺手搞定什么？';
+  if (mins < 18 * 60) return '下午好，接下来想一起攻克哪项工作？';
+  if (mins < 21 * 60) return '傍晚好，今晚还想把什么想法落地？';
+  return '晚上好，收尾前还有什么要一并解决的？';
+}
 
 const el = (tag, className = '', text) => {
   const node = document.createElement(tag);
@@ -81,7 +146,7 @@ function buildWorkErrorBanner(rawText, { status = 'failed', fallback = '任务�
   const box = el('div', `work-inline-error is-rich${status === 'blocked' ? ' is-blocked' : ''}`);
   box.setAttribute('role', 'alert');
   const head = el('div', 'work-error-head');
-  head.append(el('span', 'work-error-icon', status === 'blocked' ? '⏸' : '⚠'), el('span', 'work-error-msg', info.message));
+  head.append(workIconNode(status === 'blocked' ? 'pause' : 'alert', 'work-error-icon', 14), el('span', 'work-error-msg', info.message));
   box.append(head);
   if (info.detail && info.detail !== info.message) {
     const more = el('details', 'work-error-detail');
@@ -90,8 +155,9 @@ function buildWorkErrorBanner(rawText, { status = 'failed', fallback = '任务�
   }
   if (info.resumable && typeof onContinue === 'function') {
     const actions = el('div', 'work-error-actions');
-    const btn = el('button', 'work-error-continue', '▶ 继续任务');
+    const btn = el('button', 'work-error-continue');
     btn.type = 'button';
+    btn.innerHTML = `${workSvgIcon('play', 12)}<span>继续任务</span>`;
     btn.title = `向伙伴发送「${WORK_CONTINUE_TEXT}」，在同一卷委托里接着做`;
     btn.onclick = async () => {
       if (btn.disabled) return;
@@ -99,11 +165,11 @@ function buildWorkErrorBanner(rawText, { status = 'failed', fallback = '任务�
       btn.textContent = '正在唤回伙伴…';
       try {
         await onContinue(WORK_CONTINUE_TEXT);
-        btn.textContent = '已继续 ✓';
+        btn.innerHTML = `${svgIcon('check', 12)}<span>已继续</span>`;
         box.classList.add('is-stale');
       } catch {
         btn.disabled = false;
-        btn.textContent = '▶ 继续任务';
+        btn.innerHTML = `${workSvgIcon('play', 12)}<span>继续任务</span>`;
       }
     };
     actions.append(btn);
@@ -131,6 +197,26 @@ function summarizeToolTarget(toolName, rawArgs) {
       const targetName = parsed.target || parsed.logPath || '本机状态';
       return `${String(targetName).slice(0, 48)}（只读脱敏）`;
     }
+    if (toolName === 'browser_navigate') {
+      return String(parsed.url || parsed.target || '').slice(0, 72);
+    }
+    if (toolName === 'browser_read') {
+      return String(parsed.url || parsed.selector || '当前页面正文').slice(0, 64);
+    }
+    if (toolName === 'browser_click') {
+      return String(parsed.selector || parsed.text || parsed.label || '页面元素').slice(0, 64);
+    }
+    if (toolName === 'browser_type') {
+      const sel = String(parsed.selector || '输入框').slice(0, 32);
+      const txt = parsed.text ? ` ← ${String(parsed.text).slice(0, 24)}` : '';
+      return `${sel}${txt}`;
+    }
+    if (toolName === 'browser_screenshot') {
+      return String(parsed.url || (parsed.fullPage ? '整页截图' : '视口截图')).slice(0, 64);
+    }
+    if (toolName === 'browser_close') {
+      return String(parsed.sessionId || '当前网页会话').slice(0, 48);
+    }
     const target = parsed.path || parsed.relativePath || parsed.file || parsed.url || parsed.name || '';
     if (target) return String(target).slice(0, 64);
     if (Array.isArray(parsed.argv) && parsed.argv.length) {
@@ -143,12 +229,30 @@ function summarizeToolTarget(toolName, rawArgs) {
   return '';
 }
 
-function projectDisplayLabel(workspace, fallbackCwd) {
-  const proj = workspace?.project || fallbackCwd || '';
-  if (!proj) return '隔离沙盒';
-  if (String(proj).startsWith('\\\\') || String(proj).includes('/var/lib/dimension/managed')) return '隔离沙盒';
-  const parts = String(proj).replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean);
-  return parts.at(-1) || String(proj);
+function decorateToolForRollup(tool) {
+  if (!tool || typeof tool !== 'object') return tool;
+  const name = String(tool.name || '');
+  if (!name.startsWith('browser_') && name !== 'win_host_inspect') return tool;
+  const displayVerb = TOOL_LABELS[name] || name;
+  const displayTarget = summarizeToolTarget(name, tool.args);
+  let baseArgs = {};
+  try {
+    if (typeof tool.args === 'string' && tool.args.trim()) {
+      const parsed = JSON.parse(tool.args);
+      if (parsed && typeof parsed === 'object') baseArgs = parsed;
+    } else if (tool.args && typeof tool.args === 'object') {
+      baseArgs = tool.args;
+    }
+  } catch {}
+  return {
+    ...tool,
+    args: JSON.stringify({
+      ...baseArgs,
+      __actionCategory: name === 'win_host_inspect' ? 'read' : 'search',
+      __displayVerb: displayVerb,
+      __displayTarget: displayTarget,
+    }),
+  };
 }
 
 const CHAT_IMG_TAG_RE = /\[chat-image:([A-Za-z0-9_-]{4,80})\]/g;
@@ -206,80 +310,20 @@ function detectLocalDevUrl(rawText) {
   return m[0].replace(/[.,;]+$/, '');
 }
 
-function createDevServerCapsule(devUrl, dock) {
-  const safeDevUrl = detectLocalDevUrl(devUrl);
-  const btn = el('button', 'work-devserver-pill');
-  btn.type = 'button';
-  const dot = el('span', 'work-devserver-dot');
-  const labelWrap = el('span', '', '本地服务已就绪：');
-  labelWrap.append(el('strong', '', safeDevUrl || String(devUrl || '')));
-  const cta = el('span', 'work-devserver-cta', '在右侧画布预览 ↗');
-  btn.append(dot, labelWrap, cta);
-  btn.onclick = () => {
-    if (safeDevUrl) dock?.openDevServerUrl?.(safeDevUrl);
-  };
-  return btn;
-}
-
-function createInlineToolPill(tool, actorLabel = '') {
-  const details = el('details', 'claude-tool-pill');
-  details.dataset.callId = tool.callId || '';
-  details.dataset.status = tool.status || 'running';
-
-  const summary = el('summary', 'claude-tool-summary');
-  const dot = el('span', 'claude-tool-dot');
-  dot.setAttribute('aria-hidden', 'true');
-  const nameSpan = el('span', 'claude-tool-name');
-  const targetSpan = el('span', 'claude-tool-target');
-  const metaSpan = el('span', 'claude-tool-meta');
-  summary.append(dot, nameSpan, targetSpan, metaSpan);
-
-  const body = el('div', 'claude-tool-body');
-  const argsPre = el('pre', 'claude-tool-args');
-  const resPre = el('pre', 'claude-tool-result');
-  body.append(argsPre, resPre);
-  details.append(summary, body);
-
-  const sync = nextTool => {
-    details.dataset.status = nextTool.status || 'running';
-    const semantic = TOOL_LABELS[nextTool.name] || nextTool.name || '执行工具';
-    nameSpan.textContent = actorLabel ? `${actorLabel} · ${semantic}` : semantic;
-    const target = summarizeToolTarget(nextTool.name, nextTool.args);
-    targetSpan.textContent = target;
-    targetSpan.hidden = !target;
-    const stateText = {
-      running: '执行中…',
-      completed: nextTool.durationMs != null ? `${(nextTool.durationMs / 1000).toFixed(1)}s` : '完成',
-      failed: '失败',
-      cancelled: '已取消',
-      interrupted: '中断',
-    }[nextTool.status] || nextTool.status || '';
-    metaSpan.textContent = stateText;
-    argsPre.textContent = nextTool.args || '';
-    argsPre.hidden = !nextTool.args;
-    resPre.textContent = nextTool.result || (nextTool.status === 'running' ? '正在等待工具返回…' : '');
-    resPre.hidden = !resPre.textContent;
-  };
-  sync(tool);
-
-  return { node: details, sync };
-}
-
-function buildApprovalCard(row, { nameOf, isGroup, handlers }) {
+function buildApprovalCard(row, { nameOf, handlers }) {
   const box = el('div', 'claude-approval-card');
   box.dataset.approvalId = row.id || '';
   const riskText = {
     write: '写入 / 修改代码文件',
-    exec: '隔离环境执行命令',
+    exec: '原生工作区执行命令',
     escape: '访问项目根以外路径',
-    isolated: '访问隔离盘路径',
+    isolated: '访问工作区外部路径',
   }[row.action?.risk] || '执行受控操作';
 
-  const actorPrefix = isGroup && row.botId ? `幕僚「${nameOf(row.botId)}」请求拍板：` : '需要你批准操作：';
-  box.append(el('div', 'claude-approval-title', `${actorPrefix}${riskText}`));
+  box.append(el('div', 'claude-approval-title', `需要你批准操作：${riskText}`));
 
   const summaryBits = [
-    row.action?.computer ? `${nameOf(row.action.actorId || row.botId || 'Bot')} 的独立 Linux 桌面` : '',
+    row.action?.computer ? `${nameOf(row.action.actorId || row.botId || 'Bot')} 的桌面辅助会话` : '',
     row.action?.tool,
     row.action?.path,
     row.action?.command,
@@ -408,247 +452,6 @@ function syncApprovalZone(zone, rows, build) {
   return list.length > 0;
 }
 
-/**
- * Member Native CLI Studio Inspector View (mounted inside right-hand Work Dock when clicking a member on the Roundtable
- * or clicking an inline "已发消息给 / 消息来自" whisper marker).
- * Renders the exact grouped action rollup + vertical icon step tree + live duration header!
- */
-function createMemberInspectorRunView(run, { nameOf, avatarOf }) {
-  const root = el('div', 'member-inspector-stream');
-  const promptCard = el('div', 'member-inspector-prompt');
-  promptCard.append(el('span', 'member-inspector-kicker', '分派职责 / 原生会话命题'), el('div', 'member-inspector-task-text', run.text || ''));
-
-  const rollup = createWorkRollupStream({
-    avatarHtml: avatarOf?.(run.botId, 20, 'thinking') || '',
-    initialCreatedAt: run.createdAt || '',
-    initialEndedAt: !isActive(run.status) ? (run.updatedAt || '') : '',
-  });
-
-  const answerHost = el('div', 'member-inspector-answer');
-  answerHost.hidden = true;
-  root.append(promptCard, rollup.node, answerHost);
-
-  let lastToolAction = '';
-  let lastSeq = 0;
-  let status = run.status || 'queued';
-  let latestResponse = run.answer || run.error || '';
-  rollup.setActiveState(isActive(status));
-
-  const renderFinalAnswer = text => {
-    if (!String(text || '').trim()) return;
-    latestResponse = text;
-    answerHost.hidden = false;
-    answerHost.replaceChildren(el('div', 'member-inspector-kicker', `回传群主的成果报告 · ${nameOf ? nameOf(run.botId) : ''}`));
-    const body = el('div', 'member-inspector-md');
-    renderRichMessage(body, text);
-    answerHost.append(body);
-  };
-
-  if (latestResponse) renderFinalAnswer(latestResponse);
-
-  const accept = event => {
-    if (!Number.isSafeInteger(event.seq) || event.seq <= lastSeq) return false;
-    lastSeq = event.seq;
-    if (event.ts) rollup.noteEventTime(event.ts);
-    if (event.kind === 'think') {
-      rollup.pushThinking(event.text);
-      lastToolAction = '深度思考中…';
-    } else if (event.kind === 'commentary') {
-      rollup.pushCommentaryDelta(event.text);
-      lastToolAction = '播报阶段进展…';
-    } else if (event.kind === 'project-instructions' && event.instructions) {
-      rollup.showProjectInstructions(event.instructions);
-    } else if (event.kind === 'broker-enriched' && event.broker) {
-      rollup.renderBrokerEnrichment(event.broker);
-      lastToolAction = event.broker.engineName ? `运行 ${event.broker.engineName}…` : '正在启动执行引擎…';
-    } else if (event.kind === 'cli-step' && event.step) {
-      const s = event.step;
-      if (s.kind === 'thinking') {
-        rollup.pushThinking(s.text);
-        lastToolAction = '正在思考…';
-      } else if (s.kind === 'commentary') {
-        rollup.pushCommentaryDelta(s.text);
-      } else if (s.kind === 'tool_start' || s.kind === 'tool_end') {
-        rollup.upsertToolStep({
-          name: s.toolName,
-          callId: s.toolCallId,
-          args: JSON.stringify({
-            __actionCategory: s.actionCategory,
-            __displayVerb: s.displayVerb,
-            __displayTarget: s.displayTarget,
-            raw: s.args || '',
-          }),
-          result: s.output || '',
-          durationMs: s.durationMs || 0,
-          status: s.kind === 'tool_start' ? 'running' : (s.isError ? 'failed' : 'completed'),
-        }, event.taskId || run.id);
-        lastToolAction = `${s.displayVerb || '执行'} ${s.displayTarget || ''}`.trim().slice(0, 26);
-      } else if (s.kind === 'result' && s.durationMs > 0) {
-        rollup.setDurationMs(s.durationMs);
-      }
-    } else if (event.kind === 'status' || event.kind === 'process') {
-      if (event.text) lastToolAction = String(event.text).split('\n')[0].slice(0, 28);
-    } else if (event.kind === 'tool' && event.tool) {
-      if (event.tool.name !== 'dispatch_native_cli') {
-        rollup.upsertToolStep(event.tool, event.taskId || run.id);
-      }
-      lastToolAction = TOOL_LABELS[event.tool.name] || event.tool.name || '执行工具';
-    } else if (event.kind === 'say' || event.kind === 'plan') {
-      if (event.from !== 'user' && String(event.text || '').trim()) {
-        rollup.completeCommentaryBlock(event.text);
-      }
-    } else if (event.kind === 'input') {
-      if (event.from === 'user' && event.text) {
-        promptCard.querySelector('.member-inspector-task-text').textContent = event.text;
-        rollup.resetClock(event.ts || new Date().toISOString());
-        rollup.setActiveState(true);
-      }
-    } else if (event.kind === 'result' || event.kind === 'answer' || event.kind === 'team-result') {
-      rollup.consumeTrailingAnswerPreview(event.text);
-      rollup.sealCurrentBatch();
-      renderFinalAnswer(event.text);
-    } else if (event.kind === 'error') {
-      rollup.sealCurrentBatch();
-      const errNode = el('div', 'work-inline-error', event.text || '执行出错');
-      root.insertBefore(errNode, answerHost);
-    } else if (event.kind === 'run-state') {
-      status = event.status;
-      rollup.setActiveState(isActive(status));
-    }
-    return true;
-  };
-
-  return {
-    root,
-    accept,
-    setTitle: text => { promptCard.querySelector('.member-inspector-task-text').textContent = text || ''; },
-    update: next => {
-      status = next;
-      rollup.setActiveState(isActive(status));
-    },
-    advanceCursor: seq => { if (Number.isSafeInteger(seq)) lastSeq = Math.max(lastSeq, seq); },
-    get lastSeq() { return lastSeq; },
-    get status() { return status; },
-    get microStatus() {
-      if (status === 'completed') return '已完成交付 ✓';
-      if (status === 'waiting-approval') return '待你批准';
-      if (status === 'failed' || status === 'blocked') return STATUS_LABELS[status] || '异常';
-      if (isActive(status)) return lastToolAction || STATUS_LABELS[status] || '工作中…';
-      return STATUS_LABELS[status] || status;
-    },
-    get detailsLoaded() { return run.detailsLoaded !== false; },
-  };
-}
-
-/**
- * Ultra-compact, collapsed-by-default single-line turn trace for Solo Work.
- * Keeps reasoning & tool execution out of the user's reading path unless explicitly expanded.
- */
-function createCollapsedTurnTrace() {
-  const details = el('details', 'claude-turn-trace is-live');
-  details.open = false;
-
-  const summary = el('summary', 'claude-trace-summary');
-  const dot = el('span', 'claude-trace-dot');
-  dot.setAttribute('aria-hidden', 'true');
-  const ticker = el('span', 'claude-trace-ticker', '正在思考…');
-  const hint = el('span', 'claude-trace-hint', '展开过程');
-  summary.append(dot, ticker, hint);
-
-  const drawer = el('div', 'claude-trace-drawer thin-scroll');
-  details.append(summary, drawer);
-
-  const startedAt = Date.now();
-  const tools = new Map();
-  let currentReasonPre = null;
-  let reasonText = '';
-  let stepCount = 0;
-  let hasThought = false;
-  let settled = false;
-  let latestPreview = '';
-
-  details.addEventListener('toggle', () => {
-    hint.textContent = details.open ? '收起' : '展开过程';
-  });
-
-  const refreshTicker = () => {
-    if (settled) {
-      const secs = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
-      const parts = [];
-      if (hasThought) parts.push('思考已完成');
-      if (stepCount > 0) parts.push(`执行 ${stepCount} 步操作`);
-      if (!parts.length) parts.push('已完成处理');
-      ticker.textContent = `${parts.join(' · ')}（${secs} 秒）`;
-      return;
-    }
-    const stepSuffix = stepCount > 0 ? ` · 第 ${stepCount} 步` : '';
-    ticker.textContent = `${latestPreview || '正在思考…'}${stepSuffix}`;
-  };
-
-  const think = delta => {
-    if (!delta) return;
-    hasThought = true;
-    if (!currentReasonPre) {
-      currentReasonPre = el('pre', 'claude-trace-reasoning');
-      reasonText = '';
-      drawer.append(currentReasonPre);
-    }
-    reasonText += String(delta);
-    currentReasonPre.textContent = reasonText;
-    // Reasoning remains available in the expandable drawer, but raw chain-of-
-    // thought never becomes the live ticker shown in the user's reading path.
-    latestPreview = '正在思考…';
-    refreshTicker();
-    if (details.open) drawer.scrollTop = drawer.scrollHeight;
-  };
-
-  const process = text => {
-    const clean = String(text || '').trim();
-    if (!clean) return;
-    currentReasonPre = null;
-    const line = el('div', 'claude-trace-step', clean.split('\n')[0].slice(0, 140));
-    drawer.append(line);
-    latestPreview = clean.split('\n')[0].slice(0, 46);
-    refreshTicker();
-    if (details.open) drawer.scrollTop = drawer.scrollHeight;
-  };
-
-  const upsertTool = (key, toolObj) => {
-    let pill = tools.get(key);
-    if (!pill) {
-      currentReasonPre = null;
-      stepCount++;
-      pill = createInlineToolPill(toolObj);
-      tools.set(key, pill);
-      drawer.append(pill.node);
-    } else {
-      pill.sync(toolObj);
-    }
-    const semantic = TOOL_LABELS[toolObj.name] || toolObj.name || '执行工具';
-    const target = summarizeToolTarget(toolObj.name, toolObj.args);
-    latestPreview = target ? `${semantic}：${target}` : semantic;
-    refreshTicker();
-    if (details.open) drawer.scrollTop = drawer.scrollHeight;
-  };
-
-  const seal = () => {
-    if (settled) return;
-    settled = true;
-    details.classList.remove('is-live');
-    refreshTicker();
-  };
-
-  return { node: details, think, process, upsertTool, seal };
-}
-
-function formatDeliverableSize(bytes) {
-  const n = Number(bytes || 0);
-  if (!Number.isFinite(n) || n <= 0) return '0 B';
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
-}
-
 export function deliveryEvidenceLabel(files) {
   const names = files.map(file => file.name || '');
   const verified = files.filter(file => file.outputEvidence).length;
@@ -695,60 +498,12 @@ function derivePackageTitle(run, deliverables) {
   return cleaned || '项目成品';
 }
 
-function renderDeliverablePackageZone({
-  run, status, files = [], changes = [], sandboxCheckouts = [], checkpoints = [], artOpenBtn, artifactStrip, dock, api, isGroup = false, fallbackCwd = '',
-}) {
+function renderDeliveryActions({ run, files, changes, artifactStrip, api, fallbackCwd }) {
   artifactStrip.replaceChildren();
-  const primaryFiles = (files || []).filter(f => f.available !== false && f.category !== 'byproduct');
-  const byproductCount = (files || []).filter(f => f.category === 'byproduct').length;
-  const taskDeliverables = primaryFiles.filter(f => f.sourceScope !== 'project');
-  const projectDeliverables = primaryFiles.filter(f => f.sourceScope === 'project');
-  const sbCount = sandboxCheckouts.reduce((acc, s) => acc + ((s.diff?.changes || []).length), 0);
+  const eligible = files.filter(f => f.available !== false && f.category !== 'byproduct');
+  const taskFiles = eligible.filter(f => f.sourceScope !== 'project');
+  const deliverables = taskFiles.length ? taskFiles : (changes.length ? [] : eligible);
 
-  const visibleCount = primaryFiles.length + (changes.length ? 1 : 0) + (sbCount ? 1 : 0);
-  artOpenBtn.hidden = visibleCount === 0 && checkpoints.length === 0;
-  if (visibleCount > 0 || checkpoints.length > 0) {
-    const countNum = primaryFiles.length || sbCount || changes.length || checkpoints.length;
-    if (isGroup) {
-      artOpenBtn.innerHTML = `${svgIcon('box', 13)}<span>群文件 ${countNum}</span>`;
-    } else {
-      artOpenBtn.textContent = `实时画布 (${countNum})`;
-    }
-  }
-
-  if (visibleCount === 0 && checkpoints.length === 0) {
-    artifactStrip.hidden = true;
-    return;
-  }
-  artifactStrip.hidden = false;
-
-  if (checkpoints.length > 1) {
-    const cpRow = el('div', 'work-inline-checkpoints');
-    cpRow.append(el('span', 'work-inline-cp-title', '⏱ 时光机版本：'));
-    for (const cp of checkpoints) {
-      const b = el('button', 'work-inline-cp-btn', `v${cp.version}`);
-      b.type = 'button';
-      b.title = `v${cp.version} · ${cp.label || '历史快照'}（点击在右侧画布对比或回退）`;
-      b.onclick = () => dock?.openArtifacts({ checkpointId: cp.id });
-      cpRow.append(b);
-    }
-    const latestBtn = el('button', 'work-inline-cp-btn is-live', '最新');
-    latestBtn.type = 'button';
-    latestBtn.onclick = () => dock?.openArtifacts({ checkpointId: '' });
-    cpRow.append(latestBtn);
-    artifactStrip.append(cpRow);
-  }
-
-  // 1. Sandbox Checkout Sync-Back Banner (0.4.4 Hybrid Workspace)
-  if (sbCount > 0) {
-    const sbChip = el('button', 'claude-artifact-chip is-diff');
-    sbChip.type = 'button';
-    sbChip.innerHTML = `<span class="claude-art-icon">${svgIcon('sync', 15)}</span><span class="claude-art-info"><strong>${isGroup ? '群沙盒副本待回写' : '沙盒工位待回写'} (${sbCount})</strong><small>核验彩色 Diff 并增量同步回 Windows</small></span><span class="claude-art-open">回写 ↗</span>`;
-    sbChip.onclick = () => dock?.openArtifacts({ showSandbox: true });
-    artifactStrip.append(sbChip);
-  }
-
-  // Helper to run native folder pick + backend /export-deliverables
   const runLocalExport = async ({ btn, statusRow, folderName = '', forceFolder = false }) => {
     const picker = window.__dimensionPickFolder;
     if (!picker || !api) return;
@@ -786,191 +541,47 @@ function renderDeliverablePackageZone({
     }
   };
 
-  // 2. Task-Scoped Finished Deliverables (1 file -> Single File Card; >=2 or nested -> Package Folder/ZIP Card)
-  const effectiveDeliverables = taskDeliverables.length > 0
-    ? taskDeliverables
-    : (changes.length === 0 ? projectDeliverables : []);
-
-  if (effectiveDeliverables.length === 1 && !String(effectiveDeliverables[0].relativePath || '').includes('/')) {
-    const f = effectiveDeliverables[0];
-    const card = el('div', 'deliverable-card is-single');
-    const mainRow = el('div', 'deliverable-card-head');
-    const info = el('div', 'deliverable-card-info');
-    info.append(
-      iconNode('file', 'deliverable-icon', 19),
-      el('div', 'deliverable-titles')
-    );
-    const titles = info.lastChild;
-    titles.append(
-      el('strong', 'deliverable-name', f.name),
-      el('span', 'deliverable-meta', `${taskDeliverables.length ? "任务文件" : "项目文件"} · ${formatDeliverableSize(f.bytes)}${byproductCount > 0 ? ` · 已隐藏 ${byproductCount} 份过程草稿` : ''}`)
-    );
-
-    const statusLabel = el('span', 'deliverable-run-status', (STATUS_LABELS[status] || status) + ' · ');
-    titles.querySelector('.deliverable-meta').prepend(statusLabel);
-    const actions = el('div', 'deliverable-actions');
-    const saveBtn = el('button', 'deliverable-btn is-primary');
-    saveBtn.type = 'button';
-    saveBtn.innerHTML = `${svgIcon('download', 14)}<span>保存到电脑…</span>`;
-    const previewBtn = el('button', 'deliverable-btn');
-    previewBtn.type = 'button';
-    previewBtn.innerHTML = `${svgIcon('eye', 14)}<span>预览</span>`;
-    previewBtn.onclick = () => dock?.openArtifacts({ fileUrl: f.url });
-    actions.append(saveBtn, previewBtn);
-    mainRow.append(info, actions);
-
-    const statusRow = el('div', 'deliverable-status-row');
-    statusRow.hidden = true;
-    saveBtn.onclick = () => void runLocalExport({ btn: saveBtn, statusRow, forceFolder: false });
-
-    card.append(mainRow, statusRow);
-    appendDeliveryEvidence(card, effectiveDeliverables);
-    artifactStrip.append(card);
-  } else if (effectiveDeliverables.length >= 1) {
-    const pkgTitle = derivePackageTitle(run, effectiveDeliverables);
-    const totalBytes = effectiveDeliverables.reduce((s, f) => s + Number(f.bytes || 0), 0);
-    const entryFile = effectiveDeliverables.find(f => /^index\.html?$/i.test(f.name))
-      || effectiveDeliverables.find(f => /\.html?$/i.test(f.name))
-      || effectiveDeliverables.find(f => /\.md$/i.test(f.name))
-      || effectiveDeliverables[0];
-
-    const card = el('div', 'deliverable-card is-package');
-    const mainRow = el('div', 'deliverable-card-head');
-    const info = el('div', 'deliverable-card-info');
-    info.append(
-      iconNode('box', 'deliverable-icon', 20),
-      el('div', 'deliverable-titles')
-    );
-    const titles = info.lastChild;
-    titles.append(
-      el('strong', 'deliverable-name', pkgTitle),
-      el('span', 'deliverable-meta', `${taskDeliverables.length ? "任务文件包" : "项目文件包"} · 共 ${effectiveDeliverables.length} 个文件（${formatDeliverableSize(totalBytes)}）${byproductCount > 0 ? ` · 已过滤 ${byproductCount} 份过程副产品` : ''}`)
-    );
-
-    const statusLabel = el('span', 'deliverable-run-status', (STATUS_LABELS[status] || status) + ' · ');
-    titles.querySelector('.deliverable-meta').prepend(statusLabel);
-    const actions = el('div', 'deliverable-actions');
-    const saveFolderBtn = el('button', 'deliverable-btn is-primary');
-    saveFolderBtn.type = 'button';
-    saveFolderBtn.innerHTML = `${svgIcon('folder', 14)}<span>保存为本地文件夹…</span>`;
-
-    const zipLink = el('a', 'deliverable-btn');
-    zipLink.innerHTML = `${svgIcon('archive', 14)}<span>下载 .zip</span>`;
-    zipLink.href = `/api/dimension/work/runs/${encodeURIComponent(run.id)}/deliverables.zip`;
-    zipLink.download = `${pkgTitle}.zip`;
-
-    const previewBtn = el('button', 'deliverable-btn');
-    previewBtn.type = 'button';
-    previewBtn.innerHTML = `${svgIcon('eye', 14)}<span>预览</span>`;
-    previewBtn.onclick = () => dock?.openArtifacts({ fileUrl: entryFile?.url });
-
-    actions.append(saveFolderBtn, zipLink, previewBtn);
-    mainRow.append(info, actions);
-
-    const treeDetails = el('details', 'deliverable-tree');
-    const treeSummary = el('summary', '', `▸ 查看成品目录清单（${effectiveDeliverables.length} 项）`);
-    const treeList = el('div', 'deliverable-tree-list thin-scroll');
-    for (const f of effectiveDeliverables) {
-      const itemBtn = el('button', 'deliverable-tree-item');
-      itemBtn.type = 'button';
-      itemBtn.append(
-        el('span', 'deliverable-tree-path', f.relativePath || f.name),
-        el('span', 'deliverable-tree-size', formatDeliverableSize(f.bytes))
-      );
-      itemBtn.onclick = () => dock?.openArtifacts({ fileUrl: f.url });
-      treeList.append(itemBtn);
+  const actions = el('div', 'deliverable-actions');
+  const statusRow = el('div', 'deliverable-status-row');
+  statusRow.hidden = true;
+  if (deliverables.length) {
+    const folder = deliverables.length > 1 || String(deliverables[0].relativePath || '').includes('/');
+    const folderName = folder ? derivePackageTitle(run, deliverables) : '';
+    const save = el('button', 'deliverable-btn is-primary', folder ? '保存为本地文件夹…' : '保存到电脑…');
+    save.type = 'button';
+    save.onclick = () => void runLocalExport({ btn: save, statusRow, folderName, forceFolder: folder });
+    actions.append(save);
+    if (folder) {
+      const zip = el('a', 'deliverable-btn', '下载 .zip');
+      zip.href = '/api/dimension/work/runs/' + encodeURIComponent(run.id) + '/deliverables.zip';
+      zip.download = folderName + '.zip';
+      actions.append(zip);
     }
-    treeDetails.append(treeSummary, treeList);
-
-    const statusRow = el('div', 'deliverable-status-row');
-    statusRow.hidden = true;
-    saveFolderBtn.onclick = () => void runLocalExport({ btn: saveFolderBtn, statusRow, folderName: pkgTitle, forceFolder: true });
-
-    card.append(mainRow, treeDetails, statusRow);
-    appendDeliveryEvidence(card, effectiveDeliverables);
-    artifactStrip.append(card);
   }
-
-  // 3. Local Windows Project Direct Modifications
-  const projRoot = run.workspace?.project || fallbackCwd || '';
-  const isLocalWinProj = projRoot && !String(projRoot).startsWith('\\\\');
-  if (changes.length > 0) {
-    const diffCard = el('div', 'deliverable-card is-local-proj');
-    const row = el('div', 'deliverable-card-head');
-    const info = el('div', 'deliverable-card-info');
-    info.append(
-      iconNode('wrench', 'deliverable-icon', 18),
-      el('div', 'deliverable-titles')
-    );
-    info.lastChild.append(
-      el('strong', 'deliverable-name', `已在项目目录更新 ${changes.length} 个文件`),
-      el('span', 'deliverable-meta', isLocalWinProj ? projRoot : '支持查看修改前后红绿 Diff 与一键恢复')
-    );
-    const actions = el('div', 'deliverable-actions');
-    if (isLocalWinProj && window.chrome?.webview?.postMessage) {
-      const openDirBtn = el('button', 'deliverable-btn is-primary');
-      openDirBtn.type = 'button';
-      openDirBtn.innerHTML = `${svgIcon('folderOpen', 14)}<span>打开本地项目文件夹</span>`;
-      openDirBtn.onclick = () => window.__dimensionRevealPath?.(projRoot);
-      actions.append(openDirBtn);
-    }
-    const diffBtn = el('button', 'deliverable-btn');
-    diffBtn.type = 'button';
-    diffBtn.innerHTML = `${svgIcon('diff', 14)}<span>查看变更对比</span>`;
-    diffBtn.onclick = () => dock?.openArtifacts({ showChanges: true });
-    actions.append(diffBtn);
-    row.append(info, actions);
-    diffCard.append(row);
-    artifactStrip.append(diffCard);
+  const project = run.workspace?.project || fallbackCwd;
+  if (changes.length && project && window.__dimensionRevealPath) {
+    const reveal = el('button', 'deliverable-btn', '打开项目文件夹');
+    reveal.type = 'button';
+    reveal.onclick = () => window.__dimensionRevealPath(project);
+    actions.append(reveal);
   }
+  artifactStrip.hidden = !actions.childElementCount;
+  artifactStrip.append(actions, statusRow);
+  appendDeliveryEvidence(artifactStrip, deliverables);
 }
 
 /**
- * Claude-style Solo Work Thread View (Focused Single Thread + Continuous Stream)
+ * Pure Solo Work Thread View (Focused Single Thread + Continuous Stream; zero top thread bar)
  */
 function createClaudeSoloThreadView(run, {
-  api, transcript, nameOf, avatarOf, onAction, onArtifacts, onApproval, onDetails, onQuote, onNewThread, onSelectChoice, onContinue, dock, handoffAvailable, fallbackCwd,
+  api, transcript, nameOf, avatarOf, onArtifacts, onApproval, onDetails, onQuote, onSelectChoice, onContinue, showNotice, dock, fallbackCwd,
 }) {
+  const viewAbort = new AbortController();
   const root = el('section', 'claude-thread-stage work-run');
   root.dataset.runId = run.id;
   root.tabIndex = -1;
 
-  // Sticky lightweight thread top bar
-  const topBar = el('header', 'claude-thread-bar');
-  const titleGroup = el('div', 'claude-thread-meta');
-  const projBadge = el('span', 'claude-proj-pill');
-  projBadge.innerHTML = `${svgIcon('folder', 12)} `;
-  projBadge.append(document.createTextNode(projectDisplayLabel(run.workspace, fallbackCwd)));
-  if (run.workspace?.project) projBadge.title = run.workspace.project;
-  const stateBadge = el('span', 'claude-state-pill');
-  titleGroup.append(projBadge, stateBadge);
-
-  const barActions = el('div', 'claude-bar-actions');
-  const overviewOpenBtn = el('button', 'claude-bar-btn', '任务面板');
-  overviewOpenBtn.type = 'button';
-  overviewOpenBtn.title = '打开右侧三段式任务概览（进度 / 产物 / 上传文件）';
-  overviewOpenBtn.onclick = () => dock?.openOverview?.();
-
-  const artOpenBtn = el('button', 'claude-bar-btn', '实时画布');
-  artOpenBtn.type = 'button';
-  artOpenBtn.hidden = true;
-  artOpenBtn.onclick = () => dock?.openArtifacts({});
-
-  const handoffBtn = el('button', 'claude-bar-btn', '导出交接');
-  handoffBtn.type = 'button';
-  handoffBtn.dataset.action = 'handoff';
-  handoffBtn.hidden = !handoffAvailable;
-  handoffBtn.onclick = () => onAction('handoff', run.id);
-
-  const newThreadBtn = el('button', 'claude-bar-btn is-accent', '＋ 新对话');
-  newThreadBtn.type = 'button';
-  newThreadBtn.title = '开启一条全新的独立项目对话';
-  newThreadBtn.onclick = () => onNewThread?.();
-
-  barActions.append(overviewOpenBtn, artOpenBtn, handoffBtn, newThreadBtn);
-  topBar.append(titleGroup, barActions);
-
-  // Continuous Conversation Stream
+  // 连续对话流（顶部干干净净只留居中白色浮动人设气泡，零冗余横条）
   const stream = el('div', 'claude-stream');
 
   // Initial User Prompt Bubble
@@ -983,8 +594,9 @@ function createClaudeSoloThreadView(run, {
   stream.append(firstUserBubble);
 
   // Lazy details loader button if historical run events weren't preloaded
-  const lazyLoadBtn = el('button', 'claude-lazy-load', '▸ 点击展开历史思考与工具执行步骤');
+  const lazyLoadBtn = el('button', 'claude-lazy-load');
   lazyLoadBtn.type = 'button';
+  lazyLoadBtn.append(iconNode('chevronRight', 'ui-icon-wrap', 12), el('span', '', '点击展开历史思考与工具执行步骤'));
   lazyLoadBtn.hidden = run.detailsLoaded !== false;
   lazyLoadBtn.onclick = () => {
     lazyLoadBtn.disabled = true;
@@ -998,12 +610,9 @@ function createClaudeSoloThreadView(run, {
   const approvalZone = el('div', 'claude-approval-zone');
   const artifactStrip = el('div', 'claude-artifact-strip');
   artifactStrip.hidden = true;
-  const filesHiddenStore = el('div', 'work-artifacts-hidden');
-  filesHiddenStore.hidden = true;
-  filesHiddenStore.dataset.artifactOwner = run.id;
 
-  stream.append(timeline, approvalZone, artifactStrip, filesHiddenStore);
-  root.append(topBar, stream);
+  stream.append(timeline, approvalZone);
+  root.append(stream);
 
   let activeRollup = null;
   let currentTurnStartIso = run.createdAt || '';
@@ -1027,19 +636,47 @@ function createClaudeSoloThreadView(run, {
     }
   };
 
-  let answerBlock = null;
+  let answerBlock = null, direct = false, engine = '', callId = '';
   let compactionBanner = null;
   let lastSeq = 0;
   let status = run.status || 'queued';
   let connected = true;
   let liveArtTimer = null;
   const seenDevUrls = new Set();
+  const pendingWebTools = new Map();
+  const unpairedWebSyncs = new Map();
+  const openQueryUrl = url => dock?.syncAgentBrowser?.(url, '', { autoReveal: true });
+
+  // Older browser-sync records have no call ID. Match their URL to the following
+  // navigation receipt so redirects, identical requests and history count once.
+  const recordWebTool = (name, id, args, result, status, ts, native) => {
+    if (!['browser_navigate', 'web_fetch'].includes(String(name || '').split('__').pop().toLowerCase())) return false;
+    const fields = value => {
+      if (typeof value !== 'string') return value || {};
+      try { return JSON.parse(value) || {}; } catch { return {}; }
+    };
+    const key = (native ? 'native:' : 'cli:') + id;
+    const input = fields(args);
+    const url = fields(result).url || input.url || pendingWebTools.get(key);
+    if (status === 'running') {
+      if (id && input.url) pendingWebTools.set(key, input.url);
+      return true;
+    }
+    pendingWebTools.delete(key);
+    if (status === 'failed' || !url) return false;
+    const syncKey = unpairedWebSyncs.has(key) ? key : url;
+    const count = native ? (unpairedWebSyncs.get(syncKey) || 0) : 0;
+    if (count === 1) unpairedWebSyncs.delete(syncKey);
+    else if (count > 1) unpairedWebSyncs.set(syncKey, count - 1);
+    else ensureRollup(ts).recordWebQuery(url, openQueryUrl);
+    return true;
+  };
 
   const scheduleLiveArtifactSync = targetTaskId => {
     if (liveArtTimer) clearTimeout(liveArtTimer);
     liveArtTimer = setTimeout(() => {
       liveArtTimer = null;
-      onArtifacts(targetTaskId || run.id, filesHiddenStore);
+      onArtifacts(targetTaskId || run.id);
     }, 420);
   };
 
@@ -1047,17 +684,16 @@ function createClaudeSoloThreadView(run, {
     const clean = String(rawUrl || '').trim();
     if (!clean || seenDevUrls.has(clean)) return;
     seenDevUrls.add(clean);
-    dock?.registerDevServerUrl?.(clean, { autoReveal: true });
-    timeline.append(createDevServerCapsule(clean, dock));
+    dock?.registerDevServerUrl?.(clean);
   };
 
   const appendAssistantTurn = (text, messageEvent) => {
     if (!String(text || '').trim()) return null;
     sealRollup();
     const block = el('article', 'claude-assistant-turn work-message');
-    const author = el('div', 'claude-assistant-author', nameOf(run.botId));
+    const author = el('div', 'claude-assistant-author', direct ? (engine || 'CLI') : nameOf(run.botId));
     const body = el('div', 'claude-assistant-body');
-    renderRichMessage(body, text);
+    if (direct) { body.classList.add('work-cli-original'); body.textContent = text; } else renderRichMessage(body, text);
     block.append(author, body);
     if (messageEvent) decorateMessage(block, messageEvent, { nameOf, onQuote });
     timeline.append(block);
@@ -1065,19 +701,12 @@ function createClaudeSoloThreadView(run, {
   };
 
   const update = next => {
-    if (status !== next) {
-      const fileStatus = artifactStrip.querySelector('.deliverable-run-status');
-      if (fileStatus) fileStatus.textContent = (STATUS_LABELS[next] || next) + ' · ';
-    }
     status = next;
     root.dataset.status = status;
-    const label = !connected && isActive(status) ? '重连中…' : (STATUS_LABELS[status] || status);
-    stateBadge.textContent = label;
-    stateBadge.dataset.status = status;
-    handoffBtn.hidden = !handoffAvailable;
+    root.dataset.connected = connected ? '1' : '0';
     if (activeRollup) activeRollup.setActiveState(isActive(status));
     if (!isActive(status)) {
-      sealRollup();
+      activeRollup?.finishTurn();
     }
   };
 
@@ -1088,38 +717,43 @@ function createClaudeSoloThreadView(run, {
       if (event.kind === 'think') {
         ensureRollup(event.ts).pushThinking(event.text);
       } else if (event.kind === 'status' || event.kind === 'process') {
-        if (event.text) ensureRollup(event.ts);
+        if (event.evidenceCallId && event.summarySource === 'cli') callId = event.evidenceCallId;
+        if (event.text && !direct) ensureRollup(event.ts);
       } else if (event.kind === 'commentary') {
         ensureRollup(event.ts).pushCommentaryDelta(event.text);
       } else if (event.kind === 'project-instructions' && event.instructions) {
         ensureRollup(event.ts).showProjectInstructions(event.instructions);
       } else if (event.kind === 'broker-enriched' && event.broker) {
-        ensureRollup(event.ts).renderBrokerEnrichment(event.broker);
+        direct = Boolean(event.broker.directDispatch); engine = event.broker.engineName || event.broker.engineId;
+        if (!direct) ensureRollup(event.ts).renderBrokerEnrichment(event.broker);
       } else if (event.kind === 'cli-step' && event.step) {
         const rStream = ensureRollup(event.ts);
         const s = event.step;
         if (s.kind === 'thinking') {
           rStream.pushThinking(s.text);
         } else if (s.kind === 'commentary') {
-          rStream.pushCommentaryDelta(s.text);
+          rStream.pushCommentaryDelta(s.text, direct);
         } else if (s.kind === 'tool_start' || s.kind === 'tool_end') {
-          rStream.upsertToolStep({
-            name: s.toolName,
-            callId: s.toolCallId,
-            args: JSON.stringify({
-              __actionCategory: s.actionCategory,
-              __displayVerb: s.displayVerb,
-              __displayTarget: s.displayTarget,
-              raw: s.args || '',
-            }),
-            result: s.output || '',
-            durationMs: s.durationMs || 0,
-            status: s.kind === 'tool_start' ? 'running' : (s.isError ? 'failed' : 'completed'),
-          }, event.taskId || run.id);
+          const stepStatus = s.kind === 'tool_start' ? 'running' : (s.isError ? 'failed' : 'completed');
+          if (!recordWebTool(s.toolName, s.toolCallId, s.args, s.output, stepStatus, event.ts, false)) {
+            rStream.upsertToolStep({
+              name: s.toolName,
+              callId: s.toolCallId,
+              args: JSON.stringify({
+                __actionCategory: s.actionCategory,
+                __displayVerb: s.displayVerb,
+                __displayTarget: s.displayTarget,
+                raw: s.args || '',
+              }),
+              result: s.output || '',
+              durationMs: s.durationMs || 0,
+              status: stepStatus,
+            }, event.taskId || run.id);
+          }
           if (s.kind === 'tool_end' && !s.isError && s.actionCategory === 'edit') {
             scheduleLiveArtifactSync(event.taskId || run.id);
           }
-          const devUrl = s.detectedDevUrl || detectLocalDevUrl(s.output);
+          const devUrl = s.actionCategory === 'command' && (s.detectedDevUrl || detectLocalDevUrl(s.output));
           if (devUrl) announceDevUrl(devUrl);
         } else if (s.kind === 'result' && s.durationMs > 0) {
           rStream.setDurationMs(s.durationMs);
@@ -1128,22 +762,29 @@ function createClaudeSoloThreadView(run, {
         sealRollup();
         timeline.append(createChoicePromptCard({
           question: event.choice.question,
+          subtitle: event.choice.subtitle || '',
+          multiSelect: Boolean(event.choice.multiSelect),
           options: event.choice.options,
           onSelect: value => onSelectChoice?.(value),
         }));
       } else if (event.kind === 'tool' && event.tool) {
-        if (event.tool.name !== 'dispatch_native_cli' && event.tool.name !== 'ask_user_choice') {
-          ensureRollup(event.ts).upsertToolStep(event.tool, event.taskId || run.id);
-          if (event.tool.status === 'completed') {
-            if (event.tool.name === 'write_file' || event.tool.name === 'edit_file') {
+        const t = event.tool;
+        if (t.name === 'dispatch_native_cli' || t.name === 'ask_user_choice') {
+          ensureRollup(event.ts);
+        } else if (!recordWebTool(t.name, t.callId, t.args, t.result, t.status, event.ts, true)) {
+          ensureRollup(event.ts).upsertToolStep(decorateToolForRollup(t), event.taskId || run.id);
+          if (t.status === 'completed') {
+            if (t.name === 'write_file' || t.name === 'edit_file') {
               scheduleLiveArtifactSync(event.taskId || run.id);
             }
-            const devUrl = detectLocalDevUrl(event.tool.result);
+            const devUrl = ['run_command','sandbox_exec','run_in_vm','host_exec'].includes(t.name) && detectLocalDevUrl(t.result);
             if (devUrl) announceDevUrl(devUrl);
           }
-        } else {
-          ensureRollup(event.ts);
         }
+      } else if (event.kind === 'browser-sync') {
+        const key = event.callId ? 'native:' + event.callId : event.url;
+        unpairedWebSyncs.set(key, (unpairedWebSyncs.get(key) || 0) + 1);
+        ensureRollup(event.ts).recordWebQuery(event.url, openQueryUrl);
       } else if (event.kind === 'context-compaction') {
         const phaseLabel = {
           started: '正在自动精简早期上下文记录…',
@@ -1159,12 +800,15 @@ function createClaudeSoloThreadView(run, {
           const tokenInfo = event.phase === 'completed' && Number.isSafeInteger(event.beforeTokens) && Number.isSafeInteger(event.afterTokens) && event.beforeTokens > event.afterTokens
             ? `（${event.beforeTokens.toLocaleString('zh-CN')} → ${event.afterTokens.toLocaleString('zh-CN')} tokens）`
             : '';
-          compactionBanner.textContent = `✦ ${phaseLabel}${tokenInfo}`;
+          compactionBanner.textContent = `${phaseLabel}${tokenInfo}`;
         }
       } else if (event.kind === 'input') {
-        sealRollup(event.ts);
+        activeRollup?.finishTurn(event.ts);
         activeRollup = null;
+        pendingWebTools.clear();
+        unpairedWebSyncs.clear();
         answerBlock = null;
+        compactionBanner = null;
         currentTurnStartIso = event.ts || new Date().toISOString();
         markErrorsStale(timeline);
         if (event.from === 'user') {
@@ -1200,7 +844,7 @@ function createClaudeSoloThreadView(run, {
             answerBlock = appendAssistantTurn(event.text, event);
           } else {
             const body = answerBlock.querySelector('.claude-assistant-body');
-            if (body) renderRichMessage(body, event.text);
+            if (body) { if (direct) body.textContent = event.text; else renderRichMessage(body, event.text); }
             decorateMessage(answerBlock, event, { nameOf, onQuote });
           }
         }
@@ -1226,15 +870,19 @@ function createClaudeSoloThreadView(run, {
               answerBlock = appendAssistantTurn(event.text, event);
             } else {
               const body = answerBlock.querySelector('.claude-assistant-body');
-              if (body) renderRichMessage(body, event.text);
+              if (body) { if (direct) body.textContent = event.text; else renderRichMessage(body, event.text); }
               decorateMessage(answerBlock, event, { nameOf, onQuote });
             }
           }
         }
-        if (event.taskId || run.id) onArtifacts(event.taskId || run.id, filesHiddenStore);
+        if (!isTerminalFailure && direct && callId && event.text) {
+          window.dispatchEvent(new CustomEvent('dimension:cli-reply-complete', { detail: { run: run.id, id: callId } }));
+        }
+        if (event.kind === 'result') activeRollup?.finishTurn(event.ts);
+        if (event.taskId || run.id) onArtifacts(event.taskId || run.id);
       } else if (event.kind === 'run-state') {
         if (event.ts && activeRollup) activeRollup.noteEventTime(event.ts);
-        if (event.status === 'running') answerBlock = null;
+        if (event.status === 'running') { answerBlock = null; callId = ''; direct = false; }
         update(event.status);
       } else if (event.kind === 'approval') {
         onApproval(event.botId);
@@ -1253,21 +901,24 @@ function createClaudeSoloThreadView(run, {
     else if (run.answer) answerBlock = appendAssistantTurn(run.answer, { text: run.answer, from: run.botId });
   }
 
-  const renderArtifactChips = ({ files = [], changes = [], sandboxCheckouts = [], checkpoints = [] }) => {
-    renderDeliverablePackageZone({
-      run, status, files, changes, sandboxCheckouts, checkpoints, artOpenBtn, artifactStrip, dock, api, isGroup: false, fallbackCwd,
-    });
+  let deliveryKey = '';
+  const renderArtifactChips = ({ files, changes }) => {
+    const key = JSON.stringify([files, changes.length, run.workspace?.project, fallbackCwd]);
+    if (deliveryKey !== key) {
+      deliveryKey = key;
+      renderDeliveryActions({ run, files, changes, artifactStrip, api, fallbackCwd });
+    }
+    return artifactStrip;
   };
 
   const presentApprovals = (rows, handlers = {}) => syncApprovalZone(
-    approvalZone, rows, row => buildApprovalCard(row, { nameOf, isGroup: false, handlers }),
+    approvalZone, rows, row => buildApprovalCard(row, { nameOf, handlers }),
   );
 
   update(status);
 
   return {
     root,
-    files: filesHiddenStore,
     accept,
     update: next => changeTranscript(transcript, () => update(next)),
     setTitle: text => {
@@ -1282,716 +933,12 @@ function createClaudeSoloThreadView(run, {
     renderArtifactChips,
     presentApprovals,
     setConnected: val => { connected = val; update(status); },
-    setHandoffAvailable: val => { handoffAvailable = val === true; update(status); },
+    setHandoffAvailable: () => {},
     advanceCursor: seq => { if (Number.isSafeInteger(seq)) lastSeq = Math.max(lastSeq, seq); },
-    get lastSeq() { return lastSeq; },
-    get status() { return status; },
-    get detailsLoaded() { return run.detailsLoaded !== false; },
-  };
-}
-
-/**
- * Grok Heavy-style Group Roundtable View:
- * - Top: Multi-Agent Roundtable Bar (Lead + Member pulse avatars; click any member to inspect live thoughts in right dock)
- * - Body: Pure 1v1 conversation exclusively between User and Group Owner (Lead)!
- */
-function createGrokGroupRoundtableView(run, {
-  api, transcript, nameOf, avatarOf, groupMembersOf, onAction, onArtifacts, onApproval, onDetails, onQuote, onNewThread, onInspectMember, onSelectChoice, onContinue, dock, handoffAvailable, fallbackCwd,
-}) {
-  // P1：视图级监听统一挂在这个 controller 上，视图被替换 / 会话关闭时 abort。
-  const viewAbort = new AbortController();
-  const root = el('section', 'claude-thread-stage is-grok-roundtable work-run');
-  root.dataset.runId = run.id;
-  root.dataset.workKind = 'group';
-  root.tabIndex = -1;
-
-  // 1. Star-Rail Pure Avatar + Short ID Top Stage (zero text buttons; text relocated to hover cards & ··· menu)
-  const roundtable = el('header', 'grok-roundtable-bar is-star-rail');
-  ensureRelaySvg(roundtable);
-
-  const railWrap = el('div', 'star-rail-row');
-  const seatsRow = el('div', 'grok-roundtable-seats star-rail-seats thin-scroll');
-  const tailActions = el('div', 'star-rail-tail');
-
-  const artOpenBtn = el('button', 'star-tail-icon-btn is-art-badge');
-  artOpenBtn.type = 'button';
-  artOpenBtn.hidden = true;
-  artOpenBtn.title = '打开群组交付成果面板';
-  artOpenBtn.setAttribute('aria-label', '打开群组交付成果面板');
-  artOpenBtn.innerHTML = svgIcon('box', 14);
-  artOpenBtn.onclick = () => dock?.openArtifacts({});
-
-  const inviteTriggerBtn = el('button', 'star-tail-icon-btn is-dashed');
-  inviteTriggerBtn.type = 'button';
-  inviteTriggerBtn.title = '邀请新成员入群';
-  inviteTriggerBtn.setAttribute('aria-label', '邀请新成员入群');
-  inviteTriggerBtn.innerHTML = svgIcon('plus', 13);
-  inviteTriggerBtn.onclick = () => document.getElementById('groupInviteBtn')?.click();
-
-  const moreWrap = el('div', 'star-more-wrap');
-  const moreBtn = el('button', 'star-tail-icon-btn');
-  moreBtn.type = 'button';
-  moreBtn.title = '更多群组操作（新对话 / 群设置 / 导出交接包）';
-  moreBtn.setAttribute('aria-label', '更多群组操作');
-  moreBtn.textContent = '⋯';
-
-  const moreMenu = el('div', 'star-more-popover');
-  moreMenu.hidden = true;
-
-  const newThreadBtn = el('button', 'star-menu-item');
-  newThreadBtn.type = 'button';
-  newThreadBtn.innerHTML = `${svgIcon('plus', 13)}<span>开启新圆桌对话</span>`;
-  newThreadBtn.onclick = () => { moreMenu.hidden = true; onNewThread?.(); };
-
-  const groupInfoBtn = el('button', 'star-menu-item');
-  groupInfoBtn.type = 'button';
-  groupInfoBtn.innerHTML = `${svgIcon('sliders', 13)}<span>群组详情与成员管理</span>`;
-  groupInfoBtn.onclick = () => { moreMenu.hidden = true; document.getElementById('groupBar')?.click(); };
-
-  const handoffBtn = el('button', 'star-menu-item');
-  handoffBtn.type = 'button';
-  handoffBtn.dataset.action = 'handoff';
-  handoffBtn.hidden = !handoffAvailable;
-  handoffBtn.innerHTML = `${svgIcon('archive', 13)}<span>导出任务交接包</span>`;
-  handoffBtn.onclick = () => { moreMenu.hidden = true; onAction('handoff', run.id); };
-
-  moreMenu.append(newThreadBtn, groupInfoBtn, handoffBtn);
-  moreBtn.onclick = e => {
-    e.stopPropagation();
-    moreMenu.hidden = !moreMenu.hidden;
-  };
-  document.addEventListener('pointerdown', e => {
-    if (!moreMenu.hidden && !moreWrap.contains(e.target)) moreMenu.hidden = true;
-  }, { signal: viewAbort.signal });
-  moreWrap.append(moreBtn, moreMenu);
-
-  tailActions.append(artOpenBtn, inviteTriggerBtn, moreWrap);
-  railWrap.append(seatsRow, tailActions);
-
-  // 2px Ultra-Thin Bottom Progress Hairline (replaces text progress capsule!)
-  const hairlineTrack = el('div', 'star-progress-hairline');
-  const hairlineFill = el('div', 'star-progress-fill');
-  hairlineTrack.append(hairlineFill);
-  hairlineTrack.hidden = true;
-
-  roundtable.append(railWrap, hairlineTrack);
-
-  // 2. Pure 1v1 Conversation Stream (User <-> Group Owner Lead ONLY; ZERO thinking/tool noise!)
-  const stream = el('div', 'claude-stream');
-
-  const firstUserBubble = el('div', 'bubble user claude-user-turn work-run-title');
-  const firstUserText = el('div', 'claude-user-text');
-  let lastRawTitle = String(run.text || '');
-  renderWorkUserTurnContent(firstUserText, lastRawTitle);
-  firstUserBubble.append(firstUserText);
-  decorateMessage(firstUserBubble, { ...run, from: 'user' }, { nameOf, onQuote });
-  stream.append(firstUserBubble);
-
-  const timeline = el('div', 'claude-timeline');
-  const approvalZone = el('div', 'claude-approval-zone');
-  const artifactStrip = el('div', 'claude-artifact-strip');
-  artifactStrip.hidden = true;
-  const filesHiddenStore = el('div', 'work-artifacts-hidden');
-  filesHiddenStore.hidden = true;
-  filesHiddenStore.dataset.artifactOwner = run.id;
-
-  stream.append(timeline, approvalZone, artifactStrip, filesHiddenStore);
-  root.append(roundtable, stream);
-
-  // Off-stage Lead Inspector View: keeps Group Owner's reasoning & scheduling tools completely out of main chat,
-  // while still inspectable on-demand by clicking the Group Owner avatar in the top Roundtable bar!
-  const ownerInspectorView = createMemberInspectorRunView(run, { nameOf, avatarOf });
-
-  let answerBlock = null;
-  let delegationBanner = null;
-  let currentJobs = [];
-  let lastSeq = 0;
-  let status = run.status || 'queued';
-  let connected = true;
-  const prevMemberStates = new Map();
-  const emittedWhispers = new Set();
-  let convergedAnimated = run.status === 'completed';
-
-  const seatCache = new Map();
-  let seatDivider = null;
-
-  const inspectMemberDirect = memberId => {
-    const entry = seatCache.get(memberId);
-    if (memberId === run.botId) {
-      onInspectMember?.(memberId, {
-        runId: run.id,
-        isLead: true,
-        job: '统筹拆解目标、实时接待对话并交叉汇总成员结论',
-        status,
-        inspectorView: ownerInspectorView,
-      });
-    } else {
-      onInspectMember?.(memberId, entry?.latestJob || currentJobs.find(j => (j.botId || j.assignee) === memberId) || null);
-    }
-    paintRoundtableSeats();
-  };
-
-  let collabLogDetails = null;
-  let collabLogSummary = null;
-  let collabLogBody = null;
-  let whisperCount = 0;
-
-  const ensureCollabLog = () => {
-    if (!collabLogDetails || !timeline.contains(collabLogDetails)) {
-      collabLogDetails = el('details', 'grok-collab-log');
-      collabLogSummary = el('summary', 'grok-collab-log-summary', '✦ 成员协作记录');
-      collabLogBody = el('div', 'grok-collab-log-body');
-      collabLogDetails.append(collabLogSummary, collabLogBody);
-      whisperCount = 0;
-      timeline.append(collabLogDetails);
-    }
-    return { collabLogDetails, collabLogSummary, collabLogBody };
-  };
-
-  const appendWhisperOnce = (key, direction, memberId) => {
-    if (!memberId || memberId === run.botId || emittedWhispers.has(key)) return;
-    emittedWhispers.add(key);
-    const { collabLogSummary: sumEl, collabLogBody: bodyEl } = ensureCollabLog();
-    whisperCount++;
-    sumEl.textContent = `✦ 成员协作与交接记录 (${whisperCount}) · 点击展开查看思路`;
-    const marker = createWhisperMarker({
-      direction,
-      botId: memberId,
-      botName: nameOf(memberId),
-      avatarHtml: avatarOf?.(memberId, 16, 'idle') || '',
-      onClick: bid => inspectMemberDirect(bid),
-    });
-    bodyEl.append(marker);
-  };
-
-  const ensureSeatNode = (memberId, isLead) => {
-    let entry = seatCache.get(memberId);
-    if (entry) return entry;
-
-    const btn = el('button', `grok-seat star-seat ${isLead ? 'is-lead' : 'is-member'}`);
-    btn.type = 'button';
-    btn.dataset.memberId = memberId;
-
-    const avatarWrap = el('span', 'grok-seat-avatar star-seat-ring');
-    const avatarSlot = el('span', 'star-seat-avatar-slot');
-    avatarWrap.append(avatarSlot);
-    if (isLead) avatarWrap.append(el('span', 'star-lead-crown', '✦'));
-    const dot = el('span', 'grok-seat-dot');
-    avatarWrap.append(dot);
-
-    const nameNode = el('span', 'grok-seat-name star-seat-label');
-
-    const pop = el('div', 'seat-hover-card');
-    const titleRow = el('div', 'seat-hover-title');
-    const hoverName = el('strong', '');
-    const hoverId = el('span', 'seat-hover-id');
-    titleRow.append(hoverName, hoverId);
-    const hoverState = el('div', 'seat-hover-state');
-    const hoverDuty = el('div', 'seat-hover-duty');
-    pop.append(titleRow, hoverState, hoverDuty);
-
-    btn.append(avatarWrap, nameNode, pop);
-    entry = {
-      btn,
-      avatarSlot,
-      avatarMood: '',
-      dot,
-      nameNode,
-      hoverName,
-      hoverId,
-      hoverState,
-      hoverDuty,
-      latestJob: null,
-    };
-
-    btn.onclick = () => {
-      if (dock?.isOpen?.() && dock?.activeTab?.() === 'inspector' && dock?.inspectedMemberId?.() === memberId) {
-        dock.close();
-      } else if (isLead) {
-        onInspectMember?.(memberId, {
-          runId: run.id,
-          isLead: true,
-          job: '统筹拆解目标、并发调度群幕僚并交叉汇总最终答复',
-          status,
-          inspectorView: ownerInspectorView,
-        });
-      } else {
-        onInspectMember?.(memberId, entry.latestJob);
-      }
-      paintRoundtableSeats();
-    };
-
-    seatCache.set(memberId, entry);
-    return entry;
-  };
-
-  const syncSeatContent = (entry, { memberId, isLead, name, seatClass, dotClass, mood, avatarSize, stateLine, dutyLine, job }) => {
-    if (entry.btn.className !== seatClass) entry.btn.className = seatClass;
-    if (entry.dot.className !== dotClass) entry.dot.className = dotClass;
-    if (entry.avatarMood !== mood) {
-      entry.avatarMood = mood;
-      entry.avatarSlot.innerHTML = avatarOf(memberId, avatarSize, mood);
-    }
-    if (entry.nameNode.textContent !== name) entry.nameNode.textContent = name;
-    if (entry.hoverName.textContent !== name) entry.hoverName.textContent = name;
-    const idTag = `#${String(memberId || '').slice(0, 10)}`;
-    if (entry.hoverId.textContent !== idTag) entry.hoverId.textContent = idTag;
-    if (entry.hoverState.textContent !== stateLine) entry.hoverState.textContent = stateLine;
-    const nextDuty = dutyLine || '';
-    if (entry.hoverDuty.textContent !== nextDuty) entry.hoverDuty.textContent = nextDuty;
-    entry.hoverDuty.hidden = !nextDuty;
-    if (!isLead) entry.latestJob = job || null;
-  };
-
-  const paintRoundtableSeats = () => {
-    const ownerId = run.botId;
-    const ownerName = nameOf(ownerId);
-    const ownerThinking = isActive(status);
-    const inspectedId = dock?.inspectedMemberId?.() || '';
-
-    // Lead Star-Rail Seat (in-place DOM update to prevent hover flicker during streaming)
-    const leadEntry = ensureSeatNode(ownerId, true);
-    const leadStateText = !connected && ownerThinking ? '网络重连中…' : `群主统筹 · ${STATUS_LABELS[status] || status}`;
-    syncSeatContent(leadEntry, {
-      memberId: ownerId,
-      isLead: true,
-      name: ownerName,
-      seatClass: `grok-seat star-seat is-lead status-${status}${inspectedId === ownerId ? ' is-selected' : ''}`,
-      dotClass: `grok-seat-dot status-${status}`,
-      mood: ownerThinking ? 'thinking' : 'idle',
-      avatarSize: 34,
-      stateLine: leadStateText,
-      dutyLine: '点击旁路查看群主拆解思路与统筹进度',
-    });
-
-    // Build member list combining all group members + assigned jobs
-    const assignedJobs = currentJobs.filter(j => !String(j.key || '').startsWith('owner:') && (j.botId || j.assignee) !== ownerId);
-    const jobByBot = new Map();
-    const jobByKey = new Map();
-    for (const j of assignedJobs) {
-      const mid = j.botId || j.assignee;
-      if (mid) jobByBot.set(mid, j);
-      if (j.id || j.jobId || j.key) jobByKey.set(j.id || j.jobId || j.key, j);
-    }
-
-    const rosterIds = (groupMembersOf?.() || []).filter(id => id && id !== ownerId);
-    const allMemberIds = [...new Set([...jobByBot.keys(), ...rosterIds])];
-
-    const desiredNodes = [leadEntry.btn];
-    if (allMemberIds.length) {
-      if (!seatDivider) seatDivider = el('span', 'grok-seat-divider');
-      desiredNodes.push(seatDivider);
-    }
-
-    const seatElByBot = new Map([[ownerId, leadEntry.btn]]);
-    const pendingRelays = [];
-    const activeIds = new Set([ownerId, ...allMemberIds]);
-
-    for (const mid of allMemberIds) {
-      const job = jobByBot.get(mid);
-      const mName = nameOf(mid);
-      const mStatus = job ? (job.status || (job.dependsOn?.length ? 'waiting' : 'queued')) : 'idle';
-      const mActive = isActive(mStatus);
-      const microText = job?.inspectorView?.microStatus
-        || (job ? (STATUS_LABELS[mStatus] || mStatus) : '静候调遣');
-
-      const memberEntry = ensureSeatNode(mid, false);
-      syncSeatContent(memberEntry, {
-        memberId: mid,
-        isLead: false,
-        name: mName,
-        seatClass: `grok-seat star-seat is-member status-${mStatus}${!job ? ' is-unassigned' : ''}${inspectedId === mid ? ' is-selected' : ''}`,
-        dotClass: `grok-seat-dot status-${mStatus}`,
-        mood: mActive ? 'thinking' : 'idle',
-        avatarSize: 32,
-        stateLine: microText,
-        dutyLine: job?.job ? `分工：${job.job}` : '点击打开幕僚实时透视栏',
-        job,
-      });
-      desiredNodes.push(memberEntry.btn);
-      seatElByBot.set(mid, memberEntry.btn);
-
-      const prevSt = prevMemberStates.get(mid);
-      if (job && prevSt !== mStatus) {
-        const deps = job.dependencies || job.dependsOn || [];
-        if ((!prevSt || prevSt === 'idle') && (mStatus === 'queued' || mStatus === 'running')) {
-          // Scene 1: Lead -> Member fan-out
-          pendingRelays.push({ from: ownerId, to: mid, color: 'var(--color-accent)' });
-        } else if (prevSt === 'waiting' && (mStatus === 'queued' || mStatus === 'running') && deps.length) {
-          // Scene 2: Member A -> Member B dependency baton handoff!
-          const depJob = jobByKey.get(deps[0]) || assignedJobs.find(x => x.status === 'completed' && (x.botId || x.assignee) !== mid);
-          const fromBot = depJob ? (depJob.botId || depJob.assignee) : ownerId;
-          pendingRelays.push({ from: fromBot || ownerId, to: mid, color: '#d97706' });
-        }
-      }
-      prevMemberStates.set(mid, mStatus);
-    }
-
-    // Reconcile children in-place without tearing down existing hovered nodes
-    for (const [cachedId, cachedEntry] of seatCache.entries()) {
-      if (!activeIds.has(cachedId)) {
-        cachedEntry.btn.remove();
-        seatCache.delete(cachedId);
-      }
-    }
-    if (!allMemberIds.length && seatDivider?.parentNode === seatsRow) {
-      seatDivider.remove();
-    }
-    desiredNodes.forEach((node, idx) => {
-      const currentAtIdx = seatsRow.children[idx];
-      if (currentAtIdx !== node) {
-        seatsRow.insertBefore(node, currentAtIdx || null);
-      }
-    });
-
-    if (assignedJobs.length) {
-      const doneCnt = assignedJobs.filter(j => j.status === 'completed').length;
-      const pct = Math.round((doneCnt / assignedJobs.length) * 100);
-      hairlineTrack.hidden = false;
-      hairlineFill.style.width = `${Math.max(8, pct)}%`;
-      hairlineFill.classList.toggle('is-complete', doneCnt === assignedJobs.length);
-
-      // Scene 3: All members completed -> converge emerald light arcs back to Lead!
-      if (doneCnt === assignedJobs.length && !convergedAnimated) {
-        convergedAnimated = true;
-        assignedJobs.forEach((j, idx) => {
-          const mb = j.botId || j.assignee;
-          if (mb && seatElByBot.has(mb)) {
-            pendingRelays.push({ from: mb, to: ownerId, color: 'var(--color-success)', delay: idx * 80 });
-          }
-        });
-      } else if (doneCnt < assignedJobs.length) {
-        convergedAnimated = false;
-      }
-    } else {
-      hairlineTrack.hidden = true;
-      hairlineFill.style.width = '0%';
-    }
-
-    if (pendingRelays.length && roundtable.isConnected) {
-      requestAnimationFrame(() => {
-        pendingRelays.forEach((rel, idx) => {
-          const fromNode = seatElByBot.get(rel.from);
-          const toNode = seatElByBot.get(rel.to);
-          if (fromNode && toNode) {
-            shootRelayArc(roundtable, fromNode, toNode, {
-              color: rel.color,
-              delayMs: rel.delay !== undefined ? rel.delay : idx * 75,
-            });
-          }
-        });
-      });
-    }
-  };
-
-  const syncDelegationCaption = () => {
-    const assigned = currentJobs.filter(j => !String(j.key || '').startsWith('owner:') && (j.botId || j.assignee) !== run.botId);
-    if (!assigned.length) {
-      if (isActive(status)) {
-        if (!delegationBanner) {
-          delegationBanner = el('div', 'grok-delegation-hint is-live');
-          timeline.append(delegationBanner);
-        }
-        delegationBanner.classList.add('is-live');
-        delegationBanner.textContent = `✦ ${nameOf(run.botId)} 正在统筹分析与调度…`;
-      } else if (delegationBanner) {
-        delegationBanner.remove();
-        delegationBanner = null;
-      }
-      return;
-    }
-    if (!delegationBanner) {
-      delegationBanner = el('div', 'grok-delegation-hint');
-      timeline.append(delegationBanner);
-    }
-    const names = [...new Set(assigned.map(j => nameOf(j.botId || j.assignee)))].join('、');
-    const done = assigned.filter(j => j.status === 'completed').length;
-    const runningNow = isActive(status) || assigned.some(j => isActive(j.status));
-    delegationBanner.classList.toggle('is-live', runningNow);
-    delegationBanner.textContent = runningNow
-      ? `✦ ${names} 正在后台并行协办（${done}/${assigned.length} 完成）· 点顶栏头像可看思路`
-      : `✦ 本轮经 ${names} 协办汇流`;
-  };
-
-  const setTeam = jobs => {
-    currentJobs = Array.isArray(jobs) ? jobs : [];
-    syncDelegationCaption();
-    paintRoundtableSeats();
-  };
-
-  let liveOwnerStream = null;
-  let pendingOwnerTextBuf = '';
-  let turnInterimBubbles = [];
-
-  const ensureLiveOwnerBubble = () => {
-    if (liveOwnerStream && timeline.contains(liveOwnerStream.block)) return liveOwnerStream;
-    const block = el('article', 'claude-assistant-turn is-group-lead grok-lead-bubble work-message is-streaming');
-    const body = el('div', 'claude-assistant-body');
-    block.append(body);
-    timeline.append(block);
-    liveOwnerStream = { block, body, text: '', rafId: 0 };
-    return liveOwnerStream;
-  };
-
-  const sealLiveOwnerStream = ({ isFinal = false } = {}) => {
-    pendingOwnerTextBuf = '';
-    if (!liveOwnerStream) return null;
-    const cur = liveOwnerStream;
-    liveOwnerStream = null;
-    if (cur.rafId) cancelAnimationFrame(cur.rafId);
-    const clean = cur.text.trim();
-    if (!clean) {
-      cur.block.remove();
-      return null;
-    }
-    cur.block.classList.remove('is-streaming');
-    renderRichMessage(cur.body, clean);
-    if (!isFinal && !turnInterimBubbles.includes(cur.block)) {
-      turnInterimBubbles.push(cur.block);
-    }
-    return cur.block;
-  };
-
-  const foldInterimBubblesIntoCollabLog = finalBlock => {
-    const toFold = turnInterimBubbles.filter(b => b && b !== finalBlock && timeline.contains(b));
-    turnInterimBubbles = [];
-    if (!toFold.length) return;
-    const { collabLogDetails: detEl, collabLogSummary: sumEl, collabLogBody: bodyEl } = ensureCollabLog();
-    for (const b of toFold) {
-      b.classList.add('is-folded-interim');
-      bodyEl.append(b);
-      whisperCount++;
-    }
-    sumEl.textContent = `✦ 统筹与成员协作过程 (${whisperCount}) · 点击展开`;
-    detEl.open = false;
-    // Keep folded log right above final answer block
-    if (finalBlock && finalBlock.parentNode === timeline) {
-      timeline.insertBefore(detEl, finalBlock);
-    }
-  };
-
-  const settleOwnerTurn = (text, messageEvent, { isFinal = false } = {}) => {
-    pendingOwnerTextBuf = '';
-    const clean = String(text || '').trim();
-    if (!clean) {
-      sealLiveOwnerStream({ isFinal });
-      return null;
-    }
-    if (liveOwnerStream && timeline.contains(liveOwnerStream.block)) {
-      const cur = liveOwnerStream;
-      liveOwnerStream = null;
-      if (cur.rafId) cancelAnimationFrame(cur.rafId);
-      cur.block.classList.remove('is-streaming');
-      renderRichMessage(cur.body, clean);
-      if (messageEvent) decorateMessage(cur.block, messageEvent, { nameOf, onQuote });
-      if (!isFinal && !turnInterimBubbles.includes(cur.block)) {
-        turnInterimBubbles.push(cur.block);
-      }
-      return cur.block;
-    }
-    // Deduplicate if identical to the last interim bubble just sealed
-    const lastInterim = turnInterimBubbles[turnInterimBubbles.length - 1];
-    if (lastInterim && timeline.contains(lastInterim) && lastInterim.querySelector('.claude-assistant-body')?.textContent.trim() === clean) {
-      if (isFinal) {
-        turnInterimBubbles.pop();
-        if (messageEvent) decorateMessage(lastInterim, messageEvent, { nameOf, onQuote });
-      }
-      return lastInterim;
-    }
-    const block = el('article', 'claude-assistant-turn is-group-lead grok-lead-bubble work-message');
-    const body = el('div', 'claude-assistant-body');
-    renderRichMessage(body, clean);
-    block.append(body);
-    if (messageEvent) decorateMessage(block, messageEvent, { nameOf, onQuote });
-    timeline.append(block);
-    if (!isFinal) turnInterimBubbles.push(block);
-    return block;
-  };
-
-  const appendOwnerTurn = (text, messageEvent, opts) => settleOwnerTurn(text, messageEvent, opts);
-
-  const update = next => {
-    if (status !== next) {
-      const fileStatus = artifactStrip.querySelector('.deliverable-run-status');
-      if (fileStatus) fileStatus.textContent = (STATUS_LABELS[next] || next) + ' · ';
-    }
-    status = next;
-    root.dataset.status = status;
-    handoffBtn.hidden = !handoffAvailable;
-    if (!isActive(status)) {
-      sealLiveOwnerStream();
-    }
-    ownerInspectorView.update(status);
-    syncDelegationCaption();
-    paintRoundtableSeats();
-  };
-
-  const accept = event => {
-    if (!Number.isSafeInteger(event.seq) || event.seq <= lastSeq) return false;
-    changeTranscript(transcript, () => {
-      lastSeq = event.seq;
-      const fromOwner = !event.from || event.from === 'user' || event.from === run.botId;
-      if (fromOwner) {
-        ownerInspectorView.accept(event);
-      }
-
-      if (event.kind === 'team') {
-        sealLiveOwnerStream();
-        const nextJobs = Array.isArray(event.assignments) ? event.assignments : [];
-        for (const j of nextJobs) {
-          const mid = j.botId || j.assignee;
-          const jid = j.runId || j.key || j.jobId || mid;
-          if (!mid || mid === run.botId) continue;
-          if (['queued', 'running', 'planning'].includes(j.status)) {
-            appendWhisperOnce(`to:${jid}`, 'to', mid);
-          } else if (j.status === 'completed') {
-            appendWhisperOnce(`to:${jid}`, 'to', mid);
-            appendWhisperOnce(`from:${jid}`, 'from', mid);
-          }
-        }
-        setTeam(nextJobs);
-      } else if (event.kind === 'tool') {
-        if (fromOwner) sealLiveOwnerStream();
-      } else if (event.kind === 'member-whisper' && event.whisper) {
-        sealLiveOwnerStream();
-        const w = event.whisper;
-        const wKey = `${w.direction || 'to'}:${w.childRunId || w.id || event.seq}`;
-        appendWhisperOnce(wKey, w.direction || 'to', w.botId);
-      } else if (event.kind === 'choice-prompt' && event.choice) {
-        sealLiveOwnerStream();
-        timeline.append(createChoicePromptCard({
-          question: event.choice.question,
-          options: event.choice.options,
-          onSelect: value => onSelectChoice?.(value),
-        }));
-      } else if (event.kind === 'input') {
-        sealLiveOwnerStream();
-        const rawText = String(event.text || '');
-        const isInternalCallback = Boolean(event.context?.memberCallback) || rawText.startsWith('[[MEMBER_CALLBACK]]');
-        if (isInternalCallback && event.context?.fromBotId) {
-          appendWhisperOnce(`from:${event.context.childRunId || event.seq}`, 'from', event.context.fromBotId);
-        }
-        if (event.from === 'user' && !isInternalCallback) {
-          markErrorsStale(timeline);
-          answerBlock = null;
-          delegationBanner = null;
-          collabLogDetails = null;
-          turnInterimBubbles = [];
-          const turn = el('div', 'bubble user claude-user-turn');
-          renderWorkUserTurnContent(turn, rawText);
-          decorateMessage(turn, event, { nameOf, onQuote });
-          timeline.append(turn);
-        }
-      } else if (event.kind === 'commentary') {
-        if (fromOwner && event.from !== 'user' && event.text) {
-          const chunk = String(event.text);
-          if (!liveOwnerStream) {
-            pendingOwnerTextBuf += chunk;
-            if (!pendingOwnerTextBuf.trim()) return;
-            const cur = ensureLiveOwnerBubble();
-            cur.text = pendingOwnerTextBuf;
-            pendingOwnerTextBuf = '';
-            cur.body.textContent = cur.text;
-            return;
-          }
-          const cur = ensureLiveOwnerBubble();
-          cur.text += chunk;
-          if (!cur.rafId) {
-            cur.rafId = requestAnimationFrame(() => {
-              cur.rafId = 0;
-              if (liveOwnerStream === cur) {
-                cur.body.textContent = cur.text;
-              }
-            });
-          }
-        }
-      } else if (event.kind === 'say' || event.kind === 'plan') {
-        if (fromOwner && event.from !== 'user') {
-          if (String(event.text || '').trim()) {
-            appendOwnerTurn(event.text, event, { isFinal: false });
-          } else {
-            sealLiveOwnerStream();
-          }
-        }
-      } else if (event.kind === 'team-result' || event.kind === 'answer' || (event.kind === 'result' && (!event.taskId || event.taskId === run.id))) {
-        const isTerminalFailure = event.kind === 'result'
-          && event.status
-          && event.status !== 'completed'
-          && event.status !== 'partial';
-        if (isTerminalFailure) {
-          sealLiveOwnerStream({ isFinal: true });
-          if (event.status !== 'cancelled' && String(event.text || '').trim()) {
-            timeline.append(buildWorkErrorBanner(event.text, { status: event.status, onContinue }));
-          }
-        } else if (String(event.text || '').trim()) {
-          if (!answerBlock) {
-            answerBlock = appendOwnerTurn(event.text, event, { isFinal: true });
-          } else {
-            sealLiveOwnerStream({ isFinal: true });
-            const body = answerBlock.querySelector('.claude-assistant-body');
-            if (body) renderRichMessage(body, event.text);
-            decorateMessage(answerBlock, event, { nameOf, onQuote });
-          }
-          foldInterimBubblesIntoCollabLog(answerBlock);
-        } else {
-          sealLiveOwnerStream({ isFinal: true });
-        }
-        onArtifacts(event.taskId || run.id, filesHiddenStore);
-      } else if (event.kind === 'result' && event.taskId && event.taskId !== run.id) {
-        onArtifacts(event.taskId, filesHiddenStore);
-      } else if (event.kind === 'run-state') {
-        if (event.status === 'running') answerBlock = null;
-        update(event.status);
-      } else if (event.kind === 'approval') {
-        onApproval(event.botId);
-      } else if (event.kind === 'error' && fromOwner) {
-        timeline.append(buildWorkErrorBanner(event.text, { status: event.status || 'failed', fallback: '统筹任务出错', onContinue }));
-      }
-    });
-    return true;
-  };
-
-  if (run.detailsLoaded === false && (run.answer || run.error)) {
-    if (run.error) timeline.append(buildWorkErrorBanner(run.error, { status: run.status, onContinue }));
-    else if (run.answer) answerBlock = appendOwnerTurn(run.answer, { text: run.answer, from: run.botId });
-  }
-
-  const renderArtifactChips = ({ files = [], changes = [], sandboxCheckouts = [], checkpoints = [] }) => {
-    renderDeliverablePackageZone({
-      run, status, files, changes, sandboxCheckouts, checkpoints, artOpenBtn, artifactStrip, dock, api, isGroup: true, fallbackCwd,
-    });
-  };
-
-  const presentApprovals = (rows, handlers = {}) => syncApprovalZone(
-    approvalZone, rows, row => buildApprovalCard(row, { nameOf, isGroup: true, handlers }),
-  );
-
-  setTeam(run.assignments || []);
-  update(status);
-
-  return {
-    root,
-    files: filesHiddenStore,
-    accept,
-    setTeam: jobs => changeTranscript(transcript, () => setTeam(jobs)),
-    update: next => changeTranscript(transcript, () => update(next)),
-    setTitle: text => {
-      const nextRaw = String(text || '');
-      if (nextRaw !== lastRawTitle) {
-        lastRawTitle = nextRaw;
-        renderWorkUserTurnContent(firstUserText, nextRaw);
-      }
-      ownerInspectorView.setTitle(text);
+    dispose: () => {
+      if (liveArtTimer) { clearTimeout(liveArtTimer); liveArtTimer = null; }
+      viewAbort.abort();
     },
-    ownerInspectorView,
-    setEmbedded: () => {},
-    renderArtifactChips,
-    presentApprovals,
-    refreshSeats: paintRoundtableSeats,
-    dispose: () => viewAbort.abort(),
-    setConnected: val => { connected = val; update(status); },
-    setHandoffAvailable: val => { handoffAvailable = val === true; update(status); },
-    advanceCursor: seq => { if (Number.isSafeInteger(seq)) lastSeq = Math.max(lastSeq, seq); },
     get lastSeq() { return lastSeq; },
     get status() { return status; },
     get detailsLoaded() { return run.detailsLoaded !== false; },
@@ -2014,14 +961,15 @@ export function createWorkSessionUi({
   onChange = () => {},
   onThreadChanged = () => {},
 }) {
-  let scope = null; // { botId, groupId? }
+  void groupMembersOf;
+  void onPickProjectCwd;
+  let scope = null; // { botId }
   let controller = null;
   let poll = undefined;
   let version = 0;
   let revealVersion = 0;
   let records = [];
-  let rootViews = new Map();       // rootRunId -> ClaudeSoloView | GrokGroupView
-  let inspectorViews = new Map();  // childRunId -> MemberInspectorView
+  let rootViews = new Map();       // rootRunId -> SoloThreadView
   let streams = new Map();         // runId -> EventSource
   let loadingDetails = new Set();
   let deleted = new Set();
@@ -2034,20 +982,15 @@ export function createWorkSessionUi({
   let retrySubmission = null;
   let approvalRows = [];
   let approvalHandlers = {};
-  let inspectedMemberId = '';
 
   const query = before => new URLSearchParams({
     botId: scope.botId,
-    ...(scope.groupId ? { groupId: scope.groupId } : {}),
     limit: '30',
     ...(before ? { before } : {}),
-    cursors: JSON.stringify(Object.fromEntries([
-      ...[...rootViews].map(([id, v]) => [id, v.lastSeq]),
-      ...[...inspectorViews].map(([id, v]) => [id, v.lastSeq]),
-    ])),
+    cursors: JSON.stringify(Object.fromEntries(
+      [...rootViews].map(([id, v]) => [id, v.lastSeq]),
+    )),
   });
-
-  const topLevelRecords = () => workTaskGroups(records).groups.map(g => g.root);
 
   const syncBusy = () => {
     // 只反映当前聚焦线程（根任务）是否在运行；其他线程在跑时不显示停止按钮，避免误停。
@@ -2114,7 +1057,7 @@ export function createWorkSessionUi({
     head.append(el('h2', '', '导出对话交接包'));
     const closeBtn = el('button', 'work-action', '关闭'); closeBtn.type = 'button';
     head.append(closeBtn);
-    const intro = el('p', '', '导出当前项目对话的要求、进度、幕僚分工与最终结论，不含任何密钥或登录状态。');
+    const intro = el('p', '', '导出当前项目对话的要求、进度、步骤分工与最终结论，不含任何密钥或登录状态。');
     const choice = el('label', 'bot-archive-choice');
     const includeFiles = document.createElement('input');
     includeFiles.type = 'checkbox'; includeFiles.checked = true;
@@ -2215,7 +1158,7 @@ export function createWorkSessionUi({
   const checkpointRequests = new Map();
   const taskRequests = new Map();
   const paintArtifacts = rootId => {
-    if (rootId === focusedRootId && !newThreadMode) syncFocusedArtifactsToUi(rootId, { autoReveal: true });
+    if (rootId === focusedRootId && !newThreadMode) syncFocusedArtifactsToUi(rootId);
   };
 
   const refreshCheckpoints = (rootId, bucket) => {
@@ -2252,8 +1195,7 @@ export function createWorkSessionUi({
     ]);
     if (!scope || artifactMap.get(rootId) !== bucket || taskRequests.get(taskId) !== token) return;
     taskRequests.delete(taskId);
-    const taskRec = records.find(r => r.id === taskId);
-    const ownerName = scope.groupId && taskRec?.botId ? nameOf(taskRec.botId) : '';
+    const ownerName = '';
     const received = (result, valid, label) => {
       const key = `${taskId}:${label}`;
       if (result.status === 'fulfilled' && valid) {
@@ -2270,7 +1212,7 @@ export function createWorkSessionUi({
       bucket.changesByTask.set(taskId, changes.value.changes);
     }
     const info = sandbox.value;
-    if (received(sandbox, info && (info.checkout === null || Array.isArray(info.diff?.changes)), '沙盒差异')) {
+    if (received(sandbox, info && (info.checkout === null || Array.isArray(info.diff?.changes)), '工作区差异')) {
       if (info.checkout && info.diff?.changes?.length) {
         bucket.sandboxByTask.set(taskId, { taskId, ownerName, checkout: info.checkout, diff: info.diff });
       } else bucket.sandboxByTask.delete(taskId);
@@ -2293,7 +1235,7 @@ export function createWorkSessionUi({
       const folderName = String(proj).replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() || proj;
       uploads.push({ kind: 'folder', name: folderName, fullPath: proj });
     } else {
-      uploads.push({ kind: 'folder', name: '隔离沙盒工作台', fullPath: '' });
+      uploads.push({ kind: 'folder', name: 'Windows 原生默认工作区', fullPath: '' });
     }
 
     const seenImgs = new Set();
@@ -2351,18 +1293,6 @@ export function createWorkSessionUi({
     const settledStatus = (status, runStatus) =>
       status === 'running' && !isActive(runStatus) ? 'unconfirmed' : status;
 
-    if (rootRec.groupId && Array.isArray(rootRec.assignments) && rootRec.assignments.length) {
-      for (const job of rootRec.assignments) {
-        const bid = job.botId || job.assignee;
-        if (!bid || bid === rootRec.botId) continue;
-        const jStat = isActive(job.status) ? 'running' : job.status || 'pending';
-        const brief = String(job.job || '协办专项任务').split(/\r?\n/)[0].slice(0, 28);
-        const route = job.actualRoute?.model ? ` · Work ${job.actualRoute.providerId}/${job.actualRoute.model}` : '';
-        const cli = job.cliRoute?.engine ? ` · ${job.cliRoute.engine} 启动模型：${job.cliRoute.model || 'CLI 默认'}` : '';
-        addStep(`${nameOf(bid)}：${brief}${route}${cli}`, jStat);
-      }
-    }
-
     for (const r of allRuns) {
       for (const ev of r.events || []) {
         if (ev.kind === 'cli-step' && ev.step) {
@@ -2375,8 +1305,21 @@ export function createWorkSessionUi({
           addStep(label, settledStatus(st, r.status), key);
         } else if (ev.kind === 'tool' && ev.tool) {
           const t = ev.tool;
-          const labels = {write_file:'写入', edit_file:'编辑', run_command:'执行命令', sandbox_exec:'沙盒命令',
-            run_in_vm:'虚拟机命令', verify_file:'核验文件'};
+          const labels = {
+            write_file: '写入',
+            edit_file: '编辑',
+            run_command: '执行命令',
+            sandbox_exec: '执行命令',
+            run_in_vm: '执行命令',
+            verify_file: '核验文件',
+            win_host_inspect: '本机诊断',
+            browser_navigate: '打开网页',
+            browser_read: '读取网页',
+            browser_click: '点击元素',
+            browser_type: '输入文本',
+            browser_screenshot: '网页截图',
+            browser_close: '关闭网页',
+          };
           if (!Object.hasOwn(labels,t.name)) continue;
           const target = summarizeToolTarget(t.name,t.args);
           const key = t.callId && JSON.stringify([r.id,'tool',t.callId]);
@@ -2412,178 +1355,40 @@ export function createWorkSessionUi({
     const allSandbox = bucket?.sandboxByTask ? [...bucket.sandboxByTask.values()] : [];
     const checkpoints = bucket?.checkpoints || [];
     syncOverviewToDock(rootId, { autoReveal: false });
-    view?.renderArtifactChips({ files: dedupedFiles, changes: allChanges, sandboxCheckouts: allSandbox, checkpoints });
+    const overviewActions = view?.renderArtifactChips({ files: dedupedFiles, changes: allChanges, sandboxCheckouts: allSandbox, checkpoints });
     const failed = [...new Set(bucket?.errors?.values() || [])];
     const warning = failed.length ? `${failed.join('、')}刷新失败，可重试。` : '';
-    dock?.updateArtifacts({ runId: rootId, warning, files: dedupedFiles, changes: allChanges, sandboxCheckouts: allSandbox, checkpoints, autoReveal });
+    dock?.updateArtifacts({ runId: rootId, overviewActions, warning, files: dedupedFiles, changes: allChanges, sandboxCheckouts: allSandbox, checkpoints, autoReveal });
   };
 
-  const inspectMember = (memberId, job) => {
-    inspectedMemberId = memberId;
-    const childRunId = job?.runId || '';
-    let bodyNode = null;
-    if (job?.isLead && job?.inspectorView) {
-      const rootRec = records.find(r => r.id === childRunId);
-      if (rootRec && rootRec.detailsLoaded === false) {
-        void loadDetails(childRunId);
-      }
-      bodyNode = job.inspectorView.root;
-    } else if (childRunId) {
-      const childRec = records.find(r => r.id === childRunId);
-      if (childRec && childRec.detailsLoaded === false) {
-        void loadDetails(childRunId);
-      }
-      bodyNode = inspectorViews.get(childRunId)?.root || null;
-    } else {
-      bodyNode = el('div', 'work-dock-empty', job
-        ? `正在等待前置依赖完成后启动（职责：${job.job || '协办'}）`
-        : '群主在本轮对话中尚未向该成员分派具体子任务。');
-    }
-    const statusCode = job?.status || 'idle';
-    const statusLabel = job?.inspectorView?.microStatus || (job ? (STATUS_LABELS[statusCode] || statusCode) : '待命');
-    dock?.openInspector({
-      memberId,
-      memberName: job?.isLead ? `${nameOf(memberId)} · 群主` : nameOf(memberId),
-      avatarHtml: avatarOf(memberId, 40, isActive(statusCode) ? 'thinking' : 'idle'),
-      roleText: job?.job || '作为群幕僚待命，随时响应群主并发调遣',
-      statusCode,
-      statusLabel,
-      bodyNode,
-    });
-  };
-
-  const syncLiveInspector = () => {
-    if (!inspectedMemberId || !dock?.isOpen() || dock?.activeTab() !== 'inspector') return;
-    if (!focusedRootId) return;
-    const { groups } = workTaskGroups(records);
-    const curGroup = groups.find(g => g.root.id === focusedRootId);
-    if (!curGroup) return;
-    if (curGroup.root.botId === inspectedMemberId) {
-      const rootView = rootViews.get(focusedRootId);
-      const leadInsp = rootView?.ownerInspectorView;
-      const statusCode = curGroup.root.status || 'idle';
-      dock.updateInspector({
-        memberId: inspectedMemberId,
-        memberName: `${nameOf(inspectedMemberId)} · 群主`,
-        avatarHtml: avatarOf(inspectedMemberId, 40, isActive(statusCode) ? 'thinking' : 'idle'),
-        roleText: '统筹拆解目标、并发调度群幕僚并交叉汇总最终答复',
-        statusCode,
-        statusLabel: leadInsp?.microStatus || STATUS_LABELS[statusCode] || statusCode,
-        bodyNode: leadInsp?.root || el('div', 'work-dock-empty', '暂无统筹调度记录'),
-      });
-      return;
-    }
-    const childRec = curGroup.runs.find(r => r.id !== focusedRootId && r.botId === inspectedMemberId);
-    const rawAssign = (curGroup.root.assignments || []).find(a => (a.botId || a.assignee) === inspectedMemberId);
-    const inspView = childRec ? inspectorViews.get(childRec.id) : null;
-    const statusCode = childRec?.status || rawAssign?.status || 'idle';
-    dock.updateInspector({
-      memberId: inspectedMemberId,
-      memberName: nameOf(inspectedMemberId),
-      avatarHtml: avatarOf(inspectedMemberId, 40, isActive(statusCode) ? 'thinking' : 'idle'),
-      roleText: childRec?.text || rawAssign?.job || '群幕僚协办',
-      statusCode,
-      statusLabel: inspView?.microStatus || STATUS_LABELS[statusCode] || statusCode,
-      bodyNode: inspView?.root || el('div', 'work-dock-empty', '等待群主分派…'),
-    });
-  };
-
+  // 空白新建会话页：极简居中单行 7 时段大字问候（零 Logo、零副标、零冗余徽章与提示卡片）
   const renderNewThreadWelcome = () => {
     const transcript = getTranscript();
     if (!transcript || !scope) return;
     transcript.replaceChildren();
-    const box = el('section', 'work-new-thread-stage');
-    const av = el('div', 'work-new-avatar');
-    av.innerHTML = avatarOf(scope.botId, 64, 'idle');
-    const title = el('h2', 'work-new-title',
-      scope.groupId
-        ? `召集首席「${nameOf(scope.botId)}」开启圆桌作战会议`
-        : `与「${nameOf(scope.botId)}」缔结新的灵感委托`
-    );
-    const sub = el('p', 'work-new-sub',
-      scope.groupId
-        ? '你只需与首席主理一对一自然交谈；同席幕僚将在幕后并行推演、各展所长，再由主理交叉淬炼后向你呈报。'
-        : '每一卷委托皆享独立记忆视界与专属右侧成品宝匣，随时可在左栏卷宗树中重拾续写。'
-    );
-
-    const cwdCard = el('div', 'work-new-cwd-card');
-    const setCwdVisual = (target, cwdStr) => {
-      target.innerHTML = `${svgIcon(cwdStr ? 'folder' : 'box', 13)} `;
-      target.append(document.createTextNode(cwdStr ? `工作目录：${cwdStr}` : '工作目录：隔离沙盒'));
-    };
-    const curCwd = getProjectCwd?.() || '';
-    const cwdLabel = el('span', 'work-new-cwd-text');
-    setCwdVisual(cwdLabel, curCwd);
-    cwdCard.append(cwdLabel);
-    if (onPickProjectCwd) {
-      const pickBtn = el('button', 'claude-bar-btn', '绑定本地工程目录');
-      pickBtn.type = 'button';
-      pickBtn.onclick = async () => {
-        await onPickProjectCwd();
-        setCwdVisual(cwdLabel, getProjectCwd?.() || '');
-      };
-      cwdCard.append(pickBtn);
-    }
-
-    const starters = scope.groupId
-      ? [
-          { icon: 'sparkles', title: '圆桌多维推演策论', desc: '众幕僚各抒奇谋，首席交叉挑错成案', prompt: '请召集各成员从各自专长视角独立推演一套完整方案，再由你交叉挑错并整理为可直接落地的最终方案：\n' },
-          { icon: 'box', title: '合力锻造开箱成品匣', desc: '界面与内核分头铸造，打包为完整交付物', prompt: '请分工协作构建一个直接可运行的网页应用成品（写入 deliverables/），附上本地运行说明：\n' },
-          { icon: 'wrench', title: '工程结界隐患大巡检', desc: '并发深挖瓶颈与暗礁，呈递优先级改造榜', prompt: '请安排成员并发审查当前项目的潜在缺陷、性能瓶颈与体验短板，汇总一份按优先级排序的改造方案。' },
-        ]
-      : [
-          { icon: 'box', title: '锻造开箱即用小神器', desc: '自动封入整洁文件夹或 .zip 成品宝匣', prompt: '请帮我开发一个界面精致、双击即可运行的单页工具（放入 deliverables/ 目录）：\n' },
-          { icon: 'folder', title: '研读或重塑本地工程', desc: '洞悉代码脉络，支持安全 Diff 审阅回写', prompt: '请先梳理当前项目目录的核心结构，然后针对以下需求给出修改方案并落地验证：\n' },
-          { icon: 'sparkles', title: '深度考据与企划手札', desc: '去芜存菁，直接呈递论据扎实的成稿', prompt: '请围绕以下主题做一份深入、论据扎实且可直接执行的结构化方案报告：\n' },
-        ];
-
-    const starterGrid = el('div', 'work-starter-grid');
-    for (const s of starters) {
-      const cardBtn = el('button', 'work-starter-card');
-      cardBtn.type = 'button';
-      const head = el('span', 'work-starter-head');
-      head.innerHTML = `${svgIcon(s.icon, 14)}<span>${s.title}</span>`;
-      const desc = el('span', 'work-starter-desc', s.desc);
-      cardBtn.append(head, desc);
-      cardBtn.onclick = () => {
-        const input = document.getElementById('composerInput');
-        if (!input) return;
-        input.value = s.prompt;
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        input.focus();
-        input.setSelectionRange(input.value.length, input.value.length);
-      };
-      starterGrid.append(cardBtn);
-    }
-
-    box.append(av, title, sub, cwdCard, starterGrid);
+    const box = el('section', 'work-new-thread-stage is-claude-welcome');
+    const title = el('h2', 'work-new-title', getWorkGreeting());
+    box.append(title);
     transcript.append(box);
   };
 
   async function loadDetails(id) {
     if (!scope || loadingDetails.has(id)) return;
-    const isRoot = rootViews.has(id);
-    const existing = isRoot ? rootViews.get(id) : inspectorViews.get(id);
+    if (!rootViews.has(id)) return;
+    const existing = rootViews.get(id);
     if (!existing || existing.detailsLoaded) return;
     const ticket = version;
     loadingDetails.add(id);
     try {
       const record = await api(`/api/dimension/work/runs/${encodeURIComponent(id)}?view=1`, { signal: controller.signal });
       if (ticket !== version) return;
+      if (record?.groupId || record?.legacyGroupReadOnly) return;
       records = records.map(r => r.id === id ? record : r);
-      if (isRoot) {
-        const fresh = makeRootView(record);
-        for (const ev of record.events || []) fresh.accept(ev);
-        fresh.advanceCursor(record.lastSeq);
-        fresh.update(record.status);
-        setRootView(id, fresh);
-      } else {
-        const fresh = createMemberInspectorRunView(record, { nameOf, avatarOf });
-        for (const ev of record.events || []) fresh.accept(ev);
-        fresh.advanceCursor(record.lastSeq);
-        fresh.update(record.status);
-        inspectorViews.set(id, fresh);
-      }
+      const fresh = makeRootView(record);
+      for (const ev of record.events || []) fresh.accept(ev);
+      fresh.advanceCursor(record.lastSeq);
+      fresh.update(record.status);
+      setRootView(id, fresh);
       streams.get(id)?.close();
       streams.delete(id);
       connectStream(record);
@@ -2596,44 +1401,38 @@ export function createWorkSessionUi({
     }
   }
 
-  const makeRootView = record => {
-    const common = {
-      api,
-      transcript: getTranscript(),
-      nameOf,
-      avatarOf,
-      groupMembersOf,
-      onAction: handleAction,
-      onArtifacts: taskId => void loadArtifactsForTask(taskId),
-      onApproval,
-      onDetails: loadDetails,
-      onQuote: quote => { if (rootViews.get(record.id)?.root.isConnected) onQuote(quote); },
-      onNewThread: () => startNewThread(),
-      onInspectMember: inspectMember,
-      onSelectChoice: val => { if (val) void submit(val); },
-      // 「继续任务」：聚焦到该线程后，走与 composer 发送消息相同的 submit()；
-      // 线程已结束时 submit 会自动走 /resume。
-      onContinue: async text => {
-        if (!scope) throw new Error('工作视图尚未就绪');
-        if (newThreadMode || focusedRootId !== record.id) {
-          newThreadMode = false;
-          focusedRootId = record.id;
-        }
-        try {
-          return await submit(text || WORK_CONTINUE_TEXT);
-        } catch (err) {
-          showNotice(err?.message || '继续任务失败，请稍后重试', 'error');
-          throw err;
-        }
-      },
-      dock,
-      handoffAvailable,
-      fallbackCwd: getProjectCwd?.() || '',
-    };
-    return record.groupId
-      ? createGrokGroupRoundtableView(record, common)
-      : createClaudeSoloThreadView(record, common);
-  };
+  const makeRootView = record => createClaudeSoloThreadView(record, {
+    api,
+    transcript: getTranscript(),
+    nameOf,
+    avatarOf,
+    onArtifacts: taskId => void loadArtifactsForTask(taskId),
+    onApproval,
+    onDetails: loadDetails,
+    onQuote: quote => { if (rootViews.get(record.id)?.root.isConnected) onQuote(quote); },
+    onSelectChoice: val => {
+      const text = Array.isArray(val) ? val.filter(Boolean).join('、') : String(val || '').trim();
+      if (text) void submit(text);
+    },
+    // 「继续任务」：聚焦到该线程后，走与 composer 发送消息相同的 submit()；
+    // 线程已结束时 submit 会自动走 /resume。
+    onContinue: async text => {
+      if (!scope) throw new Error('工作视图尚未就绪');
+      if (newThreadMode || focusedRootId !== record.id) {
+        newThreadMode = false;
+        focusedRootId = record.id;
+      }
+      try {
+        return await submit(text || WORK_CONTINUE_TEXT);
+      } catch (err) {
+        showNotice(err?.message || '继续任务失败，请稍后重试', 'error');
+        throw err;
+      }
+    },
+    showNotice,
+    dock,
+    fallbackCwd: getProjectCwd?.() || '',
+  });
 
   const handleAction = async (actionName, id) => {
     const ticket = version;
@@ -2652,7 +1451,7 @@ export function createWorkSessionUi({
   const connectStream = record => {
     if (!isActive(record.status) || streams.has(record.id)) return;
     const ticket = version;
-    const view = rootViews.get(record.id) || inspectorViews.get(record.id);
+    const view = rootViews.get(record.id);
     if (!view) return;
     const es = new EventSource(`/api/dimension/work/runs/${encodeURIComponent(record.id)}/events?after=${view.lastSeq}`);
     streams.set(record.id, es);
@@ -2672,7 +1471,7 @@ export function createWorkSessionUi({
     };
   };
 
-  const STAGE_SYNC_IMMEDIATE = new Set(['run-state', 'team', 'result', 'team-result', 'answer', 'input', 'approval', 'error', 'choice-prompt']);
+  const STAGE_SYNC_IMMEDIATE = new Set(['run-state', 'team', 'result', 'team-result', 'answer', 'input', 'approval', 'error', 'choice-prompt', 'browser-sync']);
   const STAGE_SYNC_MIN_GAP_MS = 150;
   let stageSyncRaf = 0;
   let stageSyncTimer = 0;
@@ -2684,14 +1483,14 @@ export function createWorkSessionUi({
       onChange();
       return;
     }
-    const view = rootViews.get(record.id) || inspectorViews.get(record.id);
+    const view = rootViews.get(record.id);
     if (!view?.accept(event)) return;
     if (event.kind === 'blueprint-started' && event.canvasId && event.canvasRunId) {
       void dock?.attachCanvasRun?.(event.canvasId, event.canvasRunId, { reveal: true });
     }
     record = records.find(r => r.id === record.id) || record;
     if (!Array.isArray(record.events)) record.events = [];
-    if (['project-instructions', 'broker-enriched', 'cli-step', 'tool', 'input', 'run-state', 'blueprint-started'].includes(event.kind)) {
+    if (['project-instructions', 'broker-enriched', 'cli-step', 'tool', 'input', 'run-state', 'blueprint-started', 'browser-sync'].includes(event.kind)) {
       record.events.push(event);
       if (record.events.length > 160) record.events.splice(0, record.events.length - 160);
     }
@@ -2748,8 +1547,6 @@ export function createWorkSessionUi({
     if (stageSyncTimer) { clearTimeout(stageSyncTimer); stageSyncTimer = 0; }
   }
 
-  const autoOpenedBlueprints = new Set();
-
   async function executeBlueprintForRun(record, canvasId, text = '按当前蓝图开始执行') {
     const ticket = version;
     const saved = await dock?.ensureCanvasSaved?.(canvasId);
@@ -2764,13 +1561,13 @@ export function createWorkSessionUi({
     });
     if (ticket === version && result?.run) {
       dock?.setCanvasWorkLink?.({
-      workRunId: record.id,
-      groupId: record.groupId || '',
-      groupMemberIds: record.groupId ? (groupMembersOf?.() || []) : [],
-      canvasId,
-      readyToStart: false,
-      executing: true,
-    });
+        workRunId: record.id,
+        groupId: '',
+        groupMemberIds: [],
+        canvasId,
+        readyToStart: false,
+        executing: true,
+      });
       merge({ runs: [result.run] });
     }
     return true;
@@ -2789,8 +1586,8 @@ export function createWorkSessionUi({
       const updated = records.find(r => r.id === record.id) || result.run || record;
       await dock?.openCanvasGraph?.(cid, {
         workRunId: updated.id,
-        groupId: updated.groupId || '',
-        groupMemberIds: updated.groupId ? (groupMembersOf?.() || []) : [],
+        groupId: '',
+        groupMemberIds: [],
         canvasId: cid,
         readyToStart: updated.planPhase === 'ready' && updated.status === 'completed',
         executing: false,
@@ -2798,6 +1595,42 @@ export function createWorkSessionUi({
       });
     }
     return cid || null;
+  }
+
+  async function applyBlueprintPreset(recordOrId, preset) {
+    const ticket = version;
+    const rec = typeof recordOrId === 'string'
+      ? (records.find(r => r.id === recordOrId) || { id: recordOrId })
+      : recordOrId;
+    if (!rec?.id) return null;
+    try {
+      const result = await api(`/api/dimension/work/runs/${encodeURIComponent(rec.id)}/blueprint-preset`, {
+        method: 'POST',
+        body: JSON.stringify({ preset }),
+      });
+      if (ticket !== version) return null;
+      if (result?.run) merge({ runs: [result.run] });
+      const cid = result?.graph?.id || result?.run?.routePlan?.blueprintCanvasId;
+      if (cid) {
+        const updated = records.find(r => r.id === rec.id) || result.run || rec;
+        try { await dock?.refreshCanvasLibrary?.(); } catch {}
+        await dock?.openCanvasGraph?.(cid, {
+          workRunId: updated.id,
+          groupId: '',
+          groupMemberIds: [],
+          canvasId: cid,
+          readyToStart: updated.planPhase === 'ready' && ['completed', 'interrupted'].includes(updated.status),
+          executing: false,
+          onExecute: id => executeBlueprintForRun(updated, id),
+        });
+        const meta = SOLO_BLUEPRINT_PRESETS.find(p => p.id === preset);
+        showNotice(`已套用「${meta?.title || preset}」蓝图预设并在右侧打开画布`, 'info');
+      }
+      return cid || null;
+    } catch (err) {
+      if (ticket === version) showNotice(err?.message || '应用单人蓝图预设失败');
+      return null;
+    }
   }
 
   function buildPreflightPanel(record, pf, { showSwitchButtons = false, onSwitch } = {}) {
@@ -2808,17 +1641,28 @@ export function createWorkSessionUi({
     const caps = pf.capabilities || {};
     const blockers = Array.isArray(pf.blockers) ? pf.blockers : [];
     const missing = Array.isArray(pf.missingCapabilities) ? pf.missingCapabilities : [];
-    const switchOpts = Array.isArray(pf.switchOptions) ? pf.switchOptions : [];
+    // 彻底移除所有 WSL 沙盒切换按钮（wsl_sandbox）
+    const rawSwitchOpts = Array.isArray(pf.switchOptions) ? pf.switchOptions : [];
+    const switchOpts = rawSwitchOpts.filter(opt => {
+      const oid = String(opt?.id || '').toLowerCase();
+      return oid && oid !== 'wsl_sandbox' && !oid.includes('wsl') && !oid.includes('sandbox');
+    });
     const waitingSwitch = record.status === 'blocked' || record.planPhase === 'waiting_workspace_switch';
+    const sandboxRemoved = pf.sandboxRemoved !== false;
 
     const card = el('div', `work-preflight-card${waitingSwitch || blockers.length ? ' is-blocked' : ''}`);
 
     const head = el('div', 'work-preflight-head');
     const titleWrap = el('div', 'work-preflight-title');
+    const pfBadge = el('span', `work-preflight-badge${waitingSwitch ? ' is-warn' : ''}`);
+    pfBadge.append(workIconNode(waitingSwitch ? 'pause' : 'search', 'ui-icon-wrap', 12), el('span', '', waitingSwitch ? '等待切换工作区' : '开工前能力检查'));
     titleWrap.append(
-      el('span', `work-preflight-badge${waitingSwitch ? ' is-warn' : ''}`, waitingSwitch ? '⏸ 等待切换工位' : '🔍 开工前能力检查'),
-      el('strong', 'work-preflight-ws', ws.label || 'Windows 工位')
+      pfBadge,
+      el('strong', 'work-preflight-ws', ws.label || 'Windows 原生工作区')
     );
+    if (sandboxRemoved) {
+      titleWrap.append(el('span', 'work-preflight-native-pill', 'Windows 原生工作区'));
+    }
     if (ws.locked) {
       titleWrap.append(el('span', 'work-preflight-lock', '已锁定目标'));
     }
@@ -2833,26 +1677,50 @@ export function createWorkSessionUi({
       grid.append(row);
     };
     addMeta('工作目录', ws.workspacePath || '');
-    addMeta('接待模型', rec.label || '');
+    addMeta('模型', rec.model || rec.label || '');
     addMeta('执行引擎', `${ex.engineName || '内置受控工具'}${ex.model ? ` · ${ex.model}` : ''}`);
     addMeta('权限边界', ex.boundaryLabel || '');
     card.append(grid);
 
     const capRow = el('div', 'work-preflight-caps');
-    const addCap = (label, state) => {
+    const addCap = (label, state, titleText = '') => {
       const chip = el('span', `work-preflight-cap is-${state}`, label);
+      if (titleText) chip.title = titleText;
       capRow.append(chip);
     };
+
+    // 1. 高亮 Windows 原生工作区
+    if (sandboxRemoved) {
+      addCap('Windows 原生工作区 · 已就绪', 'highlight', '全 Windows 原生执行引擎，直接读写项目目录与运行工具');
+    }
+
+    // 2. 高亮内置 WebView2 浏览器引擎
+    const browserEngine = caps.nativeBrowserEngine || {};
+    const browserAvail = Boolean(browserEngine.available);
+    const browserVer = String(browserEngine.runtimeVersion || '').trim();
+    addCap(
+      browserAvail
+        ? `内置 WebView2 浏览器引擎${browserVer ? ` (${browserVer})` : ''} · 已就绪`
+        : '内置 WebView2 浏览器引擎 · 未就绪',
+      browserAvail ? 'highlight' : 'warn',
+      browserEngine.label || '内置 WebView2 浏览器引擎（支持网页访问、DOM 读取、交互与截图）'
+    );
+
+    // 3. 高亮 Windows 只读诊断探针
     const winInspect = caps.windowsReadOnlyInspect || {};
-    addCap(`Windows 只读探针 ${winInspect.available ? '✓' : '✗'}`, winInspect.available ? 'ok' : 'off');
+    addCap(
+      `Windows 只读诊断探针 · ${winInspect.available ? '已就绪' : '未启用'}`,
+      winInspect.available ? 'highlight' : 'off',
+      winInspect.label || 'Windows 本机只读诊断探针（版本/进程/端口/代理/脱敏日志）'
+    );
 
     const projRw = caps.projectReadWrite || {};
     if (projRw.enforced) {
-      addCap('项目内读写 ✓', 'ok');
+      addCap('项目内读写 · 已就绪', 'ok');
     } else if (projRw.available) {
-      addCap('宿主非隔离（未标项目内读写）', 'warn');
+      addCap('本机工作区读写 · 已就绪', 'ok');
     } else {
-      addCap('项目内读写 ✗', 'off');
+      addCap('项目内读写 · 未启用', 'off');
     }
 
     const mcp = caps.softwareMcp || {};
@@ -2863,25 +1731,23 @@ export function createWorkSessionUi({
     );
 
     const gui = caps.windowsGuiControl || {};
-    addCap(`Windows GUI 控制 ${gui.available ? '✓' : '✗（无法代点按钮）'}`, gui.available ? 'ok' : 'warn');
+    addCap(`Windows GUI 控制 · ${gui.available ? '已就绪' : '未启用（无法代点按钮）'}`, gui.available ? 'ok' : 'warn');
 
-    const wslDesk = caps.wslSandboxDesktop || {};
-    if (!wslDesk.hidden) {
-      addCap(`WSL 隔离桌面 ${wslDesk.available ? '✓' : '✗'}`, wslDesk.available ? 'muted' : 'off');
-    }
     card.append(capRow);
 
     if (blockers.length) {
-      const blkBox = el('div', 'work-preflight-alert is-blocker', `⚠ ${blockers.join('；')}`);
+      const blkBox = el('div', 'work-preflight-alert is-blocker');
+      blkBox.append(workIconNode('alert', 'ui-icon-wrap', 13), el('span', '', blockers.join('；')));
       card.append(blkBox);
     } else if (missing.length) {
-      const missBox = el('div', 'work-preflight-alert is-note', `ℹ 缺失能力：${missing[0]}`);
+      const missBox = el('div', 'work-preflight-alert is-note');
+      missBox.append(workIconNode('info', 'ui-icon-wrap', 13), el('span', '', `缺失能力：${missing[0]}`));
       card.append(missBox);
     }
 
     if (showSwitchButtons && switchOpts.length && typeof onSwitch === 'function') {
       const swRow = el('div', 'work-preflight-switches');
-      swRow.append(el('span', 'work-preflight-switch-label', '显式切换工位：'));
+      swRow.append(el('span', 'work-preflight-switch-label', '切换工作区：'));
       for (const opt of switchOpts) {
         const btn = el('button', 'claude-bar-btn work-preflight-switch-btn', opt.label || opt.id);
         btn.type = 'button';
@@ -2892,7 +1758,7 @@ export function createWorkSessionUi({
             await onSwitch(opt.id);
           } catch (err) {
             btn.disabled = false;
-            showNotice(err?.message || '切换工位失败');
+            showNotice(err?.message || '切换工作区失败');
           }
         };
         swRow.append(btn);
@@ -2910,7 +1776,7 @@ export function createWorkSessionUi({
     });
     if (ticket === version && result?.run) {
       merge({ runs: [result.run] });
-      showNotice('已切换工位并重新校验能力，可确认后开工');
+      showNotice('已切换工作区并重新校验能力，可确认后开工');
     }
   }
 
@@ -2949,8 +1815,8 @@ export function createWorkSessionUi({
 
     const makeLinkCtx = () => ({
       workRunId: record.id,
-      groupId: record.groupId || '',
-      groupMemberIds: record.groupId ? (groupMembersOf?.() || []) : [],
+      groupId: '',
+      groupMemberIds: [],
       canvasId: bpId,
       readyToStart: true,
       executing: false,
@@ -2958,15 +1824,17 @@ export function createWorkSessionUi({
     });
 
     if (bpId) {
-      // Rich DimensionImage Blueprint Plan Card (Group auto-blueprint OR Solo converted blueprint)
+      // Single-user Blueprint Plan Card
       holder = el('div', 'work-blueprint-plan-card');
       holder.dataset.action = 'work-plan-actions';
       holder.dataset.planSig = sig;
 
       const head = el('div', 'work-bp-head');
       const titleRow = el('div', 'work-bp-title-row');
+      const bpBadge = el('span', 'work-bp-badge');
+      bpBadge.append(workIconNode('blueprint', 'ui-icon-wrap', 12), el('span', '', '协同蓝图已绘就'));
       titleRow.append(
-        el('span', 'work-bp-badge', '📐 协同蓝图已绘就'),
+        bpBadge,
         el('strong', 'work-bp-name', rp.blueprintName || 'DimensionImage 协同蓝图')
       );
       const stats = el('span', 'work-bp-stats',
@@ -2974,27 +1842,28 @@ export function createWorkSessionUi({
       head.append(titleRow, stats);
 
       const desc = el('p', 'work-bp-desc',
-        '已在右侧「蓝图」排好成员、模型与流向；你可以直接拖拽连线、更换任意节点的 Bot 或模型/CLI，开工时以蓝图最新保存为准。');
+        '已在右侧「蓝图」排好节点、模型与流向；你可以直接拖拽连线、更换任意节点的模型/CLI，开工时以蓝图最新保存为准。');
 
       const chips = el('div', 'work-bp-chips');
       const nodes = Array.isArray(rp.blueprintNodes) ? rp.blueprintNodes : [];
       for (const nd of nodes.slice(0, 8)) {
         const chip = el('span', 'work-bp-chip');
-        const actor = nd.botName || nd.title || nd.id;
+        const isPureModel = nd.botMode === 'none' || (!nd.botName && !nd.botId);
+        const actor = isPureModel ? `模型直驱 · ${nd.title || nd.id}` : (nd.botName || nd.title || nd.id);
         const mdl = nd.engineKind === 'cli'
           ? `CLI:${nd.cliEngineId || 'auto'} / ${nd.model || '由 CLI 选择'}`
-          : (nd.model || '');
+          : (nd.model || (isPureModel ? '纯模型直驱' : ''));
         chip.textContent = mdl ? `${actor} · ${mdl}` : actor;
         chips.append(chip);
       }
 
       const actions = el('div', 'work-bp-actions');
-      const editBtn = el('button', 'claude-bar-btn work-bp-edit-btn', '调整分配');
+      const editBtn = el('button', 'claude-bar-btn work-bp-edit-btn', '调整蓝图');
       editBtn.type = 'button';
       editBtn.dataset.action = 'open-work-blueprint';
       editBtn.onclick = () => void dock?.openCanvasGraph?.(bpId, makeLinkCtx());
 
-      const startBtn = el('button', 'claude-bar-btn is-accent work-bp-start-btn', record.status === 'interrupted' ? '确认后重跑蓝图' : record.groupId ? '按当前分配开始' : '按当前蓝图开始');
+      const startBtn = el('button', 'claude-bar-btn is-accent work-bp-start-btn', record.status === 'interrupted' ? '确认后重跑蓝图' : '按当前蓝图开始');
       startBtn.type = 'button';
       startBtn.dataset.action = 'approve-work-blueprint';
       startBtn.onclick = async () => {
@@ -3009,12 +1878,6 @@ export function createWorkSessionUi({
       };
 
       actions.append(startBtn, editBtn);
-      if (record.groupId) {
-        const manual = el('button','claude-bar-btn','我来分配');
-        manual.type='button';
-        manual.onclick=()=>void dock?.openCanvasGraph?.(bpId,{...makeLinkCtx(),manualAssignment:true});
-        actions.append(manual);
-      }
       holder.append(head, desc);
       const pfNode = buildPreflightPanel(record, pf, {
         showSwitchButtons: false,
@@ -3027,17 +1890,10 @@ export function createWorkSessionUi({
         const sc = getTranscript();
         if (sc) sc.scrollTop = sc.scrollHeight;
       });
-
-      // Auto-reveal right-side DimensionImage Blueprint once when lead finishes drawing a group blueprint
-      const autoKey = `${record.id}:${attempt}:${bpId}`;
-      if (record.groupId && focusedRootId === record.id && !autoOpenedBlueprints.has(autoKey)) {
-        autoOpenedBlueprints.add(autoKey);
-        void dock?.openCanvasGraph?.(bpId, makeLinkCtx(), { automatic: true });
-      }
       return;
     }
 
-    // Solo Work default plan bar: Preflight Card + "按此计划开始" + optional "📐 转成蓝图微调"
+    // Solo Work default plan bar: Preflight Card + "按此计划开始" + optional "自由编辑蓝图画布"
     holder = el('div', 'work-plan-stack');
     holder.dataset.action = 'work-plan-actions';
     holder.dataset.planSig = sig;
@@ -3072,8 +1928,9 @@ export function createWorkSessionUi({
       }
     };
 
-    const toBpBtn = el('button', 'claude-bar-btn', '📐 转成蓝图微调');
+    const toBpBtn = el('button', 'claude-bar-btn');
     toBpBtn.type = 'button';
+    toBpBtn.append(workIconNode('edit', 'ui-icon-wrap', 12), el('span', '', '自由编辑蓝图画布'));
     toBpBtn.dataset.action = 'convert-plan-blueprint';
     toBpBtn.onclick = async () => {
       toBpBtn.disabled = true;
@@ -3087,6 +1944,40 @@ export function createWorkSessionUi({
 
     btnRow.append(button, toBpBtn);
     holder.append(btnRow);
+
+    // 单人「蓝图模型拓展」快捷预设卡：3 套开箱即用多模型协同拓扑
+    const presetPanel = el('div', 'work-plan-preset-panel');
+    const presetHead = el('div', 'work-plan-preset-head');
+    const presetBadge = el('span', 'work-plan-preset-badge');
+    presetBadge.append(workIconNode('blueprint', 'ui-icon-wrap', 12), el('span', '', '蓝图拓展'));
+    presetHead.append(
+      presetBadge,
+      el('span', 'work-plan-preset-tip', '一键套用单人多模型协同拓扑，自动切开右侧蓝图画布')
+    );
+    const presetGrid = el('div', 'work-plan-preset-grid');
+    for (const preset of SOLO_BLUEPRINT_PRESETS) {
+      const pBtn = el('button', 'work-plan-preset-card');
+      pBtn.type = 'button';
+      pBtn.dataset.blueprintPreset = preset.id;
+      const pTitle = el('span', 'work-plan-preset-title');
+      pTitle.append(workIconNode(preset.icon, 'ui-icon-wrap', 13), el('span', '', preset.title));
+      pBtn.append(
+        pTitle,
+        el('span', 'work-plan-preset-desc', preset.desc)
+      );
+      pBtn.onclick = async () => {
+        presetGrid.querySelectorAll('button').forEach(b => { b.disabled = true; });
+        try {
+          await applyBlueprintPreset(record, preset.id);
+        } finally {
+          presetGrid.querySelectorAll('button').forEach(b => { b.disabled = false; });
+        }
+      };
+      presetGrid.append(pBtn);
+    }
+    presetPanel.append(presetHead, presetGrid);
+    holder.append(presetPanel);
+
     view.root.querySelector('.claude-timeline')?.after(holder);
   }
 
@@ -3096,9 +1987,9 @@ export function createWorkSessionUi({
     const transcript = getTranscript();
     if (!transcript || !scope) return;
 
-    const { groups, rootOf } = workTaskGroups(records);
+    const { groups } = workTaskGroups(records);
 
-    // Ensure views exist for all known records
+    // Ensure views exist for all known root solo records
     for (const group of groups) {
       const rootRec = group.root;
       if (!rootViews.has(rootRec.id)) {
@@ -3111,47 +2002,13 @@ export function createWorkSessionUi({
       }
       for (const childRec of group.runs) {
         if (childRec.id === rootRec.id) continue;
-        if (!inspectorViews.has(childRec.id)) {
-          const iv = createMemberInspectorRunView(childRec, { nameOf, avatarOf });
-          for (const ev of childRec.events || []) iv.accept(ev);
-          iv.advanceCursor(childRec.lastSeq);
-          iv.update(childRec.status);
-          inspectorViews.set(childRec.id, iv);
-          if (childRec.artifacts?.length) void loadArtifactsForTask(childRec.id);
+        if (childRec.artifacts?.length && !artifactMap.get(rootRec.id)?.filesByTask.has(childRec.id)) {
+          void loadArtifactsForTask(childRec.id);
         }
       }
 
-      // Bind team jobs with live inspector views on group root view
       const rootView = rootViews.get(rootRec.id);
       if (rootView) syncPlanButton(rootView, rootRec);
-      if (rootView && scope.groupId) {
-        const assignMap = new Map();
-        for (const r of group.runs) {
-          for (const job of r.assignments || []) {
-            if (!job.runId || !deleted.has(job.runId)) {
-              assignMap.set(job.runId || `${r.id}:${job.key || job.jobId}`, { ...job, parentRunId: r.id });
-            }
-          }
-        }
-        const jobs = [{ key: `owner:${rootRec.id}`, botId: rootRec.botId, job: rootRec.text, status: rootRec.status }];
-        for (const r of group.runs) {
-          if (r.id === rootRec.id) continue;
-          const iv = inspectorViews.get(r.id);
-          jobs.push({
-            ...assignMap.get(r.id),
-            key: r.id,
-            runId: r.id,
-            botId: r.botId,
-            parentRunId: r.parentRunId,
-            job: r.text,
-            status: r.status,
-            inspectorView: iv,
-          });
-          assignMap.delete(r.id);
-        }
-        jobs.push(...assignMap.values());
-        rootView.setTeam(jobs);
-      }
     }
 
     if (newThreadMode) {
@@ -3194,14 +2051,25 @@ export function createWorkSessionUi({
       const rootRec = records.find(r => r.id === focusedRootId);
       syncOverviewToDock(focusedRootId, { autoReveal: Boolean(rootRec && isActive(rootRec.status)) });
     }
-    syncLiveInspector();
   }
 
   const merge = data => {
     for (const id of data.deletedIds || []) removeRunIds([id]);
     const incoming = (data.runs || []).filter(rec => {
-      if (deleted.has(rec.id)) return false;
-      const existing = rootViews.get(rec.id) || inspectorViews.get(rec.id);
+      if (!rec || deleted.has(rec.id)) return false;
+      // 彻底取消群聊 Work 模式：忽略任何带 groupId 的历史记录
+      if (rec.groupId || rec.legacyGroupReadOnly) return false;
+      // 忽略尚未产生任何提问或过程记录的空壳占位会话
+      const hasContent = Boolean(
+        String(rec.text || '').trim()
+        || String(rec.answer || '').trim()
+        || String(rec.error || '').trim()
+        || (Array.isArray(rec.events) && rec.events.length > 0)
+        || (Array.isArray(rec.artifacts) && rec.artifacts.length > 0)
+        || isActive(rec.status)
+      );
+      if (!hasContent) return false;
+      const existing = rootViews.get(rec.id);
       if (rec.detailsLoaded && existing && !existing.detailsLoaded) return true;
       return !existing || rec.lastSeq >= existing.lastSeq;
     });
@@ -3211,9 +2079,9 @@ export function createWorkSessionUi({
       const prior = combined.get(r.id);
       if (!prior?.events?.length) { combined.set(r.id, r); continue; }
       // Session refreshes send only the events after the view cursor.
-      const events = new Map(prior.events.map(ev=>[ev.seq,ev]));
-      for (const ev of r.events || []) events.set(ev.seq,ev);
-      combined.set(r.id,{...r,events:[...events.values()].sort((a,b)=>a.seq-b.seq).slice(-160)});
+      const events = new Map(prior.events.map(ev => [ev.seq, ev]));
+      for (const ev of r.events || []) events.set(ev.seq, ev);
+      combined.set(r.id, { ...r, events: [...events.values()].sort((a, b) => a.seq - b.seq).slice(-160) });
     }
     records = [...combined.values()].sort((a, b) =>
       String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
@@ -3222,23 +2090,24 @@ export function createWorkSessionUi({
     const { rootOf } = workTaskGroups(records);
     for (const rec of incoming) {
       const isRoot = rootOf.get(rec.id) === rec.id;
-      let v = isRoot ? rootViews.get(rec.id) : inspectorViews.get(rec.id);
-      const hydratingFullDetails = Boolean(rec.detailsLoaded && v && !v.detailsLoaded);
-      if (!v || hydratingFullDetails) {
-        if (hydratingFullDetails) {
-          streams.get(rec.id)?.close();
-          streams.delete(rec.id);
+      if (isRoot) {
+        let v = rootViews.get(rec.id);
+        const hydratingFullDetails = Boolean(rec.detailsLoaded && v && !v.detailsLoaded);
+        if (!v || hydratingFullDetails) {
+          if (hydratingFullDetails) {
+            streams.get(rec.id)?.close();
+            streams.delete(rec.id);
+          }
+          v = makeRootView(rec);
+          setRootView(rec.id, v);
         }
-        v = isRoot ? makeRootView(rec) : createMemberInspectorRunView(rec, { nameOf, avatarOf });
-        if (isRoot) setRootView(rec.id, v);
-        else inspectorViews.set(rec.id, v);
+        v.setTitle(rec.text);
+        for (const ev of rec.events || []) v.accept(ev);
+        v.advanceCursor(rec.lastSeq);
+        v.update(rec.status);
+        if (isActive(rec.status)) connectStream(rec);
+        else { streams.get(rec.id)?.close(); streams.delete(rec.id); }
       }
-      v.setTitle(rec.text);
-      for (const ev of rec.events || []) v.accept(ev);
-      v.advanceCursor(rec.lastSeq);
-      v.update(rec.status);
-      if (isActive(rec.status)) connectStream(rec);
-      else { streams.get(rec.id)?.close(); streams.delete(rec.id); }
       if (rec.artifacts?.length && !artifactMap.get(rootOf.get(rec.id) || rec.id)?.filesByTask.has(rec.id)) {
         void loadArtifactsForTask(rec.id);
       }
@@ -3282,14 +2151,14 @@ export function createWorkSessionUi({
     const relatedRunIds = new Set(curGroup ? curGroup.runs.map(r => r.id) : [focusedRootId]);
     const matched = approvalRows.filter(row => {
       if (row.runId) return relatedRunIds.has(row.runId);
-      return !scope.groupId && row.botId === scope.botId;
+      return row.botId === scope.botId;
     });
     const presented = view.presentApprovals(matched, approvalHandlers) === true || matched.length === 0;
     updateApprovalPill();
     return presented;
   }
 
-  // ===== P1：待审批浮动胶囊「⚠ N 项待你批准 ↓」 =====
+  // ===== P1：待审批浮动胶囊 =====
   let approvalPill = null;
   let approvalPillArmed = false;
   let approvalPillScrollSignal = null;
@@ -3363,7 +2232,7 @@ export function createWorkSessionUi({
     if (arrived) approvalPillArmed = true;
     if (!approvalPillArmed) { hideApprovalPill(); return; }
     const pill = ensureApprovalPill(tr);
-    pill.firstElementChild.textContent = `⚠ ${cards.length} 项待你批准 ↓`;
+    pill.firstElementChild.innerHTML = `${workSvgIcon('alert', 13)}<span>${cards.length} 项待你批准</span>`;
     pill.hidden = false;
   }
 
@@ -3375,7 +2244,6 @@ export function createWorkSessionUi({
       rootViews.get(id)?.dispose?.();
       rootViews.get(id)?.root.remove();
       rootViews.delete(id);
-      inspectorViews.delete(id);
       artifactMap.delete(id);
     }
     records = records.filter(r => !deleted.has(r.id));
@@ -3391,7 +2259,6 @@ export function createWorkSessionUi({
     if (!scope) return;
     newThreadMode = true;
     focusedRootId = '';
-    inspectedMemberId = '';
     dock?.clear();
     renderNewThreadWelcome();
     onThreadChanged?.({ runId: '', isNewThread: true });
@@ -3403,14 +2270,14 @@ export function createWorkSessionUi({
     if (!scope || !id) throw new Error('请先打开对应的工作会话');
     const ticket = version, focusTicket = ++revealVersion, loaded = new Map();
     const current = () => ticket === version && focusTicket === revealVersion;
-    const inScope = rec => scope.groupId ? rec.groupId === scope.groupId : (!rec.groupId && rec.botId === scope.botId);
+    const inScope = rec => !rec.groupId && !rec.legacyGroupReadOnly && rec.botId === scope.botId;
 
     const loadOne = async runId => {
       if (loaded.has(runId)) return loaded.get(runId);
       const rec = await api(`/api/dimension/work/runs/${encodeURIComponent(runId)}?view=1`, { signal: controller.signal });
       if (!current()) return null;
       if (!rec || rec.id !== runId || rec.deleted || deleted.has(runId)) throw new Error('该对话已删除或不可用');
-      if (!inScope(rec)) throw new Error('该对话属于其他角色或群组');
+      if (!inScope(rec)) throw new Error('该对话不可在当前单人工作区打开');
       loaded.set(runId, rec);
       return rec;
     };
@@ -3420,7 +2287,7 @@ export function createWorkSessionUi({
     let loadingPlaceholder = null;
     if (trForPlaceholder && !trForPlaceholder.querySelector('.claude-thread-stage, .work-new-thread-stage')
       && !trForPlaceholder.textContent.trim()) {
-      loadingPlaceholder = el('div', 'work-reveal-loading', '✦ 正在翻开卷宗…');
+      loadingPlaceholder = el('div', 'work-reveal-loading', '正在载入工作记录…');
       loadingPlaceholder.setAttribute('role', 'status');
       trForPlaceholder.append(loadingPlaceholder);
     }
@@ -3456,7 +2323,6 @@ export function createWorkSessionUi({
     }
 
     newThreadMode = false;
-    inspectedMemberId = '';
     dock?.clear();
     merge({ runs: [...loaded.values()] });
     const rootId = workTaskGroups(records).rootOf.get(id) || id;
@@ -3499,7 +2365,6 @@ export function createWorkSessionUi({
     taskRequests.clear();
     focusedRootId = '';
     newThreadMode = false;
-    inspectedMemberId = '';
     version++;
     revealVersion++;
     scope = null;
@@ -3509,7 +2374,6 @@ export function createWorkSessionUi({
     streams.clear();
     disposeAllRootViews();
     rootViews.clear();
-    inspectorViews.clear();
     records = [];
     refreshTask = null;
     const bar = document.getElementById('workSessionBar');
@@ -3519,13 +2383,12 @@ export function createWorkSessionUi({
 
   const open = async next => {
     close();
-    scope = { botId: next.botId, ...(next.groupId ? { groupId: next.groupId } : {}) };
+    scope = { botId: next.botId };
     controller = new AbortController();
     const ticket = version;
     newThreadMode = Boolean(next.newThread);
     focusedRootId = next.focusRunId || '';
 
-    // Hide legacy workSessionBar completely (no more awkward <select> dropdown!)
     const bar = document.getElementById('workSessionBar');
     if (bar) { bar.replaceChildren(); bar.hidden = true; }
 
@@ -3571,35 +2434,20 @@ export function createWorkSessionUi({
     retrySubmission = { key, id: requestId };
     const cursors = Object.fromEntries([...rootViews].map(([id, v]) => [id, v.lastSeq]));
 
-    const isPlanConfirmPhrase = Boolean(
-      isContinuingFinished && focusedRec.planPhase === 'ready' && !quote &&
-      /^(开始|开始吧|开始做|开始做吧|开工|执行|执行吧|按这个做|按这个方案做|按蓝图开始|按当前蓝图开工|按此计划开始执行|按此计划开始|按计划执行|可以|同意|确认执行)[。！!]?$/u.test(text.trim())
-    );
-    const bpId = String(focusedRec?.routePlan?.blueprintCanvasId || '').trim();
-    if (isPlanConfirmPhrase && bpId) {
-      const saved = await dock?.ensureCanvasSaved?.(bpId);
-      if (saved === false) return { ok: false };
-      const result = await api(`/api/dimension/work/runs/${encodeURIComponent(focusedRec.id)}/execute-blueprint`, {
-        method: 'POST',
-        body: JSON.stringify({ canvasId: bpId, text, requestId }),
-      });
-      if (retrySubmission?.id === requestId) retrySubmission = null;
-      if (ticket === version && result?.run) {
-        merge({ runs: [result.run] });
-        onChange();
-      }
-      return result;
-    }
-
     const endpoint = isContinuingFinished
       ? `/api/dimension/work/runs/${encodeURIComponent(focusedRec.id)}/resume`
       : '/api/dimension/work/runs';
 
     const result = await api(endpoint, {
       method: 'POST',
-      body: JSON.stringify({ ...scope, text, quote, deliveryMode, requestId, cursors,
-        ...(!isContinuingFinished && scope.groupId ? { blueprintRouting: true } : {}),
-        ...(isPlanConfirmPhrase ? { planAttempt: String(focusedRec.attempt) } : {}) }),
+      body: JSON.stringify({
+        ...scope,
+        text,
+        quote,
+        deliveryMode,
+        requestId,
+        cursors,
+      }),
     });
 
     if (retrySubmission?.id === requestId) retrySubmission = null;
@@ -3632,6 +2480,12 @@ export function createWorkSessionUi({
     presentPending,
     removeRunIds,
     startNewThread,
+    openHandoff: id => showHandoff(id || focusedRootId),
+    applyBlueprintPreset: (preset, id) => applyBlueprintPreset(id || focusedRootId, preset),
+    convertToBlueprint: id => {
+      const target = records.find(r => r.id === (id || focusedRootId));
+      return target ? convertRunToBlueprint(target) : Promise.resolve(null);
+    },
     currentRunId: () => (newThreadMode ? '' : focusedRootId),
     isNewThread: () => newThreadMode,
     reloadArtifacts: targetId => {
@@ -3645,16 +2499,14 @@ export function createWorkSessionUi({
         void loadArtifactsForTask(id);
       }
     },
-    refreshRoundtableSeats: () => {
-      if (focusedRootId) rootViews.get(focusedRootId)?.refreshSeats?.();
-    },
+    refreshRoundtableSeats: () => {},
     setHandoffAvailable: val => {
       handoffAvailable = val === true;
       if (!handoffAvailable) dismissHandoff?.();
       for (const v of rootViews.values()) v.setHandoffAvailable(handoffAvailable);
     },
     stop: () => {
-      // 只停止当前聚焦的线程（群任务时即群根任务）；聚焦线程不在运行时不做任何取消，避免误停其他任务。
+      // 只停止当前聚焦的线程；聚焦线程不在运行时不做任何取消，避免误停其他任务。
       if (newThreadMode || !focusedRootId) return;
       const target = records.find(r => r.id === focusedRootId && isActive(r.status));
       if (target) return handleAction('cancel', target.id);

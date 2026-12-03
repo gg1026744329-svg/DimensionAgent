@@ -81,7 +81,7 @@ try{
  const files=(await api('/api/dimension/work/tasks/'+run.id+'/artifacts')).files;assert.equal(files.length,1);
  assert.equal(await (await fetch(origin+files[0].url)).text(),'fixture echo: native bridge');
  const starts=(await readFile(pidsFile,'utf8')).trim().split('\n').map(JSON.parse);
- assert(starts.some(s=>s.workspace===path.join(data,'workspaces',run.id)),'The trusted task workspace must reach the MCP process');
+ assert(starts.some(s=>s.workspace===path.join(dir,'workspaces',run.id)),'The selected per-run task workspace must reach the MCP process');
  checks.push('C++ task → hidden compatibility worker → MCP → file verification returns an actual artifact');
  const slow=await api('/api/dimension/work/runs',{botId:'plugin-helper',text:'slow-plugin',requestId:'plugin-cancel'});
  await until(async()=>{const r=await api('/api/dimension/work/runs/'+slow.run.id);return r.events.some(e=>e.kind==='tool'&&e.tool?.name.startsWith('mcp__')&&e.tool.status==='running');},'MCP executing');

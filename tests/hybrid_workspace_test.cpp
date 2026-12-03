@@ -55,7 +55,7 @@ int wmain(int argc, wchar_t** argv) {
         HybridWorkspaceService svc({state_dir, {}, {}, slots_dir});
         const auto co = svc.checkout("run-hybrid-1", "bot-alpha", host_proj);
         check(co.at("copiedFiles").as_number() == 2, "Checkout copied 2 clean source files and skipped node_modules");
-        const fs::path slot_path(co.at("slotWindowsPath").as_string());
+        const auto slot_path = fs::u8path(co.at("slotWindowsPath").as_string());
         check(fs::exists(slot_path / L"src" / L"index.js") && !fs::exists(slot_path / L"node_modules"),
               "Slot contains clean source without node_modules");
 
@@ -85,7 +85,7 @@ int wmain(int argc, wchar_t** argv) {
 
         // 5. External modification conflict detection
         const auto co2 = svc.checkout("run-hybrid-2", "bot-beta", host_proj);
-        const fs::path slot2(co2.at("slotWindowsPath").as_string());
+        const auto slot2 = fs::u8path(co2.at("slotWindowsPath").as_string());
         write_raw(slot2 / L"src" / L"index.js", "export const v = 3;\n");
         write_raw(host_proj / L"src" / L"index.js", "export const v = 999;\r\n"); // Concurrent external edit on host!
         bool blocked_conflict = false;

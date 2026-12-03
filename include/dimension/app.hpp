@@ -11,6 +11,7 @@ struct AppOptions {
     std::filesystem::path wsl, desktop_helper;
     std::string sandbox_distribution;
     std::string desktop_home_root;
+    std::uint16_t server_port = 0;
     // Trusted task-event notifications for the desktop host. This is not model
     // output and never includes Chat messages or reasoning.
     std::function<void(const Json&)> notification;
@@ -21,6 +22,7 @@ class Application {
     explicit Application(AppOptions);
     ~Application();
     HttpResponse handle(const HttpRequest &);
+    void set_server_port(std::uint16_t port);
     void shutdown();
 
   private:

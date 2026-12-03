@@ -11,6 +11,8 @@ const defaults = {
   notificationsEnabled: true,
   notificationMerge: true,
   motion: 'full', // full | lite | off：界面动效强度
+  petQuality: 'pixel',
+  smoothTyping: true, // 丝滑流光打字光标与五级水墨流式吐字
 };
 
 export function readClientSettings() {
@@ -25,6 +27,8 @@ export function readClientSettings() {
   next.notificationsEnabled = next.notificationsEnabled !== false;
   next.notificationMerge = next.notificationMerge !== false;
   if (!['full', 'lite', 'off'].includes(next.motion)) next.motion = 'full';
+  if (!['pixel', 'medium', 'original'].includes(next.petQuality)) next.petQuality = 'pixel';
+  next.smoothTyping = next.smoothTyping !== false;
   return next;
 }
 
@@ -48,6 +52,21 @@ export function applyMotion(motion = readClientSettings().motion) {
   document.documentElement.dataset.motion = ['lite', 'off'].includes(motion) ? motion : 'full';
 }
 
+/** 界面语言：zh-CN / en，由 i18n.js 即时切换，无需重启 */
+export function applyLanguage(language = readClientSettings().language) {
+  try { window.DimI18n?.setLanguage(language); } catch { /* i18n layer not loaded */ }
+}
+
+export function applySmoothTyping(enabled = readClientSettings().smoothTyping) {
+  document.documentElement.dataset.smoothTyping = enabled === false ? 'off' : 'on';
+}
+
+function applyPetQuality(quality) {
+  if (document.documentElement.dataset.petQuality === quality) return;
+  document.documentElement.dataset.petQuality = quality;
+  window.dispatchEvent(new Event('dimension-pet-quality'));
+}
+
 function postHost(payload) {
   try { window.chrome?.webview?.postMessage({ source: 'dimension-settings', ...payload }); }
   catch { /* Browser preview has no native host. */ }
@@ -59,6 +78,9 @@ export function writeClientSettings(partial) {
   window.__dimensionClientSettings = next;
   applyTheme(next.theme);
   applyMotion(next.motion);
+  applyPetQuality(next.petQuality);
+  applySmoothTyping(next.smoothTyping);
+  applyLanguage(next.language);
   postHost({ action: 'set', settings: next });
   return next;
 }
@@ -72,11 +94,12 @@ export function bindClientSettings({ api } = {}) {
   let contextCtrl = null;
   let cliSandboxCtrl = null;
   let networkProxyCtrl = null;
+  let qqBridgeCtrl = null;
   const GROUP_ACT_META = {
     quiet:    { label: '安静', hint: '极简省 Token，仅最相关成员开口，旁观者默认潜水。' },
     balanced: { label: '日常', hint: '自然的群聊节奏，主角稳接对话、旁观适度起哄。推荐日常使用。' },
     lively:   { label: '热闹', hint: '更爱接梗起哄，每轮 4～5 位伙伴有较高意愿参与互动。' },
-    party:    { label: '狂欢', hint: '全员自由思考插嘴，气氛拉满！⚠ Token 消耗最高。' },
+    party:    { label: '狂欢', hint: '全员自由思考插嘴，气氛拉满（注意：Token 消耗最高）。' },
     custom:   { label: '自定义', hint: '自由指定每轮最多允许的群聊会话数（0-999，0 为静默）。' },
   };
   let groupActState = { level: 'party', customLimit: 8 };
@@ -197,13 +220,90 @@ export function bindClientSettings({ api } = {}) {
     });
     const motionHint = dialog.querySelector('#csMotionHint');
     if (motionHint) motionHint.textContent = MOTION_HINTS[s.motion] || MOTION_HINTS.full;
+    const smoothTypingEl = dialog.querySelector('#csSmoothTyping');
+    if (smoothTypingEl) smoothTypingEl.checked = s.smoothTyping !== false;
     applyMotion(s.motion);
+    applyPetQuality(s.petQuality);
+    const qualitySelect = dialog.querySelector('#csPetQuality');
+    if (qualitySelect) qualitySelect.value = s.petQuality;
+    applySmoothTyping(s.smoothTyping);
     applyTheme(s.theme);
   };
 
-  const showPane = (name) => {
+  // Header breadcrumb ("客户端设置 / 外观") and the last section, remembered across restarts.
+  const PANE_KEY = 'dimension-settings-pane';
+
+  // QQ / TIM 通道：本身就是一整套功能，放在扩展中枢的独立对话框里。
+  // 模块约 150 KB，首次打开时才加载，不占启动时间。
+  let qqDialog = null;
+  let qqLoading = null;
+  const ensureQqDialog = () => {
+    if (qqDialog) return qqDialog;
+    qqDialog = document.createElement('dialog');
+    qqDialog.className = 'capability-dialog qq-bridge-dialog';
+    qqDialog.setAttribute('aria-labelledby', 'qqBridgeDialogTitle');
+    qqDialog.innerHTML = '<header class="pwb-head"><div><h2 id="qqBridgeDialogTitle">QQ / TIM 通道</h2>'
+      + '<p class="pwb-sub">让伙伴通过 QQ 或 TIM 收发消息</p></div>'
+      + '<button type="button" class="pwb-close">关闭</button></header>'
+      + '<div class="qq-bridge-dialog-body"><div id="csQqBridgeHost"><p class="cs-note">正在加载…</p></div></div>';
+    document.body.append(qqDialog);
+    qqDialog.querySelector('.pwb-close').addEventListener('click', () => qqDialog.close());
+    qqDialog.addEventListener('close', () => qqBridgeCtrl?.pausePolling?.());
+    return qqDialog;
+  };
+  const openQqBridge = async () => {
+    if (!api) return;
+    const dlg = ensureQqDialog();
+    if (!dlg.open) dlg.showModal();
+    const host = dlg.querySelector('#csQqBridgeHost');
+    try {
+      if (!qqBridgeCtrl) {
+        qqLoading ||= import('./qq-bridge-settings-ui.js');
+        const { bindQqBridgeSettings } = await qqLoading;
+        if (!qqBridgeCtrl) {
+          host.replaceChildren();
+          qqBridgeCtrl = bindQqBridgeSettings({
+            api,
+            host,
+            onCloseSettings: () => {
+              dlg.close();
+              document.getElementById('publicWorkbenchDialog')?.close();
+              if (!dialog.hidden) close();
+            },
+          });
+        }
+      }
+      void qqBridgeCtrl.load();
+    } catch (err) {
+      qqLoading = null;
+      const note = document.createElement('p');
+      note.className = 'cs-note';
+      note.textContent = `QQ / TIM 模块加载失败：${err?.message || '未知错误'}`;
+      host.replaceChildren(note);
+    }
+  };
+  document.getElementById('sharedQqBridgeBtn')?.addEventListener('click', () => { void openQqBridge(); });
+  const title = dialog.querySelector('#clientSettingsTitle');
+  let crumb = title?.querySelector('.cs-crumb');
+  if (title && !crumb) {
+    crumb = document.createElement('span');
+    crumb.className = 'cs-crumb';
+    crumb.setAttribute('data-i18n-skip', '');
+    title.append(crumb);
+  }
+  const syncCrumb = () => {
+    if (crumb) crumb.textContent = dialog.querySelector('.cs-nav-item.is-active')?.textContent.trim() || '';
+  };
+  window.addEventListener('dimension-language', syncCrumb);
+
+  const showPane = (rawName) => {
+    // QQ / TIM 通道已移到扩展中枢的独立对话框；旧入口（含记住的分类）直接转过去
+    if (rawName === 'qq-bridge') { void openQqBridge(); return; }
+    const name = rawName === 'isolated-bot-pool' ? 'cli-sandbox' : rawName;
     dialog.querySelectorAll('.cs-nav-item').forEach((btn) => btn.classList.toggle('is-active', btn.dataset.csPane === name));
     dialog.querySelectorAll('.cs-pane').forEach((pane) => { pane.hidden = pane.dataset.csPane !== name; });
+    syncCrumb();
+    try { localStorage.setItem(PANE_KEY, name); } catch {}
     if (name === 'group') {
       paintGroupActivity();
       void loadGroupActivity();
@@ -245,8 +345,16 @@ export function bindClientSettings({ api } = {}) {
   };
 
   let returnFocus = null;
+  let restoredPane = false;
   const open = (initialPane = '') => {
     returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!initialPane && !restoredPane) {
+      restoredPane = true;
+      let saved = '';
+      try { saved = localStorage.getItem(PANE_KEY) || ''; } catch {}
+      if (saved && dialog.querySelector(`.cs-nav-item[data-cs-pane="${CSS.escape(saved)}"]:not([hidden])`)) initialPane = saved;
+    }
+    syncCrumb();
     paint();
     dialog.hidden = false;
     mask.hidden = false;
@@ -269,6 +377,13 @@ export function bindClientSettings({ api } = {}) {
   };
 
   gear.addEventListener('click', (event) => { event.preventDefault(); open(); });
+  // Ctrl+, (⌘+, on macOS) opens or closes settings, as in most desktop apps.
+  document.addEventListener('keydown', (event) => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.repeat || event.key !== ',') return;
+    if (document.querySelector('dialog[open]')) return;
+    event.preventDefault();
+    if (dialog.hidden) open(); else close();
+  });
   mask.addEventListener('click', close);
   dialog.querySelector('#clientSettingsClose')?.addEventListener('click', close);
   // capture 阶段处理 Esc 并阻止继续传播：只关设置这一层，不连带关掉下面的抽屉/弹窗
@@ -298,6 +413,9 @@ export function bindClientSettings({ api } = {}) {
     btn.addEventListener('click', () => showPane(btn.dataset.csPane));
   });
   const motionOpts = [...dialog.querySelectorAll('.cs-motion-opt')];
+  dialog.querySelector('#csPetQuality')?.addEventListener('change', event => {
+    writeClientSettings({ petQuality: event.target.value });
+  });
   motionOpts.forEach((btn, index) => {
     btn.addEventListener('click', () => { writeClientSettings({ motion: btn.dataset.motion }); paint(); });
     // 单选组：方向键切换
@@ -326,6 +444,9 @@ export function bindClientSettings({ api } = {}) {
     writeClientSettings({ theme: event.target.checked ? 'system' : resolvedTheme() });
     paint();
   });
+  dialog.querySelector('#csSmoothTyping')?.addEventListener('change', (event) => {
+    writeClientSettings({ smoothTyping: event.target.checked });
+  });
   dialog.querySelectorAll('.cs-theme-card').forEach((card) => {
     card.addEventListener('click', () => {
       writeClientSettings({ theme: card.dataset.theme });
@@ -336,8 +457,6 @@ export function bindClientSettings({ api } = {}) {
     radio.addEventListener('change', () => {
       if (!radio.checked) return;
       writeClientSettings({ language: radio.value });
-      const restart = dialog.querySelector('#csRestart');
-      if (restart) restart.hidden = false;
     });
   });
   dialog.querySelector('#csRestart')?.addEventListener('click', () => postHost({ action: 'restart' }));
@@ -352,6 +471,7 @@ export function bindClientSettings({ api } = {}) {
       if (data.language || data.theme || 'closeToTray' in data
         || 'notificationsEnabled' in data || 'notificationMerge' in data) {
         window.__dimensionClientSettings = { ...readClientSettings(), ...data };
+        if (data.language) applyLanguage(data.language);
         paint();
       }
     });
@@ -382,4 +502,11 @@ export function bindSidebarCollapse() {
   narrow.addEventListener('change', sync);
   collapse?.addEventListener('click', () => choose(true));
   expand?.addEventListener('click', () => choose(false));
+  // Ctrl+B (⌘+B) shows or hides the sidebar, for a distraction-free conversation.
+  document.addEventListener('keydown', (event) => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.repeat) return;
+    if (event.key.toLowerCase() !== 'b' || document.querySelector('dialog[open]')) return;
+    event.preventDefault();
+    choose(!app.classList.contains('is-sidebar-collapsed'));
+  });
 }

@@ -21,9 +21,9 @@ const styles = `
 .search-target-flash{outline:3px solid var(--color-accent)!important;outline-offset:3px;transition:outline-color .2s}.search-target-flash-in{animation:search-target-fade 2.4s ease-out}@keyframes search-target-fade{0%,65%{outline-color:var(--color-accent)}100%{outline-color:transparent}}
 @media(max-width:620px){.global-search-form{grid-template-columns:1fr 110px}.global-search-submit{grid-column:1/-1;height:36px}.global-search-head,.global-search-form,.global-search-results{padding-left:14px;padding-right:14px}}
 `;
-const labels = { bot: '伙伴', group: '茶会', message: '会话', memory: '长期记忆', mid_memory: '中期记忆', work: '委托', artifact: '成果文件' };
+const labels = { bot: '伙伴', group: '群聊', message: '会话', memory: '长期记忆', mid_memory: '中期记忆', work: '委托', artifact: '成果文件' };
 const groupOrder = ['identity', 'conversation', 'work', 'artifact', 'memory'];
-const groupLabels = { identity: '伙伴与茶会', conversation: '会话消息', work: '委托任务', artifact: '成果文件', memory: '记忆', other: '其他' };
+const groupLabels = { identity: '伙伴与群聊', conversation: '会话消息', work: '委托任务', artifact: '成果文件', memory: '记忆', other: '其他' };
 const statusLabels = {
   completed: '已完成', partial: '部分交付', failed: '执行失败', running: '进行中', queued: '排队中', pending: '待处理', waiting: '等待中',
   cancelled: '已取消', canceled: '已取消', stopped: '已停止', interrupted: '已中断', active: '生效中', archived: '已归档', deleted: '已删除',
@@ -52,16 +52,53 @@ const relativeTime = ms => {
 const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const splitTerms = query => [...new Set(String(query || '').split(/\s+/).map(item => item.trim()).filter(Boolean))].sort((a, b) => b.length - a.length).slice(0, 8);
 
+// Ctrl+K 也是命令面板：空输入时列出常用动作，输入关键词时与搜索结果一起显示匹配的动作。
+// 动作只点击界面上已有的按钮，或模拟已有的快捷键，不绕过各模块自己的逻辑。
+const clickById = id => () => document.getElementById(id)?.click();
+const pressKey = (key, extra = {}) => () => document.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, ...extra }));
+const readSettings = () => { try { return JSON.parse(localStorage.getItem('dimension-client-settings') || '{}') || {}; } catch { return {}; } };
+const setSetting = (patch) => () => {
+  // 走设置面板自己的控件，保证持久化、原生宿主同步和面板状态一致
+  if (patch.theme) document.querySelector(`#clientSettings .cs-theme-card[data-theme="${patch.theme}"]`)?.click();
+  if (patch.language) {
+    const radio = document.querySelector(`#clientSettings input[name="csLanguage"][value="${patch.language}"]`);
+    if (radio && !radio.checked) { radio.checked = true; radio.dispatchEvent(new Event('change', { bubbles: true })); }
+  }
+};
+const COMMANDS = [
+  { title: '新建伙伴', keys: 'new companion bot character 创建 角色', run: clickById('createMenuBot') },
+  { title: '新建群聊', keys: 'new group chat 创建 茶会', run: clickById('createMenuGroup') },
+  { title: '打开设置', keys: 'settings preferences options 偏好', hint: 'Ctrl+,', run: clickById('clientSettingsBtn') },
+  { title: '打开扩展中枢', keys: 'extension hub tools plugins skills 工具 插件 技能', run: clickById('openPublicWorkbenchBtn') },
+  { title: '切换 聊天 / Work 模式', keys: 'work chat mode switch 工坊 任务', run: clickById('modeSwitch') },
+  { title: '显示或隐藏侧栏', keys: 'sidebar toggle hide show 侧边栏', hint: 'Ctrl+B', run: pressKey('b') },
+  { title: '切换到浅色主题', keys: 'light theme 主题 外观 浅色', when: () => !['paperlight', 'warmamber', 'codexlight'].includes(document.documentElement.dataset.theme), run: setSetting({ theme: 'paperlight' }) },
+  { title: '切换到深色主题', keys: 'dark theme night 主题 外观 深色 夜间', when: () => !['nightink', 'codex'].includes(document.documentElement.dataset.theme), run: setSetting({ theme: 'nightink' }) },
+  { title: '界面语言切换为 English', keys: 'language english 语言 英文', when: () => readSettings().language !== 'en', run: setSetting({ language: 'en' }) },
+  { title: '界面语言切换为中文', keys: 'language chinese 语言 中文', when: () => readSettings().language === 'en', run: setSetting({ language: 'zh-CN' }) },
+  { title: '模型路由', keys: 'model routing api key 模型 密钥', run: clickById('sharedWorkModelsBtn') },
+  { title: 'CLI 引擎与分工', keys: 'cli engine claude code codex gemini 引擎', run: clickById('sharedStudioWorkstationsBtn') },
+  { title: 'QQ / TIM 通道', keys: 'qq tim bot bridge 机器人', run: clickById('sharedQqBridgeBtn') },
+  { title: '消息中心与定时提醒', keys: 'notifications inbox reminders 通知', run: clickById('sharedNotificationsBtn') },
+];
+const matchCommands = (query) => {
+  const q = String(query || '').trim().toLocaleLowerCase();
+  const available = COMMANDS.filter(cmd => !cmd.when || cmd.when());
+  if (!q) return available.slice(0, 8);
+  const translated = cmd => (window.DimI18n?.t?.(cmd.title) || '').toLocaleLowerCase();
+  return available.filter(cmd => splitTerms(q).every(term => `${cmd.title} ${cmd.keys} ${translated(cmd)}`.toLocaleLowerCase().includes(term))).slice(0, 5);
+};
+
 export function bindGlobalSearch({ api }) {
   if (document.getElementById('globalSearchDialog')) return;
   const style = document.createElement('style'); style.textContent = styles; document.head.append(style);
   const dialog = node('dialog', 'global-search-dialog'); dialog.id = 'globalSearchDialog'; dialog.setAttribute('aria-label', '全局搜索');
-  dialog.innerHTML = `<div class="global-search-shell"><header class="global-search-head"><h2>全局搜索</h2><button type="button" class="global-search-close">关闭</button></header>
-    <form class="global-search-form"><input class="global-search-input" maxlength="160" placeholder="搜索会话、记忆、委托和成果（空格分隔多个关键词）" aria-label="搜索内容" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="globalSearchListbox" autocomplete="off"><select class="global-search-type" aria-label="结果类型"><option value="all">全部类型</option><option value="identity">伙伴与茶会</option><option value="conversation">会话消息</option><option value="work">委托任务</option><option value="artifact">成果文件</option><option value="memory">记忆</option></select><button class="global-search-submit" type="submit">搜索</button></form>
+  dialog.innerHTML = `<div class="global-search-shell"><header class="global-search-head"><h2>搜索与命令</h2><button type="button" class="global-search-close">关闭</button></header>
+    <form class="global-search-form"><input class="global-search-input" maxlength="160" placeholder="搜索会话、记忆、委托和成果，或输入命令（如“设置”“主题”）" aria-label="搜索内容" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="globalSearchListbox" autocomplete="off"><select class="global-search-type" aria-label="结果类型"><option value="all">全部类型</option><option value="identity">伙伴与群聊</option><option value="conversation">会话消息</option><option value="work">委托任务</option><option value="artifact">成果文件</option><option value="memory">记忆</option></select><button class="global-search-submit" type="submit">搜索</button></form>
     <div class="global-search-results"><p class="global-search-status" role="status">输入关键词即可自动搜索。Ctrl / ⌘ + K 可随时打开。</p><p class="global-search-hint"><kbd>↑</kbd> <kbd>↓</kbd> 选择结果 · <kbd>Enter</kbd> 打开 · <kbd>Esc</kbd> 关闭</p><div class="global-search-list" id="globalSearchListbox" role="listbox" aria-label="搜索结果"></div></div></div>`;
   document.body.append(dialog);
   const form = dialog.querySelector('form'), input = dialog.querySelector('.global-search-input'), type = dialog.querySelector('.global-search-type'), list = dialog.querySelector('.global-search-list'), status = dialog.querySelector('.global-search-status'), submit = dialog.querySelector('.global-search-submit');
-  const idleText = '输入关键词即可自动搜索。Ctrl / ⌘ + K 可随时打开。';
+  const idleText = '输入关键词搜索，或从下方选择快捷命令。Ctrl / ⌘ + K 可随时打开。';
   let version = 0, controller, rows = [], options = [], activeIndex = -1, debounceTimer = 0, lastQuery = '', truncatedNote = '';
   const category = row => ['bot', 'group'].includes(row.kind) ? 'identity' : row.kind === 'message' ? 'conversation' : ['memory', 'mid_memory'].includes(row.kind) ? 'memory' : (groupLabels[row.kind] ? row.kind : 'other');
   const snippet = (text, query) => {
@@ -90,9 +127,31 @@ export function bindGlobalSearch({ api }) {
     if (scroll) current.scrollIntoView({ block: 'nearest' });
   };
   const openRow = row => { window.dispatchEvent(new CustomEvent('dimension-global-search-open', { detail: row })); dialog.close(); };
+  const runCommand = cmd => { dialog.close(); setTimeout(() => cmd.run(), 0); };
+  const paintCommands = () => {
+    const commands = matchCommands(input.value);
+    if (!commands.length) return;
+    const group = node('div', 'global-search-group'); group.setAttribute('role', 'group');
+    const heading = node('div', 'global-search-group-title'); heading.id = 'globalSearchGroup-commands'; heading.setAttribute('role', 'presentation');
+    heading.append(node('span', '', '快捷命令'));
+    group.setAttribute('aria-labelledby', heading.id); group.append(heading);
+    for (const cmd of commands) {
+      const option = node('div', 'global-search-row is-command'); option.setAttribute('role', 'option'); option.setAttribute('aria-selected', 'false');
+      option.id = `globalSearchOption-${options.length}`; option.tabIndex = -1;
+      option.append(node('span', 'global-search-cmd-title', cmd.title));
+      if (cmd.hint) option.append(node('kbd', 'global-search-cmd-key', cmd.hint));
+      const index = options.length;
+      option.addEventListener('mousedown', event => event.preventDefault());
+      option.addEventListener('mousemove', () => { if (activeIndex !== index) setActive(index, false); });
+      option.onclick = () => runCommand(cmd);
+      options.push(option); group.append(option);
+    }
+    list.append(group);
+  };
   const paint = () => {
     const query = lastQuery, selected = type.value, visible = rows.filter(row => selected === 'all' || category(row) === selected);
     list.replaceChildren(); options = []; activeIndex = -1; input.removeAttribute('aria-activedescendant');
+    paintCommands();
     const buckets = new Map();
     for (const row of visible) { const key = category(row); if (!buckets.has(key)) buckets.set(key, []); buckets.get(key).push(row); }
     const keys = [...buckets.keys()].sort((a, b) => (groupOrder.indexOf(a) + 1 || 99) - (groupOrder.indexOf(b) + 1 || 99));
@@ -114,7 +173,7 @@ export function bindGlobalSearch({ api }) {
         const title = row.kind === 'bot' || row.kind === 'group' ? (row.title || row.text) : row.title || row.botName || row.groupName;
         option.append(node('div', 'global-search-title', title || '未命名结果'));
         const scopeName = row.groupId ? (row.groupName || (row.kind === 'work' || row.kind === 'artifact' ? '' : row.title)) : row.botId ? (row.botName || (row.kind === 'work' || row.kind === 'artifact' ? '' : row.title)) : '';
-        const scope = scopeName ? `${row.groupId ? '茶会' : '伙伴'}：${scopeName}` : '';
+        const scope = scopeName ? `${row.groupId ? '群聊' : '伙伴'}：${scopeName}` : '';
         if (scope && row.kind !== 'bot' && row.kind !== 'group' && scopeName !== title) option.append(node('div', 'global-search-meta', scope));
         option.append(snippet(row.text || row.artifact, query));
         const index = options.length;
@@ -126,13 +185,15 @@ export function bindGlobalSearch({ api }) {
       list.append(group);
     }
     input.setAttribute('aria-expanded', String(options.length > 0));
-    if (!visible.length) list.append(node('p', 'global-search-empty', rows.length ? '当前类型没有匹配结果。' : '✦ 没有找到匹配内容，换个关键词试试？'));
+    if (!visible.length && query) list.append(node('p', 'global-search-empty', rows.length ? '当前类型没有匹配结果。' : '✦ 没有找到匹配内容，换个关键词试试？'));
+    if (!query) { status.textContent = idleText; return; }
     status.textContent = (rows.length ? `找到 ${rows.length} 条结果${visible.length !== rows.length ? `，当前类型显示 ${visible.length} 条` : ''}。` : '没有找到匹配内容。') + truncatedNote;
   };
   const clearResults = () => {
     version++; controller?.abort(); rows = []; options = []; lastQuery = ''; truncatedNote = ''; activeIndex = -1;
     list.replaceChildren(); input.removeAttribute('aria-activedescendant'); input.setAttribute('aria-expanded', 'false');
     submit.disabled = false; status.textContent = idleText;
+    paintCommands(); input.setAttribute('aria-expanded', String(options.length > 0));
   };
   const search = async () => {
     clearTimeout(debounceTimer);
@@ -154,6 +215,7 @@ export function bindGlobalSearch({ api }) {
   };
   input.addEventListener('input', event => {
     if (event.isComposing) return;
+    if (input.value.trim()) paint(); // 动作即时匹配，搜索结果稍后刷新
     scheduleSearch();
   });
   input.addEventListener('compositionend', scheduleSearch);
@@ -164,11 +226,11 @@ export function bindGlobalSearch({ api }) {
     else if ((event.key === 'Home' || event.key === 'End') && activeIndex >= 0 && options.length) { event.preventDefault(); setActive(event.key === 'Home' ? 0 : options.length - 1); }
     else if (event.key === 'Enter') {
       // 已用方向键选中结果且关键词未变：打开结果；否则立即搜索（由 submit 处理）
-      if (activeIndex >= 0 && options[activeIndex] && input.value.trim() === lastQuery) { event.preventDefault(); options[activeIndex].click(); }
+      if (activeIndex >= 0 && options[activeIndex] && (options[activeIndex].classList.contains('is-command') || input.value.trim() === lastQuery)) { event.preventDefault(); options[activeIndex].click(); }
     }
   });
   form.onsubmit = event => { event.preventDefault(); void search(); }; type.onchange = paint;
-  const open = () => { if (!dialog.open) dialog.showModal(); input.focus(); input.select(); };
+  const open = () => { if (!dialog.open) { dialog.showModal(); if (!input.value.trim()) clearResults(); } input.focus(); input.select(); };
   dialog.querySelector('.global-search-close').onclick = () => dialog.close();
   dialog.addEventListener('close', () => { clearTimeout(debounceTimer); version++; controller?.abort(); submit.disabled = false; });
   document.getElementById('sharedGlobalSearchBtn')?.addEventListener('click', open);

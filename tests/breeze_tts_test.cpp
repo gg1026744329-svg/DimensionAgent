@@ -31,7 +31,11 @@ std::string make_fake_wav(std::size_t payload_bytes = 256) {
 
 } // namespace
 
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv) {
+#else
 int main(int argc, char** argv) {
+#endif
     try {
         std::filesystem::path dir = argc > 1
             ? std::filesystem::path(argv[1])
@@ -85,7 +89,8 @@ int main(int argc, char** argv) {
             std::ofstream(fake_root / L"breeze-tts-2-vulkan" / L"breeze-server.exe") << "exe";
             std::ofstream(fake_root / L"breeze-tts-2-q8_0.gguf") << "gguf";
             std::ofstream(fake_root / L"audio_tokenizer" / L"model.safetensors") << "tok";
-            const auto det = BreezeTtsBridge::detect_local_install(fake_root.string());
+            const auto root_utf8 = fake_root.u8string();
+            const auto det = BreezeTtsBridge::detect_local_install(std::string(root_utf8.begin(), root_utf8.end()));
             check(det.found, "detected complete fake local install");
             check(det.server_exe.find("breeze-server.exe") != std::string::npos, "found nested server exe");
             check(det.model_gguf.find("q8_0.gguf") != std::string::npos, "found q8_0 gguf");

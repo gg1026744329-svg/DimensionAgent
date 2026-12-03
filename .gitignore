@@ -16,3 +16,5 @@ node_modules/
 *.pdb
 *.obj
 *.user
+__pycache__/
+*.pyc

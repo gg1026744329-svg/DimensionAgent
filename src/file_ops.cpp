@@ -153,7 +153,7 @@ bool should_skip_dir(std::string_view name) {
     static const std::set<std::string_view> kIgnored{
         ".git", ".hg", ".svn", "node_modules", "build", "out", "dist", "target",
         ".venv", "venv", ".vs", ".idea", "__pycache__", ".next", ".nuxt", ".cache",
-        "webview-profile", "stage-verify-tests"
+        "webview-profile", "stage-verify-tests", ".agent-tools"
     };
     return kIgnored.contains(name);
 }

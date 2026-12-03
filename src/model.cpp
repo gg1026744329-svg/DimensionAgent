@@ -27,6 +27,23 @@
 #include <utility>
 
 namespace dimension {
+std::optional<int> reported_cache_tokens(const Json& usage) {
+    if (!usage.is_object()) return {};
+    const auto count = [](const Json* item) -> std::optional<int> {
+        if (!item || !item->is_number()) return {};
+        const double value = item->as_number();
+        if (value < 0 || value > 2147483647 || std::floor(value) != value) return {};
+        return static_cast<int>(value);
+    };
+    for (const auto* key : {"prompt_cache_hit_tokens", "cache_read_input_tokens", "cached_input_tokens", "cached_tokens", "cache_read"})
+        if (auto value = count(usage.find(key))) return value;
+    for (const auto* key : {"prompt_tokens_details", "input_tokens_details"})
+        if (const auto* details = usage.find(key); details && details->is_object())
+            if (auto value = count(details->find("cached_tokens"))) return value;
+    if (const auto* cache = usage.find("cache"); cache && cache->is_object()) return count(cache->find("read"));
+    return {};
+}
+
 namespace {
 
 constexpr std::size_t tool_limit = 128U;
@@ -44,8 +61,11 @@ using Clock = std::chrono::steady_clock;
     if (code == ERROR_WINHTTP_TIMEOUT) throw ModelError(ModelFailure::Timeout, "Model request timed out");
     // Neither an HTTP body, URL, nor a header is included in errors.
     if (code == ERROR_WINHTTP_NAME_NOT_RESOLVED || code == ERROR_WINHTTP_CANNOT_CONNECT ||
-        code == ERROR_WINHTTP_CONNECTION_ERROR)
-        throw ModelError(ModelFailure::Transport, "Model network error (WinHTTP " + std::to_string(code) + ")");
+        code == ERROR_WINHTTP_CONNECTION_ERROR) {
+        const auto submission = code == ERROR_WINHTTP_CONNECTION_ERROR
+            ? ModelSubmission::Unknown : ModelSubmission::NotSent;
+        throw ModelError(ModelFailure::Transport, "Model network error (WinHTTP " + std::to_string(code) + ")", 0, submission);
+    }
     throw std::runtime_error("Model network error (WinHTTP " + std::to_string(code) + ")");
 }
 
@@ -407,7 +427,11 @@ std::string request_body(const ModelConfig& config,
     if (config.temperature) body.emplace("temperature", *config.temperature);
     if (!tools.empty()) {
         Json::Array definitions;
-        for (const auto& tool : tools) {
+        std::vector<const ModelTool*> ordered;
+        for (const auto& tool : tools) ordered.push_back(&tool);
+        std::stable_sort(ordered.begin(), ordered.end(), [](const auto* left, const auto* right) { return left->name < right->name; });
+        for (const auto* entry : ordered) {
+            const auto& tool = *entry;
             Json::Object function{{"name", tool.name}, {"description", tool.description},
                 {"parameters", tool.parameters}};
             if (responses) {
@@ -787,6 +811,7 @@ private:
         const auto* item = value.find("usage");
         if (!item || item->is_null()) return;
         if (!item->is_object()) fail("Invalid model usage object");
+        if (auto cache = reported_cache_tokens(*item)) reply_.cached_input_tokens = cache;
         if (const auto* input = item->find(responses ? "input_tokens" : "prompt_tokens"))
             if (!input->is_null()) reply_.input_tokens = nonnegative_integer(*input);
         if (const auto* output = item->find(responses ? "output_tokens" : "completion_tokens"))
@@ -1028,7 +1053,8 @@ ModelReply call_model(const ModelConfig& config, const std::vector<ModelMessage>
     if (config.protocol != "chat-completions" && config.protocol != "responses")
         fail("Unsupported model protocol (expected chat-completions or responses)");
     if (config.timeout_ms <= 0) fail("Invalid model timeout");
-    if (config.idle_timeout_ms < 0 || config.connect_timeout_ms < 0) fail("Invalid model phase timeout");
+    if (config.idle_timeout_ms < 0 || config.connect_timeout_ms < 0 || config.first_response_timeout_ms < 0)
+        fail("Invalid model phase timeout");
     validate_payload_limits(config.payload_limits);
     const auto deadline = Clock::now() + std::chrono::milliseconds(config.timeout_ms);
     const int idle_ms = config.idle_timeout_ms ? config.idle_timeout_ms : config.timeout_ms;
@@ -1047,108 +1073,220 @@ ModelReply call_model(const ModelConfig& config, const std::vector<ModelMessage>
     if (!config.api_key.empty()) headers += L"Authorization: Bearer " + wide(config.api_key) + L"\r\n";
     check_active(stop, deadline);
 
-    auto acquire_model_session = []() -> std::shared_ptr<void> {
-        static std::mutex session_mu;
-        static std::uint64_t cached_gen = 0;
-        static std::shared_ptr<void> cached_session;
-        const std::uint64_t cur_gen = network_proxy_generation();
-        std::lock_guard lk(session_mu);
-        if (cached_session && cached_gen == cur_gen) {
-            return cached_session;
-        }
-        HINTERNET h = open_configured_winhttp_session(L"DimensionAgentNative/0.4", WINHTTP_FLAG_ASYNC);
-        if (!h) network_error(GetLastError());
-        DWORD max_conns = 32;
-        WinHttpSetOption(h, WINHTTP_OPTION_MAX_CONNS_PER_SERVER, &max_conns, sizeof(max_conns));
-        WinHttpSetOption(h, WINHTTP_OPTION_MAX_CONNS_PER_1_0_SERVER, &max_conns, sizeof(max_conns));
+    struct AcquiredModelSession {
+        std::shared_ptr<void> session;
+        bool had_proxy = false;
+    };
+    auto acquire_model_session = [](std::string_view target_url, bool force_refresh) -> AcquiredModelSession {
+        auto configure_handle = [](HINTERNET h) {
+            DWORD max_conns = 32;
+            WinHttpSetOption(h, WINHTTP_OPTION_MAX_CONNS_PER_SERVER, &max_conns, sizeof(max_conns));
+            WinHttpSetOption(h, WINHTTP_OPTION_MAX_CONNS_PER_1_0_SERVER, &max_conns, sizeof(max_conns));
 #ifdef WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL
 #ifdef WINHTTP_PROTOCOL_FLAG_HTTP2
-        DWORD proto = WINHTTP_PROTOCOL_FLAG_HTTP2;
-        WinHttpSetOption(h, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &proto, sizeof(proto));
+            DWORD proto = WINHTTP_PROTOCOL_FLAG_HTTP2;
+            WinHttpSetOption(h, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &proto, sizeof(proto));
 #endif
 #endif
-        cached_session = std::shared_ptr<void>(h, [](void* p) {
+        };
+
+        // 线程局部 Bot 隔离代理覆盖绝不进入全局共享会话池
+        if (has_active_bot_proxy_override()) {
+            HINTERNET h = open_configured_winhttp_session_for_url(
+                L"DimensionAgentNative/0.4", WINHTTP_FLAG_ASYNC, target_url, force_refresh);
+            if (!h) network_error(GetLastError());
+            configure_handle(h);
+            return {
+                std::shared_ptr<void>(h, [](void* p) {
+                    if (p) WinHttpCloseHandle(static_cast<HINTERNET>(p));
+                }),
+                true
+            };
+        }
+
+        // 按自动代理真实路由分桶复用 WinHTTP 会话：0=直连桶, 1=代理桶
+        const NetworkProxySettings cur_settings = get_network_proxy_settings();
+        const AutoRouteDecision route = (cur_settings.mode == "auto")
+            ? decide_auto_proxy_route(target_url, cur_settings.bypass)
+            : AutoRouteDecision::Direct;
+        const bool want_proxy_bucket = (cur_settings.mode == "global") ||
+            (cur_settings.mode == "auto" && (route == AutoRouteDecision::Proxy || force_refresh));
+        const int bucket_idx = want_proxy_bucket ? 1 : 0;
+        const std::uint64_t cur_gen = network_proxy_generation();
+
+        struct SessionBucket {
+            std::uint64_t generation = 0;
+            std::string mode;
+            std::shared_ptr<void> session;
+            bool had_proxy = false;
+        };
+        static std::mutex session_mu;
+        static std::array<SessionBucket, 2> buckets;
+
+        std::lock_guard lk(session_mu);
+        auto& slot = buckets[static_cast<std::size_t>(bucket_idx)];
+        if (!force_refresh && slot.session && slot.generation == cur_gen && slot.mode == cur_settings.mode) {
+            return {slot.session, slot.had_proxy};
+        }
+
+        HINTERNET h = open_configured_winhttp_session_for_url(
+            L"DimensionAgentNative/0.4", WINHTTP_FLAG_ASYNC, target_url, force_refresh, want_proxy_bucket);
+        if (!h) network_error(GetLastError());
+        configure_handle(h);
+
+        bool had_proxy = false;
+        if (cur_settings.mode == "global") {
+            had_proxy = true;
+        } else if (cur_settings.mode == "auto" && want_proxy_bucket) {
+            const ResolvedNetworkProxy resolved = resolve_active_network_proxy();
+            had_proxy = resolved.use_proxy &&
+                        (!resolved.winhttp_proxy_spec.empty() || !resolved.system_info.auto_config_url.empty() ||
+                         !resolved.system_info.detected_local_proxies.empty());
+        }
+
+        slot.session = std::shared_ptr<void>(h, [](void* p) {
             if (p) WinHttpCloseHandle(static_cast<HINTERNET>(p));
         });
-        cached_gen = cur_gen;
-        return cached_session;
+        slot.generation = cur_gen;
+        slot.mode = cur_settings.mode;
+        slot.had_proxy = had_proxy;
+        return {slot.session, slot.had_proxy};
     };
-    const auto shared_session_guard = acquire_model_session();
-    InternetHandle connection(WinHttpConnect(static_cast<HINTERNET>(shared_session_guard.get()), target.host.c_str(), target.port, 0));
-    AsyncRequest request(WinHttpOpenRequest(connection.get(), L"POST", target.path.c_str(), nullptr,
-        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, target.secure ? WINHTTP_FLAG_SECURE : 0));
-    if (!WinHttpSetTimeouts(request.get(), connect_ms, connect_ms, idle_ms, idle_ms)) network_error(GetLastError());
-    set_option(request.get(), WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER);
-    set_option(request.get(), WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION);
-    set_option(request.get(), WINHTTP_OPTION_MAX_RESPONSE_HEADER_SIZE, 64U * 1024U);
-    set_option(request.get(), WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH);
-    // Deliberately never set SECURITY_FLAG_IGNORE_* or disable certificate checks.
-    request.perform(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, [&] {
-        return WinHttpSendRequest(request.get(), headers.c_str(), static_cast<DWORD>(headers.size()),
-            const_cast<char*>(body.data()), static_cast<DWORD>(body.size()), static_cast<DWORD>(body.size()),
-            reinterpret_cast<DWORD_PTR>(&request));
-    }, stop, io_deadline());
-    request.perform(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
-        [&] { return WinHttpReceiveResponse(request.get(), nullptr); }, stop, io_deadline());
 
-    DWORD status = 0;
-    DWORD status_size = sizeof(status);
-    if (!WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-        WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size, WINHTTP_NO_HEADER_INDEX)) network_error(GetLastError());
-    if (status >= 300U && status < 400U) fail("Model HTTP redirect refused");
-    if (status < 200U || status >= 300U) {
-        // Read only a small error envelope, never return/log provider text.
-        // A generic 400/413 is not evidence of context overflow or a retry cue.
-        if (status == 400U || status == 413U || status == 422U) {
-            constexpr std::size_t error_limit = 64U * 1024U;
-            std::string error_body;
-            bool complete = false;
-            while (error_body.size() <= error_limit) {
-                const auto bytes = request.read(stop, io_deadline());
-                if (bytes.empty()) { complete = true; break; }
-                if (bytes.size() > error_limit - error_body.size()) break;
-                error_body += bytes;
-            }
-            bool overflow = false;
-            if (complete) {
-                try { overflow = context_window_error(Json::parse(error_body, error_limit)); }
-                catch (const std::runtime_error&) { /* Malformed error envelopes remain HTTP errors. */ }
-            }
-            check_active(stop, deadline);
-            if (overflow) throw ModelError(ModelFailure::ContextWindowExceeded,
-                "模型服务报告上下文窗口已超限（Model context window exceeded）", static_cast<int>(status));
+    const NetworkProxySettings cur_proxy_settings = get_network_proxy_settings();
+    const AutoRouteDecision initial_route = (cur_proxy_settings.mode == "auto")
+        ? decide_auto_proxy_route(config.base_url, cur_proxy_settings.bypass)
+        : AutoRouteDecision::Direct;
+    const bool is_unknown_host_auto = !has_active_bot_proxy_override() &&
+                                      cur_proxy_settings.mode == "auto" &&
+                                      !url_prefers_direct(config.base_url) &&
+                                      !url_requires_proxy(config.base_url) &&
+                                      !url_matches_bypass(config.base_url, cur_proxy_settings.bypass);
+    const bool can_adaptive_proxy_retry = !has_active_bot_proxy_override() &&
+                                          cur_proxy_settings.mode == "auto" &&
+                                          initial_route != AutoRouteDecision::Direct;
+
+    enum class SendPhase { BeforeSend, Sending, Sent };
+    SendPhase phase = SendPhase::BeforeSend;
+    bool used_proxy = false;
+    auto execute_request = [&](bool force_probe_session) -> ModelReply {
+        phase = SendPhase::BeforeSend;
+        const auto acquired = acquire_model_session(config.base_url, force_probe_session);
+        used_proxy = acquired.had_proxy;
+        InternetHandle connection(WinHttpConnect(static_cast<HINTERNET>(acquired.session.get()), target.host.c_str(), target.port, 0));
+        AsyncRequest request(WinHttpOpenRequest(connection.get(), L"POST", target.path.c_str(), nullptr,
+            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, target.secure ? WINHTTP_FLAG_SECURE : 0));
+        const int receive_ms = (std::max)(idle_ms, config.first_response_timeout_ms);
+        if (!WinHttpSetTimeouts(request.get(), connect_ms, connect_ms, idle_ms, receive_ms)) network_error(GetLastError());
+        if (config.first_response_timeout_ms) {
+            // WinHTTP separately defaults the complete response-header wait to 90 s.
+            set_option(request.get(), WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
+                       static_cast<DWORD>((std::min)(config.timeout_ms, config.first_response_timeout_ms)));
         }
-        throw ModelError(ModelFailure::Http, "Model HTTP error " + std::to_string(status), static_cast<int>(status));
-    }
+        set_option(request.get(), WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER);
+        set_option(request.get(), WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION);
+        set_option(request.get(), WINHTTP_OPTION_MAX_RESPONSE_HEADER_SIZE, 64U * 1024U);
+        set_option(request.get(), WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH);
+        // Deliberately never set SECURITY_FLAG_IGNORE_* or disable certificate checks.
+        // WinHTTP can defer SENDREQUEST_COMPLETE until the peer starts to
+        // respond. Share one clock from submission through the first body read.
+        const auto first_deadline = (std::min)(deadline, Clock::now() + std::chrono::milliseconds(config.first_response_timeout_ms));
+        request.perform(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, [&] {
+            phase = SendPhase::Sending;
+            return WinHttpSendRequest(request.get(), headers.c_str(), static_cast<DWORD>(headers.size()),
+                const_cast<char*>(body.data()), static_cast<DWORD>(body.size()), static_cast<DWORD>(body.size()),
+                reinterpret_cast<DWORD_PTR>(&request));
+        }, stop, config.first_response_timeout_ms ? first_deadline : io_deadline());
+        phase = SendPhase::Sent;
+        request.perform(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
+            [&] { return WinHttpReceiveResponse(request.get(), nullptr); }, stop,
+            config.first_response_timeout_ms ? first_deadline : io_deadline());
 
-    auto content_type = header(request.get(), WINHTTP_QUERY_CONTENT_TYPE);
-    for (auto& c : content_type) if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
-    if (const auto semicolon = content_type.find(L';'); semicolon != std::wstring::npos)
-        content_type.resize(semicolon);
-    while (!content_type.empty() && content_type.back() == L' ') content_type.pop_back();
-    const bool streaming = content_type == L"text/event-stream";
-    if (!streaming && !content_type.empty() && content_type != L"application/json" && !content_type.ends_with(L"+json"))
-        fail("Unsupported model response content type");
+        DWORD status = 0;
+        DWORD status_size = sizeof(status);
+        if (!WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size, WINHTTP_NO_HEADER_INDEX)) network_error(GetLastError());
+        if (status >= 300U && status < 400U) fail("Model HTTP redirect refused");
+        if (status < 200U || status >= 300U) {
+            // Read only a small error envelope, never return/log provider text.
+            // A generic 400/413 is not evidence of context overflow or a retry cue.
+            if (status == 400U || status == 413U || status == 422U) {
+                constexpr std::size_t error_limit = 64U * 1024U;
+                std::string error_body;
+                bool complete = false;
+                while (error_body.size() <= error_limit) {
+                    const auto bytes = request.read(stop, io_deadline());
+                    if (bytes.empty()) { complete = true; break; }
+                    if (bytes.size() > error_limit - error_body.size()) break;
+                    error_body += bytes;
+                }
+                bool overflow = false;
+                if (complete) {
+                    try { overflow = context_window_error(Json::parse(error_body, error_limit)); }
+                    catch (const std::runtime_error&) { /* Malformed error envelopes remain HTTP errors. */ }
+                }
+                check_active(stop, deadline);
+                if (overflow) throw ModelError(ModelFailure::ContextWindowExceeded,
+                    "模型服务报告上下文窗口已超限（Model context window exceeded）", static_cast<int>(status));
+            }
+            throw ModelError(ModelFailure::Http, "Model HTTP error " + std::to_string(status), static_cast<int>(status));
+        }
 
-    ReplyReader reader(responses, std::move(chunk), stop, deadline, config.payload_limits);
-    SseReader sse(reader, config.payload_limits);
-    std::size_t received = 0;
-    std::string json;
-    while (!reader.done()) {
-        const auto bytes = request.read(stop, io_deadline());
-        if (bytes.empty()) break;
-        charge(received, bytes.size(), config.payload_limits.response_bytes, response_error);
-        if (streaming) sse.feed(bytes);
-        else json += bytes;
+        auto content_type = header(request.get(), WINHTTP_QUERY_CONTENT_TYPE);
+        for (auto& c : content_type) if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
+        if (const auto semicolon = content_type.find(L';'); semicolon != std::wstring::npos)
+            content_type.resize(semicolon);
+        while (!content_type.empty() && content_type.back() == L' ') content_type.pop_back();
+        const bool streaming = content_type == L"text/event-stream";
+        if (!streaming && !content_type.empty() && content_type != L"application/json" && !content_type.ends_with(L"+json"))
+            fail("Unsupported model response content type");
+
+        ReplyReader reader(responses, chunk, stop, deadline, config.payload_limits);
+        SseReader sse(reader, config.payload_limits);
+        std::size_t received = 0;
+        std::string json;
+        while (!reader.done()) {
+            const auto read_until = received == 0 && config.first_response_timeout_ms ? first_deadline : io_deadline();
+            const auto bytes = request.read(stop, read_until);
+            if (bytes.empty()) break;
+            charge(received, bytes.size(), config.payload_limits.response_bytes, response_error);
+            if (streaming) sse.feed(bytes);
+            else json += bytes;
+        }
+        if (streaming) sse.finish();
+        else reader.json(json);
+        return reader.finish();
+    };
+
+    for (unsigned attempt = 0; ; ++attempt) {
+        try {
+            auto reply = execute_request(attempt != 0);
+            if (is_unknown_host_auto) {
+                record_auto_proxy_host_outcome(config.base_url, used_proxy);
+            }
+            return reply;
+        } catch (const ModelError& err) {
+            if (err.kind() != ModelFailure::Timeout && err.kind() != ModelFailure::Transport) throw;
+            if (phase == SendPhase::Sent || (phase == SendPhase::Sending && err.submission() != ModelSubmission::NotSent)) {
+                throw ModelError(err.kind(), std::string(err.what()) + "；服务端可能已收到生成请求，已停止自动重发",
+                                 err.http_status(), ModelSubmission::PossiblySent);
+            }
+            if (attempt || used_proxy || !can_adaptive_proxy_retry || stop.stop_requested() || Clock::now() >= deadline) throw;
+            const auto refreshed = probe_network_proxy_with_latency({}, true);
+            const auto resolved = resolve_network_proxy(cur_proxy_settings, refreshed);
+            if (!resolved.use_proxy || (resolved.winhttp_proxy_spec.empty() && refreshed.auto_config_url.empty() &&
+                                       refreshed.detected_local_proxies.empty())) throw;
+            if (is_unknown_host_auto) {
+                record_auto_proxy_host_outcome(config.base_url, true);
+            }
+        }
     }
-    if (streaming) sse.finish();
-    else reader.json(json);
-    return reader.finish();
 }
 
-ModelError::ModelError(ModelFailure kind, std::string message, int http_status)
-    : std::runtime_error(std::move(message)), kind_(kind), http_status_(http_status) {}
+ModelError::ModelError(ModelFailure kind, std::string message, int http_status, ModelSubmission submission)
+    : std::runtime_error(std::move(message)), kind_(kind), http_status_(http_status), submission_(submission) {}
 bool ModelError::may_upgrade() const noexcept {
+    if (submission_ == ModelSubmission::PossiblySent) return false;
     return kind_ == ModelFailure::Timeout || kind_ == ModelFailure::Transport ||
         (kind_ == ModelFailure::Http && (http_status_ == 408 || http_status_ == 429 ||
                                         (http_status_ >= 500 && http_status_ <= 599)));
@@ -1156,42 +1294,93 @@ bool ModelError::may_upgrade() const noexcept {
 
 static std::string bounded_get(const Endpoint& target,const std::wstring& headers,int timeout,bool json_only,std::stop_token stop) {
     const auto deadline=Clock::now()+std::chrono::milliseconds(timeout);
-    InternetHandle session(open_configured_winhttp_session(L"DimensionAgentNative/0.2", WINHTTP_FLAG_ASYNC));
-    if (!WinHttpSetTimeouts(session.get(), timeout, timeout, timeout, timeout)) network_error(GetLastError());
-    InternetHandle connection(WinHttpConnect(session.get(), target.host.c_str(), target.port, 0));
-    AsyncRequest request(WinHttpOpenRequest(connection.get(), L"GET", target.path.c_str(), nullptr,
-        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, target.secure ? WINHTTP_FLAG_SECURE : 0));
-    set_option(request.get(), WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER);
-    set_option(request.get(), WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION);
-    set_option(request.get(), WINHTTP_OPTION_MAX_RESPONSE_HEADER_SIZE, 64U * 1024U);
-    set_option(request.get(), WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH);
-    request.perform(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, [&] {
-        return WinHttpSendRequest(request.get(), headers.c_str(), static_cast<DWORD>(headers.size()),
-            WINHTTP_NO_REQUEST_DATA, 0, 0, reinterpret_cast<DWORD_PTR>(&request));
-    }, stop, deadline);
-    request.perform(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
-        [&] { return WinHttpReceiveResponse(request.get(), nullptr); }, stop, deadline);
-    DWORD status = 0, size = sizeof(status);
-    if (!WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-        WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX)) network_error(GetLastError());
-    if (status >= 300U && status < 400U) fail("Model catalog redirect refused");
-    if (status < 200U || status >= 300U)
-        throw ModelError(ModelFailure::Http, "Model catalog HTTP error " + std::to_string(status), static_cast<int>(status));
-    auto content_type = header(request.get(), WINHTTP_QUERY_CONTENT_TYPE);
-    for (auto& c : content_type) if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
-    if (const auto semicolon = content_type.find(L';'); semicolon != std::wstring::npos) content_type.resize(semicolon);
-    while (!content_type.empty() && content_type.back() == L' ') content_type.pop_back();
-    if (json_only && !content_type.empty() && content_type != L"application/json" && !content_type.ends_with(L"+json"))
-        fail("Unsupported model catalog content type");
-    std::string bytes;
-    constexpr std::size_t maximum = 1024U * 1024U;
-    for (;;) {
-        const auto chunk = request.read(stop, deadline);
-        if (chunk.empty()) break;
-        if (chunk.size() > maximum - bytes.size()) fail("Model catalog exceeds byte budget");
-        bytes.append(chunk);
+    std::string target_url = target.secure ? "https://" : "http://";
+    if (!target.host.empty()) {
+        const int n = WideCharToMultiByte(CP_UTF8, 0, target.host.data(), static_cast<int>(target.host.size()),
+                                          nullptr, 0, nullptr, nullptr);
+        if (n > 0) {
+            std::string host_utf8(static_cast<std::size_t>(n), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, target.host.data(), static_cast<int>(target.host.size()),
+                                host_utf8.data(), n, nullptr, nullptr);
+            target_url += host_utf8;
+        }
     }
-    return bytes;
+    const NetworkProxySettings cur_proxy_settings = get_network_proxy_settings();
+    const AutoRouteDecision get_route = (cur_proxy_settings.mode == "auto")
+        ? decide_auto_proxy_route(target_url, cur_proxy_settings.bypass)
+        : AutoRouteDecision::Direct;
+    const bool is_unknown_get_host = !has_active_bot_proxy_override() &&
+                                     cur_proxy_settings.mode == "auto" &&
+                                     !url_prefers_direct(target_url) &&
+                                     !url_requires_proxy(target_url) &&
+                                     !url_matches_bypass(target_url, cur_proxy_settings.bypass);
+    const bool can_adaptive_retry = !has_active_bot_proxy_override() &&
+                                    cur_proxy_settings.mode == "auto" &&
+                                    get_route != AutoRouteDecision::Direct;
+
+    auto do_get = [&](bool force_probe, bool prefer_proxy, bool& out_headers_received) -> std::string {
+        out_headers_received = false;
+        InternetHandle session(open_configured_winhttp_session_for_url(
+            L"DimensionAgentNative/0.2", WINHTTP_FLAG_ASYNC, target_url, force_probe, prefer_proxy));
+        if (!WinHttpSetTimeouts(session.get(), timeout, timeout, timeout, timeout)) network_error(GetLastError());
+        InternetHandle connection(WinHttpConnect(session.get(), target.host.c_str(), target.port, 0));
+        AsyncRequest request(WinHttpOpenRequest(connection.get(), L"GET", target.path.c_str(), nullptr,
+            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, target.secure ? WINHTTP_FLAG_SECURE : 0));
+        set_option(request.get(), WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER);
+        set_option(request.get(), WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION);
+        set_option(request.get(), WINHTTP_OPTION_MAX_RESPONSE_HEADER_SIZE, 64U * 1024U);
+        set_option(request.get(), WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH);
+        request.perform(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, [&] {
+            return WinHttpSendRequest(request.get(), headers.c_str(), static_cast<DWORD>(headers.size()),
+                WINHTTP_NO_REQUEST_DATA, 0, 0, reinterpret_cast<DWORD_PTR>(&request));
+        }, stop, deadline);
+        request.perform(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
+            [&] { return WinHttpReceiveResponse(request.get(), nullptr); }, stop, deadline);
+        out_headers_received = true;
+        DWORD status = 0, size = sizeof(status);
+        if (!WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX)) network_error(GetLastError());
+        if (status >= 300U && status < 400U) fail("Model catalog redirect refused");
+        if (status < 200U || status >= 300U)
+            throw ModelError(ModelFailure::Http, "Model catalog HTTP error " + std::to_string(status), static_cast<int>(status));
+        auto content_type = header(request.get(), WINHTTP_QUERY_CONTENT_TYPE);
+        for (auto& c : content_type) if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
+        if (const auto semicolon = content_type.find(L';'); semicolon != std::wstring::npos) content_type.resize(semicolon);
+        while (!content_type.empty() && content_type.back() == L' ') content_type.pop_back();
+        if (json_only && !content_type.empty() && content_type != L"application/json" && !content_type.ends_with(L"+json"))
+            fail("Unsupported model catalog content type");
+        std::string bytes;
+        constexpr std::size_t maximum = 1024U * 1024U;
+        for (;;) {
+            const auto chunk = request.read(stop, deadline);
+            if (chunk.empty()) break;
+            if (chunk.size() > maximum - bytes.size()) fail("Model catalog exceeds byte budget");
+            bytes.append(chunk);
+        }
+        return bytes;
+    };
+
+    const bool first_tried_proxy = (get_route == AutoRouteDecision::Proxy) && resolve_active_network_proxy().use_proxy;
+    bool headers_received = false;
+    try {
+        auto out = do_get(false, get_route == AutoRouteDecision::Proxy, headers_received);
+        if (is_unknown_get_host) record_auto_proxy_host_outcome(target_url, first_tried_proxy);
+        return out;
+    } catch (const ModelError& err) {
+        if (!headers_received && !first_tried_proxy && can_adaptive_retry && !stop.stop_requested() &&
+            (err.kind() == ModelFailure::Timeout || err.kind() == ModelFailure::Transport) &&
+            Clock::now() < deadline) {
+            const SystemProxyInfo refreshed = probe_network_proxy_with_latency({}, true);
+            const ResolvedNetworkProxy resolved = resolve_network_proxy(cur_proxy_settings, refreshed);
+            if (resolved.use_proxy &&
+                (!resolved.winhttp_proxy_spec.empty() || !refreshed.auto_config_url.empty() ||
+                 !refreshed.detected_local_proxies.empty())) {
+                if (is_unknown_get_host) record_auto_proxy_host_outcome(target_url, true);
+                return do_get(true, true, headers_received);
+            }
+        }
+        throw;
+    }
 }
 
 std::string fetch_livebench_file(const std::string& name,std::stop_token stop){

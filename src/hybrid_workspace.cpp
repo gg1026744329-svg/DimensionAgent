@@ -77,7 +77,7 @@ bool ignored_checkout_dir(std::string_view name) {
         ".git", ".hg", ".svn", "node_modules", "build", "out", "dist", "target",
         ".venv", "venv", ".vs", ".idea", "__pycache__", ".next", ".nuxt", ".cache",
         "coverage", "stage-verify-tests", "webview-profile", "native-release",
-        "sandbox", ".pytest_cache", ".mypy_cache", ".tox", "CMakeFiles"
+        "sandbox", ".pytest_cache", ".mypy_cache", ".tox", "CMakeFiles", ".agent-tools"
     };
     return kDirs.contains(name);
 }

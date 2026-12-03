@@ -185,10 +185,13 @@ try {
       await api('/api/providers', { name, entry: { kind, baseUrl, spec: { model: 'small' } }, secretValue: 'synthetic-policy-key' });
     await api('/api/dimension/bots/' + bot + '/activate', {});
     await api('/api/dimension/work/settings', { botId: bot, cliEngine: 'builtin', workspaceMode: 'windows_native', projectCwd: output, approvalMode: 'full' }, 'PATCH');
-    const originalContexts = (await api('/api/dimension/context-limits')).limits;
-    assert.equal(originalContexts.work, 1048576);
-    assert.equal(originalContexts.complex, 1048576);
-    assert.equal(originalContexts.chat, 32768);
+    const contextView = await api('/api/dimension/context-limits');
+    assert.equal(contextView.limits.chat, 32768);
+    assert.equal(contextView.limits.group, 32768);
+    assert.equal(Object.hasOwn(contextView.limits, 'work'), false);
+    assert.equal(Object.hasOwn(contextView.limits, 'complex'), false);
+    assert.equal(contextView.workPolicy?.customizable, false);
+    assert.equal(contextView.workPolicy?.mode, 'model-capability');
     await api('/api/dimension/context-limits', { limits: contexts(1048576) }, 'PUT');
     await setPlan(plan());
     const before = fixture.catalogs.length;
@@ -313,14 +316,16 @@ try {
     const bounded = 'policy_budget_context'; await settled((await submit(bounded)).id);
     assert(requests(bounded).every(request => request.maxTokens === Math.min(30000, 32768 - request.inputReserve)));
     await configure({});
-    await api('/api/dimension/context-limits', { limits: contexts(32768) }, 'PUT');
-    const userBounded = 'policy_budget_user_context'; await settled((await submit(userBounded)).id);
-    assert(requests(userBounded).every(request => request.maxTokens === Math.min(16384, 32768 - request.inputReserve)));
-    assert.deepEqual((await api('/api/dimension/context-limits')).limits, contexts(32768));
-    await api('/api/dimension/context-limits', { limits: { ...contexts(65536), complex: 131072 } }, 'PUT');
-    const savedDefault = 'policy_budget_saved_default'; await settled((await submit(savedDefault)).id);
-    assert(requests(savedDefault).every(request => request.maxTokens === Math.min(32768, 65536 - request.inputReserve) && request.maxTokens < 256000));
-    assert.equal((await api('/api/dimension/context-limits')).limits.work, 65536);
+    // Updating Chat context limits must NOT override or shrink Work model capability window
+    await api('/api/dimension/context-limits', { limits: { chat: 16384, group: 24576, work: 32768, complex: 32768 } }, 'PUT');
+    const afterChatCustom = await api('/api/dimension/context-limits');
+    assert.deepEqual(afterChatCustom.limits, { chat: 16384, group: 24576 });
+    const unaffected = 'policy_budget_user_context'; await settled((await submit(unaffected)).id);
+    assert(requests(unaffected).every(request => request.maxTokens === 256000));
+    // Model-declared contextWindow strictly governs Work budget
+    await configure({ contextWindow: 65536 });
+    const modelBounded = 'policy_budget_saved_default'; await settled((await submit(modelBounded)).id);
+    assert(requests(modelBounded).every(request => request.maxTokens === Math.min(32768, 65536 - request.inputReserve) && request.maxTokens < 256000));
     assert.equal(Object.hasOwn((await api('/api/providers/' + provider)).entry.spec, 'maxTokens'), false);
     await api('/api/dimension/bots/' + bot + '/roster', { mode: 'chat', present: true }, 'PATCH');
     const frames = [], socket = new WebSocket(app.origin.replace('http:', 'ws:') + '/ws/providers/world:console/panels/chat');

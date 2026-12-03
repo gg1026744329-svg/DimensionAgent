@@ -188,6 +188,9 @@ async function plan(c, parts, res, responses, record) {
     };
     const action = (fields, next) => { assert(latest?.summary?.observationId); const toolArgs = { ...fields, observationId: latest.summary.observationId }; return emit('desktop_action', toolArgs, next); };
     const finish = () => { assert(c.evidence?.artifacts?.length && c.evidence.verification); return emit('task_finish', { summary: `Verified real desktop ${c.tag}`, artifacts: c.evidence.artifacts, verification: c.evidence.verification }, 'finished'); };
+    const reverify = () => {
+        c.verifyId = emit('verify_file', {scope:'task', path:'desktop/' + path.basename(c.evidence.artifacts[0])}, 'verified-after-replay');
+    };
     const gate = label => {
         assert(!c.gate || c.gate.closed, 'One pending fixture model call per case');
         if (!res.headersSent) res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
@@ -195,7 +198,7 @@ async function plan(c, parts, res, responses, record) {
         c.gate = { label, closed: false, record, res, emit, latest, imageCount: parts.images.length };
         res.once('close', () => { c.gate.closed = true; });
     };
-    if (!['status', 'resume-observe', 'replay-success', 'replay-uncertain', 'after-replay-uncertain'].includes(c.stage) && latest?.execution.error) {
+    if (!['status', 'resume-observe', 'replay-success', 'replay-uncertain', 'after-replay-uncertain', 'verified-after-replay'].includes(c.stage) && latest?.execution.error) {
         throw Error(`${c.tag}: unexpected desktop tool error ${JSON.stringify(latest.execution).slice(0, 1200)}`);
     }
     switch (c.stage) {
@@ -233,13 +236,20 @@ async function plan(c, parts, res, responses, record) {
         return emit('desktop_action', c.successfulAction, 'after-replay-success');
     case 'after-replay-success':
         assert.equal(latest.name, 'desktop_action'); assert(!latest.execution.error); assert.equal(parts.images.length, 0, 'Reused receipt cannot invent cached PNG');
-        c.successReplayObserved = true; return finish();
+        c.successReplayObserved = true; return reverify();
     case 'replay-uncertain':
         if (c.restarted) assert.equal(parts.images.length, 0, 'Uncertain recovery did not reload image pixels');
         return emit('desktop_action', c.blockedAction, 'after-replay-uncertain');
     case 'after-replay-uncertain':
         assert.equal(latest.name, 'desktop_action'); assert.equal(latest.execution.error, true, 'Uncertain action replay must be refused');
-        c.uncertainReplayObserved = true; record.uncertainResult = latest.execution; return finish();
+        c.uncertainReplayObserved = true; record.uncertainResult = latest.execution; return reverify();
+    case 'verified-after-replay': {
+        const fresh = parts.results.at(-1);
+        assert.equal(fresh.name, 'verify_file');
+        assert.equal(fresh.execution.error, false);
+        assert.deepEqual(fresh.execution.artifacts, c.evidence.artifacts);
+        return emit('task_finish', {summary:'Verified recovered desktop capture', evidenceCallIds:[c.verifyId]}, 'finished');
+    }
     default: throw Error(`${c.tag}: unexpected model stage ${c.stage}`);
     }
 }
@@ -252,7 +262,12 @@ async function startModel() {
             const chunks = []; let size = 0;
             for await (const chunk of req) { size += chunk.length; assert(size <= 4 * 1024 * 1024); chunks.push(chunk); }
             const body = JSON.parse(Buffer.concat(chunks)); const responses = req.url.endsWith('/responses');
-            assert.equal(body.stream, true); const parts = requestParts(body, responses);
+            assert.equal(body.stream, true); if (!body.tools?.length) {
+                res.writeHead(200, {'content-type': 'application/json'});
+                res.end(JSON.stringify({choices: [{message: {content: 'OK'}, finish_reason: 'stop'}]}));
+                return;
+            }
+            const parts = requestParts(body, responses);
             const tag = parts.texts.flatMap(text => [...text.matchAll(/VISION:([a-z0-9_-]+)/g)].map(match => match[1])).at(-1);
             const c = cases.get(tag); assert(c, 'Synthetic task marker identifies model case'); assert.equal(c.responses, responses);
             const catalog = body.tools.map(tool => tool.function?.name || tool.name);
@@ -286,7 +301,10 @@ async function setupCase(tag, responses = false, mode = 'normal') {
     cases.set(tag, c);
     await api('/api/dimension/bots', { id: c.botId, name: `Synthetic vision ${tag}`, persona: 'Synthetic offline vision test only.' });
     await api(`/api/dimension/bots/${c.botId}/conversation-model`, { modelSelection: { providerId: responses ? 'vision-responses' : 'vision-chat', model: 'vision-fixture' } });
-    await api('/api/dimension/work/settings', { botId: c.botId, networkAccess: false }, 'PATCH');
+    const projectCwd = path.join(output, c.botId);
+    await mkdir(projectCwd);
+    await api('/api/dimension/bots/'+c.botId+'/roster',{mode:'work',present:true},'PATCH');
+    await api('/api/dimension/work/settings', { botId: c.botId, projectCwd, workspaceMode:'windows_native', approvalMode:'full',cliEngine:'builtin',networkAccess: false }, 'PATCH');
     const current = await state(c); c.workspace = current.workspace;
     const relative = path.relative(output, c.workspace); assert(relative && !relative.startsWith('..') && !path.isAbsolute(relative));
     await writeFile(path.join(c.workspace, 'fixture.html'), htmlFixture(c), 'utf8');
@@ -294,7 +312,7 @@ async function setupCase(tag, responses = false, mode = 'normal') {
     return c;
 }
 async function submit(c) {
-    const result = await api('/api/dimension/work/runs', { botId: c.botId, text: `VISION:${c.tag} Find the pink target from real pixels, click it, type ${c.text}, press Return, capture and verify.`, requestId: `${runStamp}-${c.tag}` });
+    const result = await api('/api/dimension/work/runs', { botId: c.botId, text: `直接做，不用先出计划：VISION:${c.tag} Find the pink target from real pixels, click it, type ${c.text}, press Return, capture and verify.`, requestId: `${runStamp}-${c.tag}` });
     c.runId = result.run.id; return result;
 }
 async function gateFor(c, label) { return until(() => { if (modelErrors.length) throw Object.assign(Error(modelErrors.at(-1)), { fatal: true }); return c.gate?.label === label && !c.gate.closed ? c.gate : null; }, `${c.tag} ${label}`, 70000); }
@@ -408,7 +426,7 @@ try {
     const pausedJournal = await journal(human), denied = pausedJournal.findLast(row => row.type === 'tool_result' && row.data?.call?.name === 'desktop_observe');
     assert(denied?.data.execution.error); noPixels(denied, 'human takeover result');
     await api(desktop(human) + '/control', { human: false }); human.humanResumed = true; human.stage = 'resume-observe';
-    await api(`/api/dimension/work/runs/${human.runId}/resume`, { requestId: `${human.tag}-resume`, text: 'CONTINUE after returning control' });
+    await api(`/api/dimension/work/runs/${human.runId}/resume`, { requestId: `${human.tag}-resume`, text: '直接做，不用先出计划：CONTINUE after returning control' });
     await verifyDelivery(human); await hygiene(human); await stopDesktop(human);
     pass('Human takeover denies a fresh observation, interrupts Work without another model call, and resumes only after control is returned');
     }
@@ -419,7 +437,7 @@ try {
     await linuxSnapshot('before-successful-restart'); await closeNative(); await until(() => restartGate.record.aborted, 'shutdown aborts held synthetic model');
     await launchNative(); assert.equal((await getRun(restart)).status, 'interrupted'); assert.equal((await state(restart)).running, false);
     restart.stage = 'replay-success'; restart.restarted = true;
-    await api(`/api/dimension/work/runs/${restart.runId}/resume`, { requestId: `${restart.tag}-resume`, text: 'CONTINUE without repeating the completed keyboard action' });
+    await api(`/api/dimension/work/runs/${restart.runId}/resume`, { requestId: `${restart.tag}-resume`, text: '直接做，不用先出计划：CONTINUE without repeating the completed keyboard action' });
     await verifyDelivery(restart); assert(restart.successReplayObserved);
     const replayRows = (await journal(restart)).filter(event => matchingAction(event, restart.successfulAction));
     assert.equal(replayRows.filter(event => event.data.willExecute).length, 1); assert(replayRows.some(event => event.data.reused));
@@ -435,7 +453,7 @@ try {
     assert.equal((await state(cancel)).running, false);
     const afterCancel = await linuxSnapshot('after-in-flight-cancel'); assert(!afterCancel.some(row => row.tag === cancel.tag), 'Canceled stopped helper and all tracked namespace children');
     await closeNative(); await launchNative(); cancel.restarted = true; cancel.stage = 'replay-uncertain';
-    await api(`/api/dimension/work/runs/${cancel.runId}/resume`, { requestId: `${cancel.tag}-resume`, text: 'CONTINUE and refuse repeating the uncertain keyboard action' });
+    await api(`/api/dimension/work/runs/${cancel.runId}/resume`, { requestId: `${cancel.tag}-resume`, text: '直接做，不用先出计划：CONTINUE and refuse repeating the uncertain keyboard action' });
     await verifyDelivery(cancel); assert(cancel.uncertainReplayObserved);
     const cancelledRows = (await journal(cancel)).filter(event => matchingAction(event, cancel.blockedAction));
     assert.equal(cancelledRows.filter(event => event.data.willExecute).length, 1); assert(cancelledRows.some(event => !event.data.willExecute));
@@ -446,7 +464,7 @@ try {
     if (selectedCases.has('steer')) {
     const steer = await setupCase('steer_uncertain', true, 'steer'); await submit(steer); await armAndBlock(steer);
     steer.stage = 'replay-uncertain'; const steerStart = performance.now();
-    const steered = await api('/api/dimension/work/runs', { botId: steer.botId, text: 'STEER_CHANGE: stop the pending key and keep the previous verified capture', requestId: `${steer.tag}-supplement` });
+    const steered = await api('/api/dimension/work/runs', { botId: steer.botId, text: '直接做，不用先出计划：STEER_CHANGE: stop the pending key and keep the previous verified capture', requestId: `${steer.tag}-supplement` });
     assert.equal(steered.run.id, steer.runId); assert.equal(steered.supplemented, true);
     await until(async () => !(await state(steer)).running, 'steering stops the blocked desktop', 10000);
     steer.cancelMilliseconds = performance.now() - steerStart; assert(steer.cancelMilliseconds <= 3500, `Steering cancellation took ${steer.cancelMilliseconds}ms`);

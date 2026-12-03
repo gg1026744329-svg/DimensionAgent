@@ -380,7 +380,8 @@ CanvasNode CanvasNode::from_json(const Json& j) {
     n.title = jstr(j, "title");
     n.x = jnum(j, "x", 0.0);
     n.y = jnum(j, "y", 0.0);
-    n.bot_mode = jstr(j, "botMode", "existing") == "inline" ? "inline" : "existing";
+    const auto bm = jstr(j, "botMode", "existing");
+    n.bot_mode = (bm == "inline" || bm == "none") ? bm : "existing";
     n.bot_id = jstr(j, "botId");
     n.inline_name = jstr(j, "inlineName");
     n.inline_persona = jstr(j, "inlinePersona");
@@ -1217,8 +1218,8 @@ void CanvasRuntimeService::seed_builtin_templates_locked() {
         fn.updated_at = ts;
 
         CanvasNode n_in; n_in.id = "fn-in"; n_in.type = "input"; n_in.title = "收到上游任务"; n_in.x = 40; n_in.y = 140;
-        CanvasNode n_code; n_code.id = "fn-code"; n_code.type = "agent"; n_code.title = "让沙盒编码实现";
-        n_code.bot_mode = "inline"; n_code.inline_name = "沙盒编码工匠";
+        CanvasNode n_code; n_code.id = "fn-code"; n_code.type = "agent"; n_code.title = "让原生 CLI 编码实现";
+        n_code.bot_mode = "none"; n_code.inline_name = "原生编码工匠";
         n_code.inline_persona = "严谨务实的高级全栈工程师，先读代码再动手，保证最小清晰改动与自测通过。";
         n_code.engine_kind = "cli"; n_code.cli_engine_id = "auto"; n_code.cli_model_source = "work";
         n_code.prompt = "请严格按方案完成代码实现与验证，并在结尾列出修改的文件与验证结果。";

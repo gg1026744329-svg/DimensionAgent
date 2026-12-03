@@ -74,7 +74,13 @@ export async function startBrowser(config, origin, chromePath = 'C:/Program File
       await cdp.call('Fetch.failRequest', { requestId: value.requestId, errorReason: 'Failed' });
     } else if (['http:', 'https:'].includes(url.protocol) && !['127.0.0.1', 'localhost'].includes(url.hostname)) {
       blockedExternal.push(url.origin); await cdp.call('Fetch.failRequest', { requestId: value.requestId, errorReason: 'BlockedByClient' });
-    } else await cdp.call('Fetch.continueRequest', { requestId: value.requestId });
+    } else {
+      try { await cdp.call('Fetch.continueRequest', { requestId: value.requestId }); }
+      catch (error) {
+        // Chrome withdraws pending requests when the live preview replaces its iframe.
+        if (error.message !== '{"code":-32602,"message":"Invalid InterceptionId."}') throw error;
+      }
+    }
   });
   await cdp.call('Runtime.enable'); await cdp.call('Network.enable'); await cdp.call('Page.enable');
   await cdp.call('Fetch.enable', { patterns: [{ urlPattern: '*' }] });

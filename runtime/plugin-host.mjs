@@ -449,7 +449,7 @@ function scrubEnvironment(defaultEnv, pluginEnv = {}, internalExtra = {}) {
   }
   return { ...defaultEnv, ...safePluginEnv, ...internalExtra };
 }
-async function withMCP(config, packageDirectory, operation, workspace) {
+async function withMCP(config, packageDirectory, operation, workspace, runId) {
   const { Client, StdioClientTransport, getDefaultEnvironment, StreamableHTTPClientTransport } = await getMcpDeps();
   let transport;
   const client = new Client({ name: 'dimension-native-plugin-host', version: '0.3.0' }, { capabilities: {} });
@@ -474,7 +474,7 @@ async function withMCP(config, packageDirectory, operation, workspace) {
       transport = new StdioClientTransport({
         command: config.command,
         args: spawnArgs,
-        env: scrubEnvironment(getDefaultEnvironment(), config.env, { TEMP: temporary, TMP: temporary, ...(workspace ? { DIMENSION_WORKSPACE: workspace } : {}) }),
+        env: scrubEnvironment(getDefaultEnvironment(), config.env, { TEMP: temporary, TMP: temporary, ...(workspace ? { DIMENSION_WORKSPACE: workspace, ...(safeId(runId) ? { DIMENSION_RUN_ID: runId } : {}) } : {}) }),
         cwd: resolvedCwd,
         stderr: 'pipe',
         maxBufferSize: 2 * MiB,
@@ -522,7 +522,9 @@ async function discoverTools(config, packageDirectory, pluginId) {
         seenNames.add(tool.name);
         await schemaValidator(tool.inputSchema);
         if (tool.outputSchema) await schemaValidator(tool.outputSchema);
-        tools.push({ name: publicToolName(config.serverName, tool.name), description: typeof tool.description === 'string' ? tool.description : '', parameters: tool.inputSchema, ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}), pluginId, serverName: config.serverName, rawName: tool.name });
+        const examples = tool.name === 'tool_call' && tool._meta?.['dimensionagent/argumentExamples'];
+        const annotations = normalizeAnnotations(tool.annotations);
+        tools.push({ name: publicToolName(config.serverName, tool.name), description: typeof tool.description === 'string' ? tool.description : '', parameters: tool.inputSchema, ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}), ...(annotations ? { annotations } : {}), ...(object(examples) ? { argumentExamples: examples } : {}), pluginId, serverName: config.serverName, rawName: tool.name });
         if (Buffer.byteLength(JSON.stringify(tools)) > MiB) fail('MCP_TOOL_LIST', 'MCP tool definitions exceed the 1 MiB per-server registry limit.');
       }
       if (!result.nextCursor) return tools;
@@ -532,9 +534,100 @@ async function discoverTools(config, packageDirectory, pluginId) {
     fail('MCP_TOOL_LIST', 'MCP discovery exceeds the page limit.');
   });
 }
-function safeMCPResult(result) {
+function minimalInput(schema, field = '', depth = 0) {
+  if (depth > 8 || !object(schema)) return null;
+  if (Array.isArray(schema.enum)) return schema.enum[0];
+  if (Object.hasOwn(schema, 'const')) return schema.const;
+  if (schema.type === 'object') {
+    return Object.fromEntries((schema.required || []).slice(0, 16).map(key =>
+      [key, minimalInput(schema.properties?.[key], key, depth + 1)]));
+  }
+  if (schema.type === 'array') return Array.from({length: Math.min(schema.minItems ?? 0, 4)}, () => minimalInput(schema.items, field, depth + 1));
+  if (schema.type === 'integer' || schema.type === 'number') return Math.min(schema.maximum ?? 1, Math.max(schema.minimum ?? 0, 1));
+  if (schema.type === 'boolean') return false;
+  if (schema.type !== 'string') return null;
+  const hints = {path:'notes.txt', paths:'notes.txt', query:'Read', names:'Read', ref:'f1', old_string:'before',
+    new_string:'after', expected_revision:'0'.repeat(64), run_id:'edit-1', call_id:'job-1', code:'return await tools.Read({path:"notes.txt"});'};
+  const hint = Object.hasOwn(hints, field) ? hints[field] : 'value';
+  return hint.padEnd(Math.min(256, schema.minLength ?? 0), '0').slice(0, schema.maxLength ?? 256);
+}
+
+const CHAMPION_READ_ONLY_TOOLS = new Set([
+  'work_read_batch', 'work_edit_status', 'work_log_lookup',
+  'Read', 'Glob', 'Grep', 'list_tools', 'tool_search', 'verify_artifacts',
+]);
+function normalizeAnnotations(raw) {
+  if (!object(raw)) return undefined;
+  const out = {};
+  for (const key of ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint']) {
+    if (typeof raw[key] === 'boolean') out[key] = raw[key];
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+function isReadOnlyTool(tool) {
+  if (!object(tool)) return false;
+  if (object(tool.annotations)) {
+    if (tool.annotations.destructiveHint === true) return false;
+    if (tool.annotations.readOnlyHint === true) return true;
+    if (tool.annotations.readOnlyHint === false) return false;
+  }
+  return tool.serverName === 'champions' && CHAMPION_READ_ONLY_TOOLS.has(tool.rawName);
+}
+
+function publicTool({ argumentExamples, ...tool }) { return { ...tool, readOnly: isReadOnlyTool(tool) }; }
+
+function errorExample(tool, validate, args) {
+  let candidate = minimalInput(tool.parameters);
+  if (tool.argumentExamples) {
+    const name = typeof args?.name === 'string' ? args.name : 'Read';
+    if (!Object.hasOwn(tool.argumentExamples, name)) return undefined;
+    candidate = {name, arguments:tool.argumentExamples[name]};
+  }
+  if (tool.rawName === 'work_checkpoint') candidate = {completed:'Read notes.txt', next:'Verify the edit'};
+  return candidate && JSON.stringify(candidate).length <= 1200 && validate(candidate) ? candidate : undefined;
+}
+
+function knownArgumentField(field, tool, args, example) {
+  if (typeof field !== 'string' || !/^[a-zA-Z0-9_.\[\]-]{1,96}$/.test(field)) return false;
+  const parts = field.replace(/\[(\d+)\]/g, '.$1').split('.');
+  if (parts[0] === 'arguments') parts.shift();
+  let schema = tool.parameters, supplied = args, sample = example;
+  for (const key of parts) {
+    schema = schema?.type === 'array' && /^\d+$/.test(key) ? schema.items
+      : schema?.properties && Object.hasOwn(schema.properties,key) ? schema.properties[key] : undefined;
+    supplied = supplied != null && Object.hasOwn(supplied,key) ? supplied[key] : undefined;
+    sample = sample != null && Object.hasOwn(sample,key) ? sample[key] : undefined;
+    if (schema === undefined && supplied === undefined && sample === undefined) return false;
+  }
+  return true;
+}
+
+function safeMCPResult(result, tool, validate, args) {
   let canonical = { content: result.content ?? [], ...(result.structuredContent === undefined ? {} : { structuredContent: result.structuredContent }), isError: result.isError === true };
-  if (canonical.isError) canonical = { content: [{ type: 'text', text: 'MCP server reported an error. Upstream error content was redacted.' }], isError: true };
+  if (canonical.isError) {
+    let text = 'MCP server reported an error. Upstream error content was redacted.';
+    try {
+      const issue = JSON.parse(canonical.content[0]?.text);
+      const recovery = {
+        conflict: 'Read the current file with work_read_batch and apply the intended change to its latest revision.',
+        unknown_ref: 'Read the file in this Work session to obtain a fresh ref.',
+        invalid_argument: 'Check the named field against the registered input schema.',
+        timeout: 'Query work_edit_status with run_id before retrying.',
+        verification_failed: 'Read the target and compare its revision with the recorded edit.'
+      };
+      if (Object.hasOwn(recovery, issue.code)) {
+        const details = {code: issue.code, recovery: recovery[issue.code]};
+        const example = issue.code === 'invalid_argument' ? errorExample(tool, validate, args) : undefined;
+        if (knownArgumentField(issue.field, tool, args, example)) details.field = issue.field;
+        if (typeof issue.run_id === 'string' && /^[A-Za-z0-9_.:-]{1,96}$/.test(issue.run_id)
+            && (issue.run_id === args.run_id || issue.run_id === args.arguments?.run_id || /^e-[a-f0-9]{24}$/.test(issue.run_id))) details.run_id = issue.run_id;
+        if (['running','done','failed','unrecorded'].includes(issue.state)) details.state = issue.state;
+        if (example) details.example = example;
+        text = JSON.stringify(details);
+      }
+    } catch {}
+    canonical = {content: [{type: 'text', text}], isError: true};
+  }
   if (Buffer.byteLength(JSON.stringify(canonical)) > 2 * MiB) fail('MCP_RESULT_LIMIT', 'MCP result exceeds 2 MiB.');
   const text = canonical.content.map(block => block.type === 'text' ? block.text : block.type === 'resource_link' ? `${block.name ?? 'Resource'}: ${block.uri}` : `[MCP ${block.type ?? 'unknown'} content is retained in the result; this model text route does not render it.]`).join('\n');
   return { result: canonical, text: text.slice(0, 256 * 1024), isError: canonical.isError };
@@ -865,21 +958,31 @@ class PluginHost {
       for (const tool of await discoverTools(config, plugin.directory, plugin.id)) { if (names.has(tool.name)) fail('TOOL_NAME_CONFLICT', 'MCP tool names conflict; activation was not applied.'); names.add(tool.name); tools.push(tool); }
       if (Buffer.byteLength(JSON.stringify([...others.flatMap(p => p.tools), ...tools])) > 2 * MiB) fail('MCP_TOOL_LIST', 'Enabled MCP definitions exceed the 2 MiB registry limit; activation was not applied.');
     }
-    plugin.enabled = true; plugin.tools = tools; await this.save(); return { plugin: this.pluginView(plugin), tools };
+    plugin.enabled = true; plugin.tools = tools; await this.save(); return { plugin: this.pluginView(plugin), tools: tools.map(publicTool) };
   }
   async call(request) {
     const plugin = this.state.plugins.find(p => p.enabled && p.tools.some(t => t.name === request.name));
     if (!plugin) fail('TOOL_NOT_FOUND', 'MCP tool is not registered by an enabled plugin.');
     if ((await inventory(plugin.directory)).fingerprint !== plugin.fingerprint) fail('PACKAGE_CHANGED', 'Installed package was modified; reinstall it before executing tools.');
     const tool = plugin.tools.find(t => t.name === request.name), config = plugin.servers.find(s => s.serverName === tool.serverName);
-    if (!object(request.args)) fail('INVALID_ARGUMENTS', 'MCP tool arguments must be a JSON object.');
+    if (request.readOnly && !isReadOnlyTool(tool)) {
+      fail('READ_ONLY_DENIED', '该插件工具未声明只读属性（readOnlyHint: true），已由前台只读边界拦截；修改或执行操作请交给主会话。');
+    }
     if (request.workspace !== undefined && (!boundedString(request.workspace, 4096) || !path.isAbsolute(request.workspace))) fail('INVALID_WORKSPACE', 'Tool workspace must be an absolute directory path.');
-    if (!(await schemaValidator(tool.parameters))(request.args)) fail('INVALID_ARGUMENTS', 'MCP arguments do not satisfy the registered input schema.');
+    const validate = await schemaValidator(tool.parameters);
+    if (!validate(request.args) || !object(request.args)) {
+      const issue = validate.errors?.[0];
+      const key = issue?.params?.missingProperty || issue?.params?.additionalProperty;
+      const field = 'arguments' + (issue?.instancePath || '') + (key ? '/' + key : '');
+      const example = errorExample(tool, validate, request.args);
+      fail('INVALID_ARGUMENTS', field + ' ' + (issue?.message || 'must be an object') + '.'
+        + (example ? ' Example for ' + tool.rawName + ': ' + JSON.stringify(example) : ' See the registered input schema.'));
+    }
     return withMCP(config, plugin.directory, async client => {
       const result = await client.callTool({ name: tool.rawName, arguments: request.args }, undefined, { timeout: config.toolCallTimeoutMs });
       if (!result.isError && tool.outputSchema && !(await schemaValidator(tool.outputSchema))(result.structuredContent)) fail('MCP_INVALID_RESULT', 'MCP structured output does not satisfy the registered output schema.');
-      return safeMCPResult(result);
-    }, request.workspace);
+      return safeMCPResult(result, tool, validate, request.args);
+    }, request.workspace, request.runId);
   }
   async dispatch(request) {
     const mutating = new Set(['source.add', 'source.remove', 'package.install', 'plugin.enable', 'plugin.disable', 'plugin.remove', 'local.import', 'adaptation.prepare', 'adaptation.bind', 'adaptation.inspect', 'adaptation.install']);
@@ -927,7 +1030,7 @@ class PluginHost {
           await rm(trash, { recursive: true, force: true }).catch(() => {});
           return { removed: plugin.id, plugins: this.state.plugins.map(p => this.pluginView(p)) };
         }
-        case 'tools.list': return { tools: this.state.plugins.filter(p => p.enabled).flatMap(p => p.tools) };
+        case 'tools.list': return { tools: this.state.plugins.filter(p => p.enabled).flatMap(p => p.tools.map(publicTool)) };
         case 'tools.call': return this.call(request);
         case 'skill.list': return { skills: this.state.plugins.filter(p => p.enabled).flatMap(p => p.skills.map(s => ({ ...s, skillId: s.id, pluginId: p.id }))) };
         case 'skill.read': { const plugin = this.plugin(request.pluginId); if (!plugin.enabled) fail('PLUGIN_DISABLED', 'Enable the skill package before reading it.'); if ((await inventory(plugin.directory)).fingerprint !== plugin.fingerprint) fail('PACKAGE_CHANGED', 'Installed package was modified; reinstall it before reading skills.'); const skill = plugin.skills.find(s => s.id === request.skillId); if (!skill) fail('SKILL_NOT_FOUND', 'Skill does not exist.'); return { skill: { ...skill, skillId: skill.id, pluginId: plugin.id, body: await textFile(inside(plugin.directory, relativeFile(skill.path)), 256 * 1024) } }; }

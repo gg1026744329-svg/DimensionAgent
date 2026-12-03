@@ -11,8 +11,9 @@ import tempfile
 
 SOURCE = Path(__file__).resolve().parents[1]
 ROLES = "claude deepseek gemini glm gpt grok kimi qwen".split()
-UI_FILES = """DimensionAgent.ico THIRD_PARTY_NOTICES.txt anime-fx.js app-bridge-ui.js app-bridge.css app.js archived-work-ui.js attachment-library-ui.js boot-guard.js bot-archive-ui.js capability-status-ui.js change-diff-ui.js character-directory-example.json client-settings-ui.js cli-engine-catalog.js model-catalog-view.js cli-reception-modal.css cli-reception-modal.js cli-sandbox-settings-ui.js codex-theme.css pixel-theater-stage.js pixel-theater-stage.css playground-ui.js playground-ui.css context-limits-ui.js context-usage-ui.js context-usage.css conversation-archive-ui.js conversation-archive.css conversation-services-ui.js design-polish.css dimension-bot-avatar.js dimension-bot.css dimensionagent-icon.png experience-drafts.js experience.css galgame-bgm.js galgame-stage.css galgame-stage.js galgame-voice.js global-search-ui.js group-invite-ui.js group-invite.css group-message-ui.js group-relay-fx.js group-roster.js group-stream-state.js group-work-ui.js index.html linux-desktop-ui.js living-memory-ui.js markdown-lite.js message-actions.css message-context-ui.js model-canvas-ui.js model-canvas.css motion-fx.css motion-fx.js network-proxy-ui.js notification-inbox-ui.js p1-polish.css panels-p1.css paper-seal.js plugin-market-ui.css plugin-market-ui.js proactive-reminders-ui.js shared-capabilities-ui.js sidebar-state-ui.js skill-learning-ui.js splash.png startup-wordmark.png stickers.js story-theater-v3.css story-theater-v3.js studio-workstations-ui.js styles.css tarot-holo.js task-templates-ui.js task-templates.css thought-stream.js transcript-scroll.js ui-icons.js work-artifacts-dock.js work-cli-picker.js work-github-ui.js work-model-ui.js work-rollup-stream.js work-roster-tree.js work-session-ui.js work-task-groups.js work-task-panel.css""".split()
-RUNTIME = "coplay-protocol.mjs cross-harness-mcp.mjs local-dsh-discovery.mjs plugin-host-guard.mjs plugin-host.mjs website-egress.mjs website-guide.mjs website-sandbox-proxy.mjs website-sandbox.mjs".split()
+UI_FILES = """DimensionAgent.ico THIRD_PARTY_NOTICES.txt anime-fx.js app-bridge-ui.js app-bridge.css app.js archived-work-ui.js attachment-library-ui.js boot-guard.js bot-archive-ui.js capability-status-ui.js change-diff-ui.js character-directory-example.json client-settings-ui.js cli-engine-catalog.js cli-reception-modal.css cli-reception-modal.js cli-sandbox-settings-ui.js codex-theme.css context-limits-ui.js context-usage-ui.js context-usage.css conversation-archive-ui.js conversation-archive.css conversation-services-ui.js design-polish.css dimension-bot-avatar.js dimension-bot.css dimensionagent-icon.png experience-drafts.js experience.css galgame-bgm.js galgame-stage.css galgame-stage.js galgame-voice.js global-search-ui.js group-invite-ui.js i18n-en.js i18n-en-backend.js i18n.js ui-refresh.css ui-refresh.js ui-tooltip.js group-invite.css group-message-ui.js group-relay-fx.js group-roster.js group-stream-state.js group-work-ui.js index.html living-memory-ui.js markdown-lite.js message-actions.css message-context-ui.js model-canvas-ui.js model-canvas.css model-catalog-view.js motion-fx.css motion-fx.js network-proxy-ui.js notification-inbox-ui.js p1-polish.css panels-p1.css paper-seal.js plugin-market-ui.css plugin-market-ui.js proactive-reminders-ui.js qq-bridge-settings-ui.js shared-capabilities-ui.js sidebar-state-ui.js skill-learning-ui.js splash.png startup-wordmark.png stickers.js story-theater-v3.css story-theater-v3.js studio-workstations-ui.js styles.css tarot-holo.js task-templates-ui.js task-templates.css thought-stream.js transcript-scroll.js ui-icons.js work-artifacts-dock.js work-cli-picker.js work-github-ui.js work-model-ui.js work-pet-companion.css work-pet-companion.js work-pet-detail.js work-pet-review.js work-pet-prompt-fx.js typing-fx.js work-rollup-stream.js work-roster-tree.js work-session-ui.js work-task-groups.js work-task-panel.css""".split()
+RUNTIME = "coplay-protocol.mjs cross-harness-mcp.mjs hermes-work.mjs hermes-project-checks.mjs hermes-work-session.py local-dsh-discovery.mjs plugin-host-guard.mjs plugin-host.mjs qq-bridge-sandbox.mjs".split()
+OPTIONAL_RUNTIME = "website-egress.mjs website-guide.mjs website-sandbox-proxy.mjs website-sandbox.mjs".split()
 LINUX = "dimension-desktop-helper dimension-exec-helper dimension-sandbox-root.sh dimension-software-helper dimension-userns.py dimension-workspace-root.py".split()
 
 def copy(source, dest):
@@ -30,7 +31,7 @@ def copy_public_ui(release_ui, dest_ui):
     reminder = dest_ui/"proactive-reminders-ui.js"
     reminder.write_text(reminder.read_text(encoding="utf-8").replace(r"D:\\SampleProject",r"C:\\Projects\\MyApp"),encoding="utf-8")
     for role in ROLES:
-        for name in ["default-avatars/"+role+".png", "tarot-cards/"+role+".webp"]:
+        for name in ["default-avatars/"+role+".png", "pet-sprites/"+role+".png", "pet-sprites/"+role+"-sheet.png", "pet-sprites/"+role+"-prompt-sheet.png", "pet-sprites/"+role+"-detail.webp", "tarot-cards/"+role+".webp"]:
             copy(release_ui/name,dest_ui/name)
         folder = Path("gal-sprites")/("ai-"+role)
         for f in (release_ui/folder).rglob("*.webp"):
@@ -42,12 +43,6 @@ def copy_public_ui(release_ui, dest_ui):
     for bg in ["ai-girls-group", "cafe", "classroom", "observatory", "study"]:
         name="gal-bgs/"+bg+".webp"
         copy(release_ui/name,dest_ui/name)
-    for name in (SOURCE/"tools/windows-public-game-assets.txt").read_text(encoding="utf-8").splitlines():
-        asset_root = SOURCE/"ui"
-        asset = asset_root/name
-        if asset.resolve() != asset_root.resolve()/name:
-            raise ValueError(f"Unexpected asset link: {name}")
-        copy(asset, dest_ui/name)
 
 def package():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -67,10 +62,19 @@ def package():
     copy(a.install/"DImensionagent.exe", payload/"DImensionagent.exe")
     for name in ["native/DImensionagent-native.exe", "runtime/node/node.exe", "runtime/webview2/WebView2Loader.dll"]:
         copy(release/name, dest/name)
+    computer = release/"native/DimensionAgent-computer.exe"
+    if computer.is_file():
+        copy(computer, dest/"native/DimensionAgent-computer.exe")
     for name in RUNTIME:
         copy(release/"runtime"/name, dest/"runtime"/name)
+    for name in OPTIONAL_RUNTIME:
+        src = release/"runtime"/name
+        if src.is_file():
+            copy(src, dest/"runtime"/name)
     for name in LINUX:
-        copy(release/"linux"/name, dest/"linux"/name)
+        src = release/"linux"/name
+        if src.is_file():
+            copy(src, dest/"linux"/name)
     copy_public_ui(release/"ui", dest/"ui")
     copy(SOURCE/"LICENSE",payload/"licenses/LICENSE")
     copy(SOURCE/"third_party/webview2/1.0.4314.35/LICENSE.txt",payload/"licenses/WebView2.txt")
@@ -89,7 +93,15 @@ def package():
     public.update(data="data",sandboxDistribution="dimension-sandbox",desktopHomeRoot="/home/dimension")
     (payload/"native-client.json").write_text(json.dumps(public,indent=2),encoding="utf-8")
     files=sorted(f for f in payload.rglob("*") if f.is_file())
-    forbidden=re.compile(rb"(?i:(?:[CL]:[\\/]+Users[\\/]+[^\\/\s]+[\\/]+(?:AppData|Desktop|Documents)|L:[\\/]+(?:agent file|xmwcodex|DimensionAgent-src)))|-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----[\r\n]+[A-Za-z0-9+/]{32}|gh[pousr]_[A-Za-z0-9]{36,}|(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{40,}")
+    user_name = os.environ.get("USERNAME", "").strip()
+    local_parts = [rb"[A-Z]:[\\/]+" + re.escape(SOURCE.name).encode()]
+    if user_name:
+        local_parts.insert(0, rb"[A-Z]:[\\/]+Users[\\/]+" + re.escape(user_name).encode())
+    forbidden = re.compile(
+        b"(?i:(?:" + b"|".join(local_parts) + b"))|"
+        rb"-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----[\r\n]+[A-Za-z0-9+/]{32}|"
+        rb"gh[pousr]_[A-Za-z0-9]{36,}|(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{40,}"
+    )
     manifest={}
     for f in files:
         rel=f.relative_to(payload)

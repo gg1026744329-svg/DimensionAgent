@@ -1,0 +1,488 @@
+/* DimensionAgent · UI refresh layer
+ *
+ * Loaded after every other stylesheet. It only builds on the theme tokens
+ * (--color-*, --shadow-*), so all five themes follow automatically.
+ *   1. Tokens            5. Settings panel
+ *   2. Buttons           6. Extension hub
+ *   3. Dialog chrome     7. Sidebar
+ *   4. Close buttons     8. Small details
+ * Motion respects the client setting: nothing here animates when html[data-motion="off"].
+ * Removing this file (and its <link> in index.html) restores the previous look.
+ */
+
+/* ── 1. Tokens ─────────────────────────────────────────────────────────── */
+:root {
+  --ui-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ui-btn-h: 32px;
+  --ui-btn-r: 9px;
+  --ui-ring: 0 0 0 3px color-mix(in srgb, var(--color-focus) 28%, transparent);
+  --ui-danger-soft: color-mix(in srgb, var(--color-danger) 10%, transparent);
+}
+
+/* ── 2. Buttons ────────────────────────────────────────────────────────── */
+/* Plain buttons inside dialogs and panels: one consistent neutral style. */
+:is(dialog.capability-dialog, dialog.work-model-dialog, #modal, .client-settings) button:not([class]),
+:is(dialog.capability-dialog, #modal) :is(.cap-actions, .pr-head-actions, .storage-cleanup-actions) > button:not(.ui-close-x) {
+  min-height: var(--ui-btn-h);
+  padding: 0 13px;
+  border: 1px solid var(--color-composer-ring);
+  border-radius: var(--ui-btn-r);
+  background: var(--color-raised);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease, transform 0.08s ease;
+}
+:is(dialog.capability-dialog, dialog.work-model-dialog, #modal, .client-settings) button:not([class]):hover:not(:disabled),
+:is(dialog.capability-dialog, #modal) :is(.cap-actions, .pr-head-actions, .storage-cleanup-actions) > button:not(.ui-close-x):hover:not(:disabled) {
+  background: var(--color-raised-hover);
+  border-color: color-mix(in srgb, var(--color-ink) 22%, transparent);
+}
+
+/* Primary actions: filled with the theme accent. */
+:is(dialog.capability-dialog, dialog.work-model-dialog, #modal) :is(button[type="submit"], button.is-primary, .send-btn, .create-bot-submit),
+.storage-btn-primary {
+  min-height: var(--ui-btn-h);
+  padding: 0 14px;
+  border: 1px solid var(--color-accent-border) !important;
+  border-radius: var(--ui-btn-r) !important;
+  background: var(--color-accent) !important;
+  color: var(--color-accent-ink) !important;
+  font-weight: 600;
+  box-shadow: 0 1px 0 rgb(255 255 255 / 0.18) inset, 0 1px 2px color-mix(in srgb, var(--color-accent) 30%, transparent);
+  transition: filter 0.14s ease, box-shadow 0.14s ease, transform 0.08s ease;
+}
+:is(dialog.capability-dialog, dialog.work-model-dialog, #modal) :is(button[type="submit"], button.is-primary, .send-btn, .create-bot-submit):hover:not(:disabled),
+.storage-btn-primary:hover:not(:disabled) { filter: brightness(1.06); }
+:is(dialog.capability-dialog, dialog.work-model-dialog, #modal) :is(button[type="submit"], button.is-primary, .send-btn, .create-bot-submit):disabled,
+.storage-btn-primary:disabled { filter: saturate(0.4); opacity: 0.55; box-shadow: none; }
+
+/* Destructive actions read as destructive. */
+:is(.cap-delete, .task-template-delete, .is-danger, .danger, [data-danger]):not(:disabled) { color: var(--color-danger) !important; }
+:is(.cap-delete, .task-template-delete, .is-danger, .danger, [data-danger]):hover:not(:disabled) {
+  background: var(--ui-danger-soft) !important;
+  border-color: color-mix(in srgb, var(--color-danger) 35%, transparent) !important;
+}
+
+/* Toggle buttons: the old pressed state was a fixed light green that ignored the theme. */
+.capability-dialog button[aria-pressed="true"] {
+  background: var(--color-accent-soft);
+  border-color: color-mix(in srgb, var(--color-accent) 45%, transparent);
+  color: var(--color-accent-text);
+}
+.cap-skill-item.active { background: var(--color-accent-soft); }
+
+/* Every button: a tactile press and a clear keyboard ring. */
+html:not([data-motion="off"]) :where(button, [role="button"]):active:not(:disabled) { transform: translateY(0.5px); }
+:where(button, [role="button"], summary, a, select):focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+
+/* ── 3. Dialog chrome ──────────────────────────────────────────────────── */
+:is(dialog.capability-dialog, dialog.work-model-dialog, dialog.sticker-dialog)::backdrop,
+.backdrop:not([hidden]),
+.client-settings-mask:not([hidden]) {
+  backdrop-filter: blur(3px) saturate(0.9);
+}
+:is(dialog.capability-dialog, dialog.work-model-dialog) { border-radius: 16px; }
+/* Headings inside dialogs: one size and weight everywhere. */
+:is(dialog.capability-dialog, #modal) :is(header, .modal-head, .pwb-head) h2 {
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.005em;
+}
+
+/* "Back to the extension hub": a quiet text link instead of an outlined pill. */
+.hub-back-btn {
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--color-ink-secondary) !important;
+  font-size: 12.5px !important;
+}
+.hub-back-btn:hover { color: var(--color-ink) !important; background: var(--color-menu-hover) !important; }
+
+/* Extension hub: soft fade at the scroll edges so cut-off cards read as "more below". */
+dialog.public-workbench-dialog {
+  background:
+    linear-gradient(var(--color-raised) 40%, transparent) center top / 100% 26px no-repeat local,
+    linear-gradient(transparent, var(--color-raised) 60%) center bottom / 100% 26px no-repeat local,
+    radial-gradient(farthest-side at 50% 0, color-mix(in srgb, var(--color-ink) 12%, transparent), transparent) center top / 100% 9px no-repeat scroll,
+    radial-gradient(farthest-side at 50% 100%, color-mix(in srgb, var(--color-ink) 12%, transparent), transparent) center bottom / 100% 9px no-repeat scroll,
+    var(--color-raised);
+}
+
+/* ── 4. Close buttons ──────────────────────────────────────────────────── */
+/* ui-refresh.js marks the "关闭 / Close" button in each dialog header; it becomes an icon button.
+ * The text stays in the DOM, so screen readers still announce it. */
+button.ui-close-x {
+  flex: none;
+  display: inline-grid !important;
+  place-items: center;
+  width: 30px !important;
+  height: 30px !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: 9px !important;
+  background: transparent !important;
+  color: var(--color-ink-secondary) !important;
+  font-size: 0 !important;
+  line-height: 0 !important;
+  box-shadow: none !important;
+  outline: none;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+button.ui-close-x > * { display: none !important; }
+button.ui-close-x::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  -webkit-mask: var(--ui-icon) center / 16px 16px no-repeat;
+  mask: var(--ui-icon) center / 16px 16px no-repeat;
+}
+button.ui-close-x::after { content: none !important; }
+button.ui-close-x:hover { background: var(--color-menu-hover) !important; color: var(--color-ink) !important; }
+button.ui-close-x:focus-visible { box-shadow: var(--ui-ring) !important; }
+
+/* ── 5. Settings panel ─────────────────────────────────────────────────── */
+html:not([data-motion="off"]) .client-settings:not([hidden]) { animation: ui-settings-in 0.22s var(--ui-ease); }
+html:not([data-motion="off"]) .client-settings-mask:not([hidden]) { animation: ui-fade-in 0.2s ease; }
+html:not([data-motion="off"]) .cs-pane:not([hidden]) { animation: ui-pane-in 0.18s var(--ui-ease); }
+@keyframes ui-settings-in {
+  from { opacity: 0; transform: translate(-50%, calc(-50% + 6px)) scale(0.985); }
+  to   { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+@keyframes ui-pane-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+@keyframes ui-fade-in { from { opacity: 0; } to { opacity: 1; } }
+
+.cs-nav { gap: 2px; width: 216px !important; }
+.cs-nav-item {
+  display: flex !important;
+  align-items: center;
+  gap: 10px;
+  height: 34px !important;
+  color: var(--color-ink-secondary);
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.cs-nav-item::before {
+  content: "";
+  flex: none;
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  opacity: 0.8;
+  -webkit-mask: var(--ui-icon) center / 16px 16px no-repeat;
+  mask: var(--ui-icon) center / 16px 16px no-repeat;
+}
+.cs-nav-item:hover { color: var(--color-ink); }
+.cs-nav-item.is-active { color: var(--color-ink); }
+.cs-nav-item.is-active::before { background: var(--color-accent); opacity: 1; }
+
+/* Header: "Settings / Appearance". The section name is filled in by client-settings-ui.js. */
+.cs-head h2 { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.cs-crumb {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-ink-tertiary);
+}
+.cs-crumb:not(:empty)::before { content: "/"; margin-right: 8px; opacity: 0.6; }
+
+/* ── 6. Extension hub ──────────────────────────────────────────────────── */
+.pwb-grid .pwb-card {
+  display: grid !important;
+  grid-template-columns: 18px minmax(0, 1fr);
+  column-gap: 11px;
+  row-gap: 3px;
+  align-content: start;
+}
+.pwb-grid .pwb-card > * { grid-column: 2; }
+.pwb-grid .pwb-card::before {
+  content: "";
+  grid-column: 1;
+  grid-row: 1;
+  align-self: center;
+  width: 18px;
+  height: 18px;
+  background: var(--color-accent);
+  -webkit-mask: var(--ui-icon) center / 18px 18px no-repeat;
+  mask: var(--ui-icon) center / 18px 18px no-repeat;
+  transition: transform 0.2s var(--ui-ease);
+}
+html:not([data-motion="off"]) .pwb-grid .pwb-card:hover::before { transform: scale(1.12) rotate(-4deg); }
+.pwb-grid .pwb-card > strong { grid-row: 1; }
+.pwb-group h3 {
+  font-size: 11.5px !important;
+  text-transform: uppercase;
+  letter-spacing: 0.06em !important;
+}
+
+/* ── 7. Sidebar ────────────────────────────────────────────────────────── */
+.group-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-ink-tertiary);
+  letter-spacing: 0.02em;
+}
+/* Selected conversation: a small accent marker on the left edge. */
+.bot-item, .group-item, .pinned-item { position: relative; }
+:is(.bot-item.active, .group-item.active)::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 3px;
+  height: 18px;
+  border-radius: 0 3px 3px 0;
+  background: var(--color-accent);
+  transform: translateY(-50%);
+}
+html:not([data-motion="off"]) :is(.bot-item.active, .group-item.active)::before { animation: ui-marker-in 0.24s var(--ui-ease); }
+@keyframes ui-marker-in { from { height: 0; opacity: 0; } to { height: 18px; opacity: 1; } }
+/* The "more" button shows on hover or keyboard focus instead of crowding every row. */
+.bot-item .row-more-btn { opacity: 0; transition: opacity 0.14s ease; }
+.bot-item:is(:hover, :focus-visible, .active) .row-more-btn,
+.bot-item .row-more-btn:focus-visible { opacity: 1; }
+
+.sidebar-dock-icon { transition: background-color 0.14s ease, color 0.14s ease; }
+
+/* ── 8. Small details ──────────────────────────────────────────────────── */
+::selection { background: color-mix(in srgb, var(--color-accent) 26%, transparent); }
+/* Keyboard shortcut caps used across the app. */
+kbd {
+  border-bottom-width: 2px !important;
+  font-family: var(--font-sans);
+}
+/* Empty states: centered, calmer. */
+:is(.task-template-empty, .cap-list > p, .notification-inbox-empty, .global-search-empty) {
+  color: var(--color-ink-tertiary);
+}
+  /* Section icons (settings) */
+  .cs-nav-item[data-cs-pane="window"] { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.25' y='3' width='11.5' height='10' rx='2'/%3E%3Cpath d='M2.25 6.25h11.5'/%3E%3Cpath d='M4.5 4.6h.01M6.3 4.6h.01'/%3E%3C/svg%3E"); }
+  .cs-nav-item[data-cs-pane="appearance"] { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='8' cy='8' r='5.5'/%3E%3Cpath d='M8 2.5a5.5 5.5 0 0 1 0 11Z' fill='black'/%3E%3C/svg%3E"); }
+  .cs-nav-item[data-cs-pane="language"] { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='8' cy='8' r='5.5'/%3E%3Cpath d='M2.5 8h11'/%3E%3Cpath d='M8 2.5c1.6 1.5 2.4 3.3 2.4 5.5S9.6 12 8 13.5C6.4 12 5.6 10.2 5.6 8S6.4 4 8 2.5Z'/%3E%3C/svg%3E"); }
+  .cs-nav-item[data-cs-pane="notifications"] { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.2 6.5a3.8 3.8 0 0 1 7.6 0c0 3.2 1.45 4.25 1.45 4.25H2.75S4.2 9.7 4.2 6.5Z'/%3E%3Cpath d='M6.6 12.75a1.5 1.5 0 0 0 2.8 0'/%3E%3C/svg%3E"); }
+  .cs-nav-item[data-cs-pane="group"] { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='6' cy='6' r='2.25'/%3E%3Cpath d='M2 13c.4-2.3 2-3.6 4-3.6s3.6 1.3 4 3.6'/%3E%3Cpath d='M10.5 3.9a2.25 2.25 0 0 1 0 4.2'/%3E%3Cpath d='M11.6 9.6c1.3.4 2.1 1.6 2.4 3.4'/%3E%3C/svg%3E"); }
+  .cs-nav-item[data-cs-pane="context"] { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.75 11.5a5.25 5.25 0 1 1 10.5 0'/%3E%3Cpath d='M8 11.5 10.6 7.4'/%3E%3Cpath d='M2.75 11.5h10.5'/%3E%3C/svg%3E"); }
+  .cs-nav-item[data-cs-pane="cli-sandbox"] { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='3' width='12' height='10' rx='2'/%3E%3Cpath d='m4.75 6.5 2 1.75-2 1.75'/%3E%3Cpath d='M8.5 10.25h2.75'/%3E%3C/svg%3E"); }
+  .cs-nav-item[data-cs-pane="network-proxy"] { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='3.75' cy='8' r='1.5'/%3E%3Ccircle cx='12.25' cy='4' r='1.5'/%3E%3Ccircle cx='12.25' cy='12' r='1.5'/%3E%3Cpath d='M5.2 7.4 10.8 4.6M5.2 8.6l5.6 2.8'/%3E%3C/svg%3E"); }
+  .cs-nav-item[data-cs-pane="qq-bridge"] { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5A2 2 0 0 1 5 2.5h6a2 2 0 0 1 2 2V9a2 2 0 0 1-2 2H7.2L4.4 13.3V11H5a2 2 0 0 1-2-2Z'/%3E%3C/svg%3E"); }
+  /* Card icons (extension hub) */
+  .pwb-card#sharedSkillsBtn { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 3.5c1.9-.5 3.7-.3 5.5.9 1.8-1.2 3.6-1.4 5.5-.9v8.6c-1.9-.5-3.7-.3-5.5.9-1.8-1.2-3.6-1.4-5.5-.9Z'/%3E%3Cpath d='M8 4.4v8.6'/%3E%3C/svg%3E"); }
+  .pwb-card#sharedPluginsBtn { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 2.5v3M10 2.5v3'/%3E%3Cpath d='M4 5.5h8v2.5a4 4 0 0 1-8 0Z'/%3E%3Cpath d='M8 12v1.5'/%3E%3C/svg%3E"); }
+  .pwb-card#workGitHubBtn { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='4.5' cy='3.75' r='1.5'/%3E%3Ccircle cx='4.5' cy='12.25' r='1.5'/%3E%3Ccircle cx='11.5' cy='6' r='1.5'/%3E%3Cpath d='M4.5 5.25v5.5'/%3E%3Cpath d='M11.5 7.5c0 2.2-2 2.8-7 3.2'/%3E%3C/svg%3E"); }
+  .pwb-card#sharedWorkModelsBtn { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5h3.2c2.6 0 2.6 7 5.2 7H13.5'/%3E%3Cpath d='M2.5 11.5h3.2c1 0 1.6-.9 2-2.1M10.9 4.5H13.5'/%3E%3Cpath d='m11.75 2.75 1.75 1.75-1.75 1.75M11.75 9.75l1.75 1.75-1.75 1.75'/%3E%3C/svg%3E"); }
+  .pwb-card#sharedCapabilityStatusBtn { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.75 8.5h2.6l1.6-4 2.6 8 1.8-4.5h3.9'/%3E%3C/svg%3E"); }
+  .pwb-card#sharedTaskTemplatesBtn { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.5' y='2.5' width='11' height='11' rx='2'/%3E%3Cpath d='M2.5 6.25h11M6.25 6.25v7.25'/%3E%3C/svg%3E"); }
+  .pwb-card#sharedStudioWorkstationsBtn { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='3' width='12' height='10' rx='2'/%3E%3Cpath d='m4.75 6.5 2 1.75-2 1.75'/%3E%3Cpath d='M8.5 10.25h2.75'/%3E%3C/svg%3E"); }
+  .pwb-card#sharedApplicationsBtn { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6.75 9.25a2.75 2.75 0 0 0 3.9 0l1.85-1.85a2.75 2.75 0 0 0-3.9-3.9l-.7.7'/%3E%3Cpath d='M9.25 6.75a2.75 2.75 0 0 0-3.9 0L3.5 8.6a2.75 2.75 0 0 0 3.9 3.9l.7-.7'/%3E%3C/svg%3E"); }
+  .pwb-card#sharedProactiveRemindersBtn { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='8' cy='8.5' r='5'/%3E%3Cpath d='M8 6v2.75l1.75 1.25'/%3E%3Cpath d='M3 3.25 4.5 2M13 3.25 11.5 2'/%3E%3C/svg%3E"); }
+  .pwb-card#sharedAttachmentLibraryBtn { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5a1.5 1.5 0 0 1 1.5-1.5h2.6l1.4 1.6H12a1.5 1.5 0 0 1 1.5 1.5v5.4a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5Z'/%3E%3C/svg%3E"); }
+  .pwb-card#sharedSkillLearningBtn { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.5 10.4A4 4 0 1 1 10.5 10.4c-.6.5-.9 1.1-.9 1.8H6.4c0-.7-.3-1.3-.9-1.8Z'/%3E%3Cpath d='M6.5 14h3'/%3E%3C/svg%3E"); }
+  .pwb-card#sharedStorageCleanupBtn { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='9' width='12' height='4.5' rx='1.5'/%3E%3Cpath d='M3.6 9 5 3.5h6L12.4 9'/%3E%3Cpath d='M11 11.25h.01'/%3E%3C/svg%3E"); }
+  .pwb-card#conversationArchiveBtn { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='3' width='12' height='3.25' rx='1'/%3E%3Cpath d='M3 6.25v6a1.25 1.25 0 0 0 1.25 1.25h7.5A1.25 1.25 0 0 0 13 12.25v-6'/%3E%3Cpath d='M6.5 9h3'/%3E%3C/svg%3E"); }
+  .ui-close-x { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.25 4.25 7.5 7.5M11.75 4.25l-7.5 7.5'/%3E%3C/svg%3E"); }
+
+/* ── 9. Polish follow-ups ──────────────────────────────────────────────── */
+/* Dark themes: seals and dark avatars (e.g. the black DeepSeek mark) need a light rim to stand out. */
+html:is([data-theme="nightink"], [data-theme="codex"]) .seal-slot {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-ink) 24%, transparent);
+  background: color-mix(in srgb, var(--color-ink) 8%, transparent);
+}
+html:is([data-theme="nightink"], [data-theme="codex"]) :is(.seal-slot, .avatar, .group-member, .wd-hero) img {
+  filter: drop-shadow(0 0 1px color-mix(in srgb, var(--color-ink) 45%, transparent));
+}
+
+/* Model routing dialog: themed checkboxes and a frameless section instead of a boxed fieldset. */
+dialog.work-model-dialog input[type="checkbox"] { accent-color: var(--color-accent); width: 15px; height: 15px; }
+dialog.work-model-dialog .wm-enable {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--color-inset, color-mix(in srgb, var(--color-ink) 5%, transparent));
+  font-weight: 600;
+  cursor: pointer;
+}
+dialog.work-model-dialog fieldset {
+  margin: 18px 0 0;
+  padding: 14px 0 0;
+  border: 0;
+  border-top: 1px solid var(--color-hairline);
+  min-width: 0;
+}
+dialog.work-model-dialog legend { padding: 0; font-size: 13px; font-weight: 650; color: var(--color-ink); }
+
+/* Settings: height follows the section (no big blank area on short tabs), capped by the window. */
+.client-settings {
+  height: auto !important;
+  min-height: min(440px, calc(100dvh - 32px));
+  max-height: min(700px, calc(100dvh - 32px)) !important;
+}
+.cs-body { min-height: 0; }
+.cs-pane { flex: 0 1 auto; }
+
+/* Long help text: two lines, the rest behind "Details" (ui-refresh.js adds the toggle only when
+ * the text is actually cut off). The text node stays whole, so translation keeps working. */
+.ui-clamp:not(.is-expanded) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.ui-clamp-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin: 2px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-ink-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  justify-self: start;
+  align-self: flex-start;
+}
+.ui-clamp-toggle[hidden] { display: none; }
+.ui-clamp-toggle::after { content: "›"; transition: transform 0.15s ease; }
+.ui-clamp-toggle[aria-expanded="true"]::after { transform: rotate(-90deg); }
+.ui-clamp-toggle:hover { color: var(--color-ink); }
+
+/* Extension hub: "More tools" folds away the rarely used cards. */
+.pwb-more > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  cursor: pointer;
+  list-style: none;
+}
+.pwb-more > summary::-webkit-details-marker { display: none; }
+.pwb-more > summary h3 { margin: 0; }
+.pwb-more > summary::before {
+  content: "›";
+  color: var(--color-ink-tertiary);
+  transition: transform 0.15s ease;
+}
+.pwb-more[open] > summary::before { transform: rotate(90deg); }
+.pwb-more-hint { font-size: 12px; color: var(--color-ink-tertiary); }
+.pwb-more[open] .pwb-more-hint { display: none; }
+.pwb-more > .pwb-grid { margin-top: 10px; }
+.pwb-card#sharedQqBridgeBtn { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5A2 2 0 0 1 5 2.5h6a2 2 0 0 1 2 2V9a2 2 0 0 1-2 2H7.2L4.4 13.3V11H5a2 2 0 0 1-2-2Z'/%3E%3C/svg%3E"); }
+
+/* QQ / TIM dialog (moved out of Settings). */
+dialog.qq-bridge-dialog {
+  width: min(900px, calc(100vw - 32px));
+  height: min(760px, calc(100dvh - 32px));
+  padding: 0;
+  overflow: hidden;
+}
+dialog.qq-bridge-dialog[open] { display: flex; flex-direction: column; }
+dialog.qq-bridge-dialog > .pwb-head { flex: none; padding: 16px 20px; border-bottom: 1px solid var(--color-composer-ring); }
+.qq-bridge-dialog-body { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px 20px; }
+
+/* First run: three steps under the welcome wordmark (app.js, only while there are no companions). */
+.welcome-onboarding {
+  width: min(560px, 100%);
+  margin: 22px auto 0;
+  text-align: left;
+}
+.welcome-onboarding h2 {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  color: var(--color-ink-secondary);
+}
+.welcome-onboarding ol { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.welcome-step {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-composer-ring);
+  border-radius: 12px;
+  background: var(--color-raised);
+}
+.welcome-step-num {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--color-accent-soft, color-mix(in srgb, var(--color-accent) 16%, transparent));
+  color: var(--color-accent-text, var(--color-accent));
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.welcome-step-text { display: grid; gap: 2px; min-width: 0; }
+.welcome-step-text strong { font-size: 13.5px; color: var(--color-ink); }
+.welcome-step-text span { font-size: 12px; line-height: 1.5; color: var(--color-ink-tertiary); }
+.welcome-step-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.welcome-step-actions button {
+  min-height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--color-composer-ring);
+  border-radius: var(--ui-btn-r);
+  background: var(--color-raised);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.welcome-step-actions button:hover { background: var(--color-raised-hover); }
+.welcome-step-actions button.is-primary {
+  border-color: var(--color-accent-border, var(--color-accent));
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+  font-weight: 600;
+}
+.welcome-step-actions button.is-primary:hover { filter: brightness(1.06); }
+@media (max-width: 560px) {
+  .welcome-step { grid-template-columns: 26px minmax(0, 1fr); }
+  .welcome-step-actions { grid-column: 2; justify-content: flex-start; }
+}
+
+/* Sidebar: empty group list offers the action directly. */
+.group-empty-action {
+  margin-left: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-accent-text, var(--color-accent));
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.group-empty-action:hover { text-decoration: underline; }
+
+/* Command palette rows inside the Ctrl+K dialog (global-search-ui.js). */
+.global-search-row.is-command { grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; padding: 9px 12px; }
+.global-search-row.is-command::before {
+  content: "›";
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--color-inset, color-mix(in srgb, var(--color-ink) 6%, transparent));
+  color: var(--color-ink-secondary);
+  font-weight: 700;
+}
+.global-search-cmd-title { font-size: 13px; font-weight: 550; }
+.global-search-cmd-key { font-size: 11px; color: var(--color-ink-tertiary); white-space: nowrap; }

@@ -220,7 +220,15 @@ async function plan(c, parts, res, responses, record) {
     case 'cross-restart-denied':
         denied(latest, 'launch_state_stale'); assert.equal(parts.images.length, 0);
         await countIs(c, 3); assert.equal((await state(c)).running, false); await countIs(cases.get('beta'), 1);
-        return finish();
+        c.verifyId = emit('verify_file', {scope:'task', path:'desktop/' + path.basename(c.evidence.artifacts[0])}, 'verified-after-restart');
+        return;
+    case 'verified-after-restart': {
+        const fresh = parts.results.at(-1);
+        assert.equal(fresh.name, 'verify_file');
+        assert.equal(fresh.execution.error, false);
+        assert.deepEqual(fresh.execution.artifacts, c.evidence.artifacts);
+        return emit('task_finish', {summary:'Verified the recovered screenshot', evidenceCallIds:[c.verifyId]}, 'finished');
+    }
     default: throw Error(`Unexpected ${c.tag} model stage: ${c.stage}`);
     }
 }
@@ -233,6 +241,11 @@ async function startModel() {
             const chunks = []; let size = 0;
             for await (const chunk of req) { size += chunk.length; assert(size <= 4 * 1024 * 1024); chunks.push(chunk); }
             const body = JSON.parse(Buffer.concat(chunks)), responses = req.url.endsWith('/responses'); assert.equal(body.stream, true);
+            if (!body.tools?.length) {
+                res.writeHead(200, {'content-type': 'application/json'});
+                res.end(JSON.stringify({choices: [{message: {content: 'OK'}, finish_reason: 'stop'}]}));
+                return;
+            }
             const parts = requestParts(body, responses), tag = parts.texts.flatMap(text => [...text.matchAll(/RELAUNCH:([a-z]+)/g)].map(match => match[1])).at(-1);
             const c = cases.get(tag); assert(c); assert.equal(responses, c.responses);
             const launchTool = body.tools.map(tool => tool.function || tool).find(tool => tool.name === 'desktop_launch');
@@ -265,13 +278,16 @@ async function setupCase(tag, responses) {
     const c = { tag, responses, botId: `${stamp}-${tag}`, stage: 'initial', sent: [], expectedCount: 0 }; cases.set(tag, c);
     await api('/api/dimension/bots', { id: c.botId, name: `Synthetic relaunch ${tag}`, persona: 'Offline launch-token test only.' });
     await api(`/api/dimension/bots/${c.botId}/conversation-model`, { modelSelection: { providerId: responses ? 'relaunch-responses' : 'relaunch-chat', model: 'relaunch-fixture' } });
-    await api('/api/dimension/work/settings', { botId: c.botId, networkAccess: false }, 'PATCH');
+    const projectCwd = path.join(output, c.botId);
+    await mkdir(projectCwd);
+    await api('/api/dimension/bots/'+c.botId+'/roster', {mode:'work', present:true}, 'PATCH');
+    await api('/api/dimension/work/settings', { botId: c.botId, cliEngine:'builtin', approvalMode:'full', projectCwd, workspaceMode:'windows_native', networkAccess: false }, 'PATCH');
     const initial = await state(c); token(initial); c.workspace = initial.workspace;
     const relative = path.relative(output, c.workspace); assert(relative && !relative.startsWith('..') && !path.isAbsolute(relative));
     await writeFile(path.join(c.workspace, 'counter.py'), counterProgram(tag), 'utf8'); return c;
 }
 async function submit(c) {
-    const result = await api('/api/dimension/work/runs', { botId: c.botId, text: `RELAUNCH:${c.tag} Verify explicit repeated launch intent and receipt safety using the synthetic counter.`, requestId: `${stamp}-${c.tag}` });
+    const result = await api('/api/dimension/work/runs', { botId: c.botId, text: `直接做，不用先出计划：RELAUNCH:${c.tag} Verify explicit repeated launch intent and receipt safety using the synthetic counter.`, requestId: `${stamp}-${c.tag}` });
     c.runId = result.run.id;
 }
 async function terminal(c) {
@@ -385,7 +401,7 @@ try {
     const recovered = await state(alpha); assert.equal(recovered.running, false); assert.notEqual(token(recovered), alpha.preRestartToken);
     assert.notEqual(token(await state(beta)), alpha.foreignToken);
     alpha.stage = 'replay-after-restart';
-    await api(`/api/dimension/work/runs/${alpha.runId}/resume`, { requestId: `${stamp}-alpha-resume`, text: 'CONTINUE: preserve completed launch receipts and reject tokens from the previous backend instance.' });
+    await api(`/api/dimension/work/runs/${alpha.runId}/resume`, { requestId: `${stamp}-alpha-resume`, text: '直接做，不用先出计划：CONTINUE: preserve completed launch receipts and reject tokens from the previous backend instance.' });
     await delivery(alpha); await countIs(alpha, 3); await countIs(beta, 1);
     events = await journal(alpha); const explicit = events.filter(event => launchStarted(event, alpha.explicitLaunch));
     assert.equal(explicit.filter(event => event.data.willExecute).length, 1); assert(explicit.some(event => event.data.reused));

@@ -32,7 +32,10 @@ export function bindContextUsage({ api, getScope, onSettings } = {}) {
     button.dataset.state = 'unknown';
     button.dataset.compacting = String(compacting);
     button.removeAttribute('aria-busy');
-    button.title = heading(scope) + reason + (compacting ? '\n正在压缩上下文，等待用量更新。' : '') + '\n点击打开上下文设置。';
+    const tail = scope?.mode === 'work'
+      ? '\nWork 上下文严格遵守当前模型能力（点击查看说明）。'
+      : '\n点击自定义 Chat 上下文容量。';
+    button.title = heading(scope) + reason + (compacting ? '\n正在压缩上下文，等待用量更新。' : '') + tail;
     button.setAttribute('aria-label', '上下文用量未知。' + button.title);
   };
   const invalidate = () => {
@@ -65,14 +68,23 @@ export function bindContextUsage({ api, getScope, onSettings } = {}) {
     button.removeAttribute('aria-busy');
     const estimated = data.estimated !== false;
     const name = typeof data.botName === 'string' ? data.botName : '';
-    const lines = [heading(scope, data.botId, name).trimEnd(),
-      `${estimated ? '估算已用' : '已用'} ${number.format(data.inputTokens)} / 实际窗口 ${number.format(data.contextWindow)} tokens（${number.format(percent)}%）`,
-      data.compacting === true ? '正在压缩上下文，完整记录仍保留。' : '当前未在压缩上下文。'];
+    const isWorkMode = scope.mode === 'work' || data.windowSource === 'model';
+    const engineStr = typeof data.engine === 'string' ? data.engine.trim() : '';
+    const modelStr = typeof data.model === 'string' ? data.model.trim() : '';
+    const lines = [heading(scope, data.botId, name).trimEnd()];
+    if (isWorkMode && (engineStr || modelStr)) {
+      lines.push(`当前模型：${[engineStr, modelStr].filter(Boolean).join(' · ')}`);
+    }
+    lines.push(
+      `${estimated ? '估算已用' : '已用'} ${number.format(data.inputTokens)} / ${isWorkMode ? '模型能力窗口' : 'Chat 自定义窗口'} ${number.format(data.contextWindow)} tokens（${number.format(percent)}%）`,
+      data.compacting === true ? '正在压缩上下文，完整记录仍保留。' : '当前未在压缩上下文。'
+    );
+    lines.push('服务商报告的缓存命中：' + (Number.isFinite(data.cachedInputTokens) ? number.format(data.cachedInputTokens) + ' tokens' : '未提供'));
     if (typeof data.updatedAt === 'string' || typeof data.updatedAt === 'number') {
       const date = new Date(data.updatedAt);
       if (Number.isFinite(date.getTime())) lines.push('更新于 ' + date.toLocaleTimeString('zh-CN'));
     }
-    lines.push('点击打开上下文设置。');
+    lines.push(isWorkMode ? 'Work 上下文严格遵守当前模型能力（点击查看说明）。' : '点击自定义 Chat 上下文容量。');
     button.title = lines.join('\n');
     button.setAttribute('aria-label', `上下文${estimated ? '估算' : ''}占用 ${number.format(percent)}%。${button.title}`);
   };

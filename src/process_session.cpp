@@ -63,13 +63,14 @@ std::wstring win32_path(const std::filesystem::path& path) {
     return L"\\\\?\\" + value;
 }
 
+std::wstring ordinary_path(const std::wstring& value) {
+    if (value.starts_with(L"\\\\?\\UNC\\")) return L"\\\\" + value.substr(8);
+    if (value.starts_with(L"\\\\?\\")) return value.substr(4);
+    return value;
+}
+
 std::wstring process_cwd(const std::wstring& extended) {
-    const auto ordinary = [](const std::wstring& value) {
-        if (value.starts_with(L"\\\\?\\UNC\\")) return L"\\\\" + value.substr(8);
-        if (value.starts_with(L"\\\\?\\")) return value.substr(4);
-        return value;
-    };
-    auto cwd = ordinary(extended);
+    auto cwd = ordinary_path(extended);
     if (cwd.size() < MAX_PATH) return cwd;
     // CreateProcessW still rejects a long lpCurrentDirectory on this platform,
     // including with extended paths and a longPathAware manifest. An existing
@@ -83,7 +84,7 @@ std::wstring process_cwd(const std::wstring& extended) {
     std::error_code error;
     require(std::filesystem::equivalent(std::filesystem::path(extended), std::filesystem::path(alias), error) && !error,
             "Session cwd short-path identity could not be verified");
-    cwd = ordinary(alias);
+    cwd = ordinary_path(alias);
     require(cwd.size() < MAX_PATH, "Session cwd exceeds Windows limits and has no usable short-path alias");
     return cwd;
 }
@@ -267,6 +268,12 @@ public:
         require(std::filesystem::is_regular_file(std::filesystem::path(native_executable), error) && !error, "Session executable is not a regular file");
         require(std::filesystem::is_directory(std::filesystem::path(native_cwd), error) && !error, "Session cwd is not a directory");
         const auto launch_cwd = process_cwd(native_cwd);
+        // The .NET Framework configuration loader rejects extended prefixes in a process image name.
+        // Keep the extended spelling for long paths and for paths with different Win32 normalization.
+        const auto ordinary_executable = std::filesystem::path(ordinary_path(native_executable));
+        const bool use_ordinary_image = ordinary_executable.native().size() < MAX_PATH &&
+            std::filesystem::equivalent(ordinary_executable,std::filesystem::path(native_executable),error) && !error;
+        const auto& launch_image = use_ordinary_image ? ordinary_executable.native() : native_executable;
         std::wstring command = quote_argument(executable.wstring());
         for (const auto& argument : arguments) {
             command += L' '; command += quote_argument(argument);
@@ -303,7 +310,7 @@ public:
         startup.StartupInfo.hStdInput = child_input.get(); startup.StartupInfo.hStdOutput = child_output.get();
         startup.StartupInfo.hStdError = child_errors.get(); startup.lpAttributeList = attributes.get();
         PROCESS_INFORMATION process{};
-        if (!CreateProcessW(native_executable.c_str(), command.data(), nullptr, nullptr, TRUE,
+        if (!CreateProcessW(launch_image.c_str(), command.data(), nullptr, nullptr, TRUE,
             CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
             variables.data(), launch_cwd.c_str(), &startup.StartupInfo, &process)) {
             fail(ProcessErrorCode::Launch, "Cannot launch JSON session", GetLastError());

@@ -36,6 +36,16 @@ int wmain(int argc,wchar_t**argv){
   if(mw::key_from_windows_any(managed)!=std::optional<std::string>(key))throw std::runtime_error("managed root discovery");
   if(mw::key_from_windows_any_descendant(managed/L"incoming"/L"a.txt")!=std::optional<std::string>(key))throw std::runtime_error("managed descendant identity");
   if(mw::key_from_windows(managed,"other-distro"))throw std::runtime_error("cross-distro managed identity");
-  std::cout<<"workspaces: 15 checks passed\n";return 0;
+  {
+   dimension::WorkspaceBindings b(base/L"bindings",base/L"tasks");
+   fs::create_directories(base/L"tasks"/L"legacy-run-1");
+   const auto custom_root=base/L"L-workspaces";
+   b.set_tasks_root(custom_root);
+   if(b.task("legacy-run-1")!=base/L"tasks"/L"legacy-run-1")throw std::runtime_error("legacy task directory must be preserved");
+   if(b.task("new-temp-run")!=custom_root/L"new-temp-run")throw std::runtime_error("new temp task must use configured root");
+   if(b.rebind("run-1","bot-one",two)!=two)throw std::runtime_error("explicit rebind failed");
+   if(b.project("run-1","bot-one")!=two)throw std::runtime_error("rebound project not persisted");
+  }
+  std::cout<<"workspaces: 19 checks passed\n";return 0;
  }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}
 }

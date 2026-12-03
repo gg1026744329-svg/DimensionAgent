@@ -54,6 +54,40 @@ export function getAtelierGreeting(now = new Date()) {
   };
 }
 
+// Work 模式专用 7 时段独立单句问候（与 Chat 手账文案完全解耦）
+export function getWorkTimeSlotGreeting(now = new Date()) {
+  const h = now.getHours();
+  const m = now.getMinutes();
+  const mins = h * 60 + m;
+  if (mins < 5 * 60) {
+    return '夜深了，此刻想静静推进哪件事？';
+  }
+  if (mins < 9 * 60) {
+    return '早安，今天先从哪项任务开始？';
+  }
+  if (mins < 11 * 60 + 30) {
+    return '上午好，今天想一起推进什么工程任务？';
+  }
+  if (mins < 14 * 60) {
+    return '中午好，趁着间隙想顺手搞定什么？';
+  }
+  if (mins < 18 * 60) {
+    return '下午好，接下来想一起攻克哪项工作？';
+  }
+  if (mins < 21 * 60) {
+    return '傍晚好，今晚还想把什么想法落地？';
+  }
+  return '晚上好，收尾前还有什么要一并解决的？';
+}
+
+// 兼容导出：默认走 Work 7 时段问候，chat 模式回落至原版手账标题
+export function getTimeSlotGreeting(now = new Date(), mode = 'work') {
+  if (mode === 'chat') {
+    return getAtelierGreeting(now).title;
+  }
+  return getWorkTimeSlotGreeting(now);
+}
+
 // 系统“减少动画”或客户端设置里把界面动效调到「精简 / 关闭」时，都不生成粒子与装饰特效
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' &&
@@ -162,6 +196,12 @@ let quoteCursor = Math.floor(Math.random() * ATELIER_QUOTES.length);
 
 function enhanceWelcomeNode(welcome) {
   if (!welcome || welcome.dataset.atelierEnhanced === '1') return;
+  if (
+    welcome.classList.contains('is-work-solo') ||
+    document.getElementById('app')?.classList.contains('is-work-shell')
+  ) {
+    return;
+  }
   welcome.dataset.atelierEnhanced = '1';
 
   const greeting = getAtelierGreeting();
@@ -226,6 +266,7 @@ function enhanceWelcomeNode(welcome) {
 
 function enhanceWorkNewStage(stage) {
   if (!stage || stage.dataset.atelierEnhanced === '1') return;
+  if (stage.classList.contains('is-claude-welcome')) return;
   stage.dataset.atelierEnhanced = '1';
   stage.prepend(buildMoteField(7));
   const cards = stage.querySelectorAll('.work-starter-card');

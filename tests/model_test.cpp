@@ -654,6 +654,26 @@ void http_tests(const std::string& base) {
     test("unexpected content type refused", [&] {
         rejects([&] { call_model(at("html"), history(), definitions()); }, "content type");
     });
+    for (const char* scenario : {"work-delayed-headers", "responses-work-delayed-first-body"}) {
+        test(scenario, [&] {
+            auto c = work_at(scenario); c.idle_timeout_ms = 150; c.first_response_timeout_ms = 3000;
+            require(!call_model(c, history(), definitions()).text.empty(), "Delayed first response was lost");
+        });
+    }
+    test("headers and first body share one initial budget", [&] {
+        auto c = work_at("work-shared-first-budget"); c.first_response_timeout_ms = 550;
+        rejects([&] { call_model(c, history(), definitions()); }, "timed out");
+    });
+    test("accepted POST without response headers cannot be retried on another route", [&] {
+        auto c = work_at("work-accepted-without-headers"); c.first_response_timeout_ms = 300;
+        try { call_model(c, history(), definitions()); }
+        catch (const ModelError& error) {
+            require(error.kind() == ModelFailure::Timeout && error.submission() == ModelSubmission::PossiblySent &&
+                    !error.may_upgrade(), "Submitted generation incorrectly qualified for retry");
+            return;
+        }
+        throw std::runtime_error("Expected a timeout after submission");
+    });
     test("timeout while waiting for headers", [&] {
         auto c = at("slow-headers"); c.timeout_ms = 150;
         const auto start = std::chrono::steady_clock::now();
@@ -674,6 +694,7 @@ void http_tests(const std::string& base) {
     }
     test("network progress refreshes idle budget but not total deadline", [&] {
         auto c = work_at("trickle"); c.timeout_ms = 320; c.idle_timeout_ms = 100;
+        c.first_response_timeout_ms = 5000;
         const auto start = std::chrono::steady_clock::now();
         rejects([&] { call_model(c, history(), definitions()); }, "timed out");
         const auto elapsed = std::chrono::steady_clock::now() - start;
@@ -687,7 +708,7 @@ void http_tests(const std::string& base) {
     });
     for (const char* scenario : {"slow-headers", "slow-body"}) {
         test(scenario == std::string_view("slow-headers") ? "cancel header wait promptly" : "cancel body wait promptly", [&] {
-            auto c = at(scenario); c.timeout_ms = 10000;
+            auto c = at(scenario); c.timeout_ms = 10000; c.first_response_timeout_ms = 9000;
             std::stop_source source;
             const auto start = std::chrono::steady_clock::now();
             std::jthread cancel([&] { std::this_thread::sleep_for(80ms); source.request_stop(); });
@@ -695,6 +716,12 @@ void http_tests(const std::string& base) {
             require(std::chrono::steady_clock::now() - start < 1500ms, "cancellation was not prompt");
         });
     }
+    test("first network data switches immediately to the stream idle budget", [&] {
+        auto c = work_at("slow-body"); c.first_response_timeout_ms = 4000; c.idle_timeout_ms = 150;
+        const auto start = std::chrono::steady_clock::now();
+        rejects([&] { call_model(c, history(), definitions()); }, "timed out");
+        require(std::chrono::steady_clock::now() - start < 1500ms, "Stream retained its initial wait budget");
+    });
     test("callback exception type preserved and network cleaned up", [&] {
         struct CallbackFailure {};
         bool caught = false;

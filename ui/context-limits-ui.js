@@ -23,11 +23,12 @@ export function bindContextLimits({ api, dialog }) {
   const section = document.createElement('section');
   section.className = 'context-limits';
   section.innerHTML = `
-    <h3>自定义上下文容量</h3>
-    <p class="context-lead">上下文窗口大小完全交由你自主决定；系统仅保留最低与最高安全闸值，不再强制缩减你的配置。</p>
-    <div class="context-gate-banner" id="ctxGateBanner">安全闸值范围：最低 4,096 (4K) tokens ～ 最高 2,097,152 (2M) tokens</div>
+    <h3>Chat 自定义上下文容量</h3>
+    <p class="context-lead">仅 Chat 模式（单聊与群聊）可自定义上下文容量；Work 模式严格遵守所选模型的原生上下文窗口能力，自动适配且无需手动限制。</p>
+    <div class="context-gate-banner" id="ctxGateBanner">Chat 自定义范围：最低 4,096 (4K) tokens ～ 最高 2,097,152 (2M) tokens</div>
     <form class="context-form">
       <div class="context-fields"></div>
+      <div class="ctx-work-policy-card" id="ctxWorkPolicyCard"></div>
       <p class="context-status" role="status"></p>
       <footer class="context-footer">
         <button type="button" class="context-reset">填入推荐参考值</button>
@@ -40,6 +41,7 @@ export function bindContextLimits({ api, dialog }) {
   const status = section.querySelector('.context-status');
   const fields = section.querySelector('.context-fields');
   const gateBanner = section.querySelector('#ctxGateBanner');
+  const workPolicyCard = section.querySelector('#ctxWorkPolicyCard');
 
   let version = 0;
   let busy = false;
@@ -56,7 +58,23 @@ export function bindContextLimits({ api, dialog }) {
     const minVal = Number(data.min) || 4096;
     const maxVal = Number(data.max) || 2097152;
     if (gateBanner) {
-      gateBanner.textContent = `系统安全闸值：最低 ${minVal.toLocaleString('zh-CN')} (${Math.round(minVal / 1024)}K) ～ 最高 ${maxVal.toLocaleString('zh-CN')} (${Math.round(maxVal / 1048576)}M) tokens`;
+      gateBanner.textContent = `Chat 自定义范围：最低 ${minVal.toLocaleString('zh-CN')} (${Math.round(minVal / 1024)}K) ～ 最高 ${maxVal.toLocaleString('zh-CN')} (${Math.round(maxVal / 1048576)}M) tokens`;
+    }
+    if (workPolicyCard) {
+      const wp = data.workPolicy || {};
+      workPolicyCard.replaceChildren();
+      const head = document.createElement('div');
+      head.className = 'ctx-work-policy-head';
+      const title = document.createElement('strong');
+      title.textContent = wp.label || 'Work 模式上下文';
+      const tag = document.createElement('span');
+      tag.className = 'ctx-work-policy-badge';
+      tag.textContent = '严格遵守模型能力';
+      head.append(title, tag);
+      const desc = document.createElement('p');
+      desc.className = 'ctx-work-policy-desc';
+      desc.textContent = wp.reason || 'Work 模式严格遵守当前所选模型（内置 API 或本机 CLI）自身的原生上下文窗口能力，不接受人工截断或放大。';
+      workPolicyCard.append(head, desc);
     }
     fields.replaceChildren();
 
@@ -205,7 +223,7 @@ export function bindContextLimits({ api, dialog }) {
       window.dispatchEvent(new CustomEvent('dimension-context-limits-changed', { detail: data }));
       if (ticket !== version || !dialog.open) return;
       paint(data);
-      status.textContent = '✓ 已保存并生效！右下角上下文仪表与后续对话将直接按你设定的窗口运行。';
+      status.textContent = '已保存 Chat 上下文配置并立即生效；Work 模式将继续严格遵守所选模型的原生窗口能力。';
     } catch (error) {
       if (ticket === version) status.textContent = error.message;
     } finally {

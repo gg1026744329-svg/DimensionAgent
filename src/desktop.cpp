@@ -3,6 +3,7 @@
 #include "dimension/desktop_homes.hpp"
 #include "dimension/workspaces.hpp"
 #include "dimension/managed_workspaces.hpp"
+#include "dimension/isolated_bot_pool.hpp"
 #include "dimension/process_session.hpp"
 // clang-format off
 #include <windows.h>
@@ -190,6 +191,9 @@ struct DesktopManager::Impl {
         fs::path folder, home, workspace, preferred_workspace;
         std::string home_linux, home_storage;
         bool network = true, human = false, managed = false;
+        bool iso_active = false, iso_ephemeral = false;
+        int iso_uid = 1000, iso_gid = 1002;
+        std::string iso_egress_mode, iso_proxy_scheme, iso_proxy_socket, iso_home_linux;
         std::mutex operation, mutex;
         std::timed_mutex preparing;
         std::atomic_bool home_ready{};
@@ -296,14 +300,22 @@ struct DesktopManager::Impl {
                 }
                 if (!d->workspace.is_absolute())
                     throw std::runtime_error("Bot 工作区路径无效");
-                d->managed=managed_workspaces::key_from_windows(d->workspace,options.distribution)==std::optional<std::string>(key);
+                const bool saved_is_wsl_unc = managed_workspaces::key_from_windows_any(d->workspace).has_value() ||
+                    d->workspace.root_name().wstring().starts_with(L"\\\\wsl");
+                const bool managed_configured = !options.distribution.empty() && !options.helper.empty() &&
+                    fs::is_regular_file(windows_path(options.helper.parent_path()/L"dimension-workspace-root.py"));
+                if (saved_is_wsl_unc && !managed_configured) {
+                    // Legacy WSL sandbox workspace path from pre-native installs: gracefully fall back to Windows workspace.
+                    d->workspace = default_workspace;
+                    d->managed = false;
+                } else {
+                    d->managed=managed_workspaces::key_from_windows(d->workspace,options.distribution)==std::optional<std::string>(key);
+                }
                 // Managed ext4 workspaces need an explicitly configured sandbox
                 // distribution and its provisioning helper. Without that optional
                 // configuration (for example a direct --data/--ui launch) keep the
                 // previous per-Bot Windows workspace instead of failing every
                 // Work settings read with a provisioning error.
-                const bool managed_configured = !options.distribution.empty() && !options.helper.empty() &&
-                    fs::is_regular_file(windows_path(options.helper.parent_path()/L"dimension-workspace-root.py"));
                 needs_managed=d->managed||(managed_configured&&!legacy_default&&!saved_project&&!fs::exists(windows_path(default_workspace)));
                 d->managed=needs_managed;
                 d->preferred_workspace = d->workspace;
@@ -336,12 +348,39 @@ struct DesktopManager::Impl {
         // Filesystem/WSL work must not hold the shared Bot registry lock.
         directory(d->folder);
         if(needs_managed){
-            const auto checked=provision_managed(bot_key(bot),preparation.get_token());
-            std::lock_guard guard(d->mutex);
-            d->workspace=checked;d->preferred_workspace=checked;d->managed=true;
+            try {
+                const auto checked=provision_managed(bot_key(bot),preparation.get_token());
+                std::lock_guard guard(d->mutex);
+                d->workspace=checked;d->preferred_workspace=checked;d->managed=true;
+            } catch (...) {
+                // WSL sandbox removed or distro unavailable: gracefully fall back to Windows native workspace.
+                const auto fallback_ws = d->folder / L"workspace";
+                std::lock_guard guard(d->mutex);
+                d->workspace = fallback_ws;
+                d->preferred_workspace = fallback_ws;
+                d->managed = false;
+            }
         }
         directory(d->workspace);
-        const auto home = homes->resolve(bot_key(bot), d->folder / L"home", preparation.get_token());
+        DesktopHome home;
+        const fs::path fallback_home = d->folder / L"home";
+        const bool prefer_native_windows_home = options.linux_home_root.empty() && options.helper.empty();
+        if (prefer_native_windows_home) {
+            directory(fallback_home);
+            home.storage = "windows";
+            home.windows_path = fallback_home;
+            home.linux_path = linux_path(fallback_home);
+        } else {
+            try {
+                home = homes->resolve(bot_key(bot), fallback_home, preparation.get_token());
+            } catch (...) {
+                if (stop.stop_requested() || closing) throw;
+                directory(fallback_home);
+                home.storage = "windows";
+                home.windows_path = fallback_home;
+                home.linux_path = linux_path(fallback_home);
+            }
+        }
         {
             std::lock_guard guard(d->mutex);
             if (closing || stop.stop_requested() || d->pending_stops || epoch != d->stop_epoch)
@@ -427,13 +466,70 @@ struct DesktopManager::Impl {
         const auto cgroup_name="dimension-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64())+"-"+std::to_string(++cgroup_serial);
         std::vector<std::wstring> args{L"-d",wide(options.distribution),L"-u",L"root",L"--exec",wide(linux_path(supervisor)),wide(cgroup_name),
                                        L"2147483648",L"200000",L"100000",L"512"};
-        if(d->managed){
-            const auto launcher=options.helper.parent_path()/L"dimension-userns.py";
-            if(!fs::is_regular_file(launcher))throw std::runtime_error("托管桌面身份映射助手未安装");
-            args.insert(args.end(),{L"/usr/bin/python3",wide(linux_path(launcher)),L"--unshare-ipc",L"--unshare-pid",L"--unshare-net",L"--unshare-uts",L"--unshare-cgroup"});
-        }else args.insert(args.end(),{L"/usr/bin/bwrap",L"--unshare-all"});
-        args.insert(args.end(),{L"--die-with-parent",L"--new-session"});
+        const auto iso = IsolatedBotPoolManager::instance().active_profile(d->bot);
+        IsolatedBotBridgeHandle iso_bridge;
+        bool use_iso_desktop = false;
+        int target_uid = 1000;
+        int target_gid = d->managed ? 1002 : 1000;
+        std::string home_mount_src = d->home_linux;
+        std::string iso_home_dir;
+        if (iso) {
+            if (iso->workspace_isolation && !d->managed) {
+                const bool managed_ok = !options.distribution.empty() && !options.helper.empty() &&
+                    fs::is_regular_file(windows_path(options.helper.parent_path() / L"dimension-workspace-root.py"));
+                if (managed_ok) {
+                    const auto checked = provision_managed(bot_key(d->bot), stop);
+                    std::lock_guard guard(d->mutex);
+                    d->workspace = checked;
+                    d->managed = true;
+                }
+            }
+            iso_bridge = IsolatedBotPoolManager::instance().prepare_bot_egress(d->bot);
+            use_iso_desktop = true;
+            target_uid = iso->linux_uid();
+            target_gid = iso->linux_gid();
+            iso_home_dir = "/var/lib/dimension/isolated-homes/" + isolated_bot_storage_key(d->bot);
+            home_mount_src = iso_home_dir;
+            std::lock_guard guard(d->mutex);
+            d->iso_active = true;
+            d->iso_ephemeral = iso->ephemeral_desktop;
+            d->iso_uid = target_uid;
+            d->iso_gid = target_gid;
+            d->iso_egress_mode = iso->egress_mode;
+            d->iso_proxy_scheme = iso_bridge.scheme;
+            d->iso_proxy_socket = iso_bridge.socket_linux_path;
+            d->iso_home_linux = iso_home_dir;
+        } else {
+            std::lock_guard guard(d->mutex);
+            d->iso_active = false;
+            d->iso_ephemeral = false;
+            d->iso_uid = 1000;
+            d->iso_gid = d->managed ? 1002 : 1000;
+            d->iso_egress_mode.clear();
+            d->iso_proxy_scheme.clear();
+            d->iso_proxy_socket.clear();
+            d->iso_home_linux.clear();
+        }
+        if (use_iso_desktop || d->managed) {
+            const auto launcher = options.helper.parent_path() / L"dimension-userns.py";
+            if (!fs::is_regular_file(launcher)) throw std::runtime_error("托管桌面身份映射助手未安装");
+            args.push_back(L"/usr/bin/python3");
+            args.push_back(wide(linux_path(launcher)));
+            if (use_iso_desktop) {
+                args.insert(args.end(), {
+                    L"--map-uid", std::to_wstring(target_uid),
+                    L"--map-gid", std::to_wstring(target_gid),
+                    L"--seccomp-profile", L"strict",
+                    L"--ensure-dir", wide(iso_home_dir)
+                });
+            }
+            args.insert(args.end(), {L"--unshare-ipc", L"--unshare-pid", L"--unshare-net", L"--unshare-uts", L"--unshare-cgroup"});
+        } else {
+            args.insert(args.end(), {L"/usr/bin/bwrap", L"--unshare-all"});
+        }
+        args.insert(args.end(), {L"--die-with-parent", L"--new-session"});
         // No --share-net path remains: every desktop has a private loopback namespace.
+        // Isolated Bot Pool desktops with pinned proxy mount ONLY their own AF_UNIX egress socket.
         auto add = [&](std::initializer_list<std::wstring> entries) {
             args.insert(args.end(), entries.begin(), entries.end());
         };
@@ -479,7 +575,7 @@ struct DesktopManager::Impl {
              L"--dir",
              L"/dev/shm/tmp",
              L"--dir",
-             L"/dev/shm/run/user/1000",
+             L"/dev/shm/run/user/" + std::to_wstring(target_uid),
              L"--symlink",
              L"/dev/shm/tmp",
              L"/tmp",
@@ -487,18 +583,30 @@ struct DesktopManager::Impl {
              L"/dev/shm/run",
              L"/run",
              L"--bind",
-             wide(d->home_linux),
+             wide(home_mount_src),
              L"/home/bot",
              L"--bind",
              wide(linux_path(d->workspace,options.distribution)),
              L"/workspace",
              L"--ro-bind",
              wide(linux_path(options.helper)),
-             L"/dimension-helper",
-             L"--uid",
-             L"1000",
+             L"/dimension-helper"});
+        const bool mount_iso_proxy = use_iso_desktop && !iso_bridge.offline && !iso_bridge.socket_linux_path.empty();
+        if (mount_iso_proxy) {
+            const auto shim = options.helper.parent_path() / L"dimension-proxy-shim.py";
+            if (!fs::is_regular_file(shim))
+                throw std::runtime_error("隔离桌面代理转发助手 dimension-proxy-shim.py 未安装");
+            add({L"--bind",
+                 wide(iso_bridge.socket_linux_path),
+                 L"/run/dim-proxy.sock",
+                 L"--ro-bind",
+                 wide(linux_path(shim)),
+                 L"/dimension-proxy-shim.py"});
+        }
+        add({L"--uid",
+             std::to_wstring(target_uid),
              L"--gid",
-             d->managed?L"1002":L"1000",
+             std::to_wstring(target_gid),
              L"--cap-drop",
              L"ALL",
              L"--clearenv",
@@ -521,8 +629,21 @@ struct DesktopManager::Impl {
              L"TMPDIR",
              L"/tmp",
              L"--chdir",
-             L"/workspace",
-             L"/dimension-helper"});
+             L"/workspace"});
+        if (mount_iso_proxy) {
+            add({L"/usr/bin/python3",
+                 L"/dimension-proxy-shim.py",
+                 L"--socket",
+                 L"/run/dim-proxy.sock",
+                 L"--port",
+                 L"18080",
+                 L"--scheme",
+                 wide(iso_bridge.scheme.empty() ? std::string("http") : iso_bridge.scheme),
+                 L"--",
+                 L"/dimension-helper"});
+        } else {
+            add({L"/dimension-helper"});
+        }
         {
             std::lock_guard guard(d->mutex);
             if (d->pending_stops || stop.stop_requested() || closing)
@@ -648,6 +769,21 @@ struct DesktopManager::Impl {
             result["launchToken"] = d->launch_token();
             result["error"] = d->failure;
         }
+        if (const auto iso = IsolatedBotPoolManager::instance().active_profile(d->bot)) {
+            result["isolated"] = true;
+            result["isolationEgressMode"] = iso->egress_mode;
+            result["isolationPinnedProxy"] = iso->proxy_url;
+            result["isolationLinuxUid"] = iso->linux_uid();
+            result["isolationEphemeral"] = iso->ephemeral_desktop;
+            if (iso->egress_mode != "offline") {
+                result["networkPolicy"] = (iso->egress_mode == "allowlist_proxy")
+                    ? "isolated-allowlist-proxy"
+                    : "isolated-pinned-proxy";
+                result["networkCapability"] = "pinned-unix-proxy";
+            }
+        } else {
+            result["isolated"] = false;
+        }
         return result;
     }
     Json observe(const std::shared_ptr<Desktop> &d, bool pixels, std::stop_token stop) {
@@ -682,6 +818,10 @@ Json DesktopManager::install_software(const std::string& bot,const Json& request
     if(!impl_->available())throw DesktopError("sandbox_unavailable","Linux沙盒尚未配置");
     const auto helper=impl_->options.helper.parent_path()/L"dimension-software-helper";
     if(!fs::is_regular_file(fs::path(windows_path(helper))))throw DesktopError("installer_unavailable","Linux安装组件不存在");
+    if (const auto iso = IsolatedBotPoolManager::instance().active_profile(bot);
+        iso && iso->forbid_shared_software_install) {
+        throw DesktopError("isolated_bot_policy", "该 Bot 已在「隔离 Bot 池」中禁止修改公共软件库");
+    }
     auto d=impl_->get(bot,stop);{std::lock_guard lock(d->operation);if(!d->network)throw DesktopError("network_disabled","当前Bot已禁用联网，不能下载软件包");}
     std::unique_lock installation(impl_->installation_mutex,std::defer_lock);
     while(!installation.try_lock_for(50ms))if(stop.stop_requested()||impl_->closing)throw DesktopError("cancelled","安装等待已取消");
@@ -781,10 +921,10 @@ Json DesktopManager::settings(const std::string &bot) {
     result["managedWorkspace"] = d->managed;
     result["workspaceWriteQuota"] = d->managed;
     result["workspaceWriteQuotaBytes"] = d->managed?448.0*1024.0*1024.0:0;
-    result["workspaceStorage"] = d->managed?"managed-wsl-ext4":"legacy-windows-drvfs";
+    result["workspaceStorage"] = d->managed?"managed-wsl-ext4":"windows-native";
     if (!result.contains("approvalMode"))
         result["approvalMode"] = "auto";
-    result["sandboxBackend"] = "wsl-native";
+    result["sandboxBackend"] = d->managed ? "wsl-native" : "windows-native";
     return O{{"settings", result}};
 }
 Json DesktopManager::set_settings(const std::string &bot, const Json &patch) {
@@ -804,8 +944,32 @@ Json DesktopManager::set_settings(const std::string &bot, const Json &patch) {
         const bool network = false;
         auto folder = d->preferred_workspace;
         if (const auto* project = patch.find("projectCwd")) {
-            folder = project->is_null() ? impl_->provision_managed(bot_key(bot), {}) :
-                WorkspaceBindings::validate_project(path8(text(patch, "projectCwd")));
+            if (!project->is_null()) {
+                if (const auto iso = IsolatedBotPoolManager::instance().active_profile(bot);
+                    iso && iso->workspace_isolation) {
+                    const auto req_path = path8(text(patch, "projectCwd"));
+                    if (!managed_workspaces::key_from_windows(req_path, impl_->options.distribution).has_value()) {
+                        throw std::runtime_error("该 Bot 已在「隔离 Bot 池」中开启工作区隔离，禁止绑定 Windows 宿主机目录");
+                    }
+                }
+            }
+            if (project->is_null()) {
+                const bool managed_ok = !impl_->options.distribution.empty() && !impl_->options.helper.empty() &&
+                    fs::is_regular_file(windows_path(impl_->options.helper.parent_path() / L"dimension-workspace-root.py"));
+                if (managed_ok) {
+                    try {
+                        folder = impl_->provision_managed(bot_key(bot), {});
+                    } catch (...) {
+                        folder = d->folder / L"workspace";
+                        directory(folder);
+                    }
+                } else {
+                    folder = d->folder / L"workspace";
+                    directory(folder);
+                }
+            } else {
+                folder = WorkspaceBindings::validate_project(path8(text(patch, "projectCwd")));
+            }
         }
         const auto managed_key=managed_workspaces::key_from_windows(folder,impl_->options.distribution);
         if(managed_key&&*managed_key!=bot_key(bot))throw std::runtime_error("不能绑定其他Bot的托管工作区");
@@ -882,9 +1046,14 @@ Json DesktopManager::stop(const std::string &bot) {
     preparation.request_stop();
     std::lock_guard guard(d->operation);
     impl_->stop_locked(d);
+    bool should_reset_ephemeral = false;
     {
         std::lock_guard state(d->mutex);
+        should_reset_ephemeral = d->iso_active && d->iso_ephemeral;
         --d->pending_stops;
+    }
+    if (should_reset_ephemeral) {
+        (void)IsolatedBotPoolManager::instance().reset_bot_environment(bot, false);
     }
     return impl_->view(d);
 }
@@ -957,6 +1126,21 @@ Json DesktopManager::action(const std::string &bot, const Json &action, bool fas
             args = std::move(flags);
         }
         impl_->start_locked(d, stop);
+        if (executable.find("chrome") != executable.npos || executable.find("chromium") != executable.npos) {
+            bool inject_iso_chrome_proxy = false;
+            std::string chrome_scheme;
+            {
+                std::lock_guard state(d->mutex);
+                inject_iso_chrome_proxy = d->iso_active && !d->iso_proxy_socket.empty();
+                chrome_scheme = d->iso_proxy_scheme;
+            }
+            if (inject_iso_chrome_proxy) {
+                const std::string proxy_proto = (chrome_scheme == "socks5" || chrome_scheme == "socks5h") ? "socks5" : "http";
+                args.emplace_back("--proxy-server=" + proxy_proto + "://127.0.0.1:18080");
+                args.emplace_back("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1");
+                args.emplace_back("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
+            }
+        }
         {
             std::lock_guard state(d->mutex);
             ++d->launch_revision;

@@ -1,6 +1,7 @@
 // Zero-dependency, XSS-safe lightweight Markdown & incremental block renderer for DimensionAgent.
 import { copyMessageText, messageActionNotice } from './message-context-ui.js';
 import { stickerUrl } from './stickers.js';
+import { notifyStreamRendered } from './typing-fx.js';
 
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, ch => ({
@@ -282,6 +283,7 @@ export function renderRichMessage(element, text, opts = {}) {
   element.classList.add('md-content');
   const nextBlocks = renderMarkdownBlocks(text, opts);
   const prevBlocks = blockStateMap.get(element);
+  const prevBlockCount = prevBlocks ? prevBlocks.length : 0;
 
   // Incremental block reconciliation: keep completed upper DOM blocks intact so text selection
   // on finished code blocks survives streaming updates and layout/GC thrashing is minimized!
@@ -304,6 +306,7 @@ export function renderRichMessage(element, text, opts = {}) {
         }
       }
       blockStateMap.set(element, nextBlocks);
+      notifyStreamRendered(element, { prevBlockCount });
       return;
     }
   }
@@ -311,4 +314,5 @@ export function renderRichMessage(element, text, opts = {}) {
   element.innerHTML = nextBlocks.join('');
   bindStickerFallbacks(element);
   blockStateMap.set(element, nextBlocks);
+  notifyStreamRendered(element, { prevBlockCount });
 }

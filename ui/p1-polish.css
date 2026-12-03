@@ -5,7 +5,8 @@
 .dimension-toast-host {
   position: fixed;
   left: 50%;
-  bottom: 96px;
+  top: 56px;
+  bottom: auto;
   z-index: 12001;
   transform: translateX(-50%);
   display: flex;
@@ -67,8 +68,8 @@
 }
 .dimension-toast-close:hover { background: var(--color-menu-hover); color: var(--color-ink); }
 .dimension-toast-close:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
-@keyframes dimensionToastIn { from { opacity: 0; transform: translateY(8px) scale(0.98); } to { opacity: 1; transform: none; } }
-@keyframes dimensionToastOut { to { opacity: 0; transform: translateY(4px) scale(0.98); } }
+@keyframes dimensionToastIn { from { opacity: 0; transform: translateY(-8px) scale(0.98); } to { opacity: 1; transform: none; } }
+@keyframes dimensionToastOut { to { opacity: 0; transform: translateY(-6px) scale(0.98); } }
 /* 旧的单条提示容器已被统一 toast 取代 */
 #paperHint, #messageActionNotice { display: none !important; }
 
@@ -197,7 +198,12 @@ dialog > .hub-back-btn, .modal > .hub-back-btn { margin: 14px 0 4px 18px !import
 
 /* ───────── 键位秘籍：收窄弹窗，键位与说明紧凑对齐 ───────── */
 .modal.keyboard-help-modal { width: min(560px, calc(100vw - 32px)); max-width: min(560px, calc(100vw - 32px)); }
-.keyboard-help-modal .keyboard-help-list > div { grid-template-columns: minmax(150px, max-content) 1fr; column-gap: 18px; align-items: center; }
+.keyboard-help-modal .keyboard-help-list { grid-template-columns: fit-content(48%) 1fr; column-gap: 18px; }
+.keyboard-help-modal .keyboard-help-list > div { grid-template-columns: subgrid; column-gap: 18px; align-items: center; }
+@media (max-width: 720px) {
+  .keyboard-help-modal .keyboard-help-list,
+  .keyboard-help-modal .keyboard-help-list > div { grid-template-columns: 1fr; }
+}
 
 /* ───────── 设置：界面动效分段选择 / 跟随系统时标出生效主题 ───────── */
 .cs-motion { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--color-hairline); }
@@ -232,6 +238,7 @@ dialog > .hub-back-btn, .modal > .hub-back-btn { margin: 14px 0 4px 18px !import
   font-size: 11px;
   line-height: 18px;
 }
+html[lang="en"] .cs-theme-card.is-auto::after { content: "Auto"; }
 
 /* 界面动效「精简」：关掉装饰性循环动画（头像待机漂浮、星轨、欢迎页光晕与星屑、印章呼吸），保留加载与状态提示 */
 html[data-motion="lite"] :is(.dimension-bot.is-idle *, .atelier-wordmark-float, .atelier-wordmark-halo, [class*="mote"], .paper-seal, .paper-seal *) {

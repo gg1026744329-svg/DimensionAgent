@@ -108,6 +108,7 @@ int wmain(int argc, wchar_t **argv) {
         active_server.store(&server, std::memory_order_release);
         SetConsoleCtrlHandler(signal_handler, TRUE);
         server.start();
+        app.set_server_port(server.port());
         std::cout << dimension::Json(dimension::Json::Object{{"ready", true},
                                                              {"port", int(server.port())},
                                                              {"phase", 3},

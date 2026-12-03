@@ -245,6 +245,29 @@ void solo_cli_before_model(const std::filesystem::path& root) {
     CHECK(failed.at("error").as_string() == "Provider unavailable, no delivery.");
 }
 
+void reviewed_cli_text(const std::filesystem::path& root) {
+    auto callbacks = base_callbacks();
+    callbacks.passthrough_cli = [](const auto&) { return true; };
+    callbacks.tools = [](const auto&) {
+        return std::vector<ModelTool>{{"dispatch_native_cli", "CLI", Json::Object{{"type","object"}}}};
+    };
+    std::atomic<int> api_calls = 0;
+    callbacks.model = [&](const auto&, const auto&, const auto&, ModelChunk, auto) {
+        ++api_calls; return text_reply("unexpected API rewrite");
+    };
+    const std::string raw = "  first line\n\n    sample()\n";
+    callbacks.execute_tool = [&](const ToolCall&, const auto&, auto) {
+        return ToolExecution{Json(Json::Object{{"response",raw}}).dump(),false,{},{},"exit=0"};
+    };
+    RunService service(root, callbacks);
+    const auto id = service.submit("bot", "", "  first  ", "raw-start", false, {}, {}, true).run_id;
+    CHECK(settled(service,id).at("response").as_string() == raw);
+    service.resume(id, "raw-resume", "  second\n  ");
+    CHECK(settled(service,id).at("response").as_string() == raw);
+    CHECK(service.cli_input(id,2,true) == "  second\n  ");
+    CHECK(api_calls == 0);
+}
+
 void cli_receipt_delivery(const std::filesystem::path& root) {
     auto callbacks = base_callbacks();
     callbacks.direct_cli = [](const auto&) { return true; };
@@ -286,6 +309,90 @@ void cli_receipt_delivery(const std::filesystem::path& root) {
     service.resume(id, "continue", "Continue");
     CHECK(status(settled(service, id)) == "interrupted");
     CHECK(dispatches == 7);
+}
+
+void work_progress_survives_restart_and_compaction(const std::filesystem::path& root) {
+    RunOptions options;
+    options.enable_progress_tools = true;
+    options.enable_parallel_readonly_tools = true;
+    options.auto_bind_verified_receipts = true;
+    options.lazy_terminal_hydration = true;
+    const ToolCall first{"note-one", "work_save_progress", R"({"completed":"first","next":"inspect"})"};
+    const ToolCall latest{"note-two", "work_save_progress",
+        R"({"completed":"inspection finished","next":"rerun checks","evidenceCallIds":["read"]})"};
+    const auto read_note = [](std::string id) { return ToolCall{std::move(id), "work_read_progress", "{}"}; };
+    auto callbacks = base_callbacks();
+    // Even a host classifying everything as read-only must not execute run-local tools in its parallel executor.
+    callbacks.is_read_only_tool = [](auto) { return true; };
+    callbacks.execute_tool = [](const auto& call, const auto&, auto) {
+        CHECK(call.name == "read_artifact");
+        return ToolExecution{"inspected fixture", false, {}, {"artifact:test"}, "read-back passed"};
+    };
+    int step = 0;
+    callbacks.model = [&](const auto&, const auto& messages, const auto& tools, ModelChunk, auto) {
+        CHECK(std::any_of(tools.begin(), tools.end(), [](const auto& t) { return t.name == "work_read_progress"; }));
+        switch (++step) {
+        case 1: return tool_reply({{"read", "read_artifact", "{}"}, first, latest});
+        case 2: return tool_reply({first, {"bad-note", "work_save_progress",
+            R"({"completed":"wrong","next":"none","evidenceCallIds":["other-run-receipt"]})"}});
+        case 3:
+            CHECK(Json::parse(messages.back().content).at("error").as_bool());
+            return tool_reply({{"forged-finish", "task_finish", R"({"summary":"finished","evidenceCallIds":["note-two"]})"}});
+        default:
+            CHECK(Json::parse(messages.back().content).at("error").as_bool());
+            throw std::runtime_error("fixture stops the first attempt");
+        }
+    };
+    std::string id;
+    {
+        RunService service(root, callbacks, options);
+        id = service.submit("bot", "", "create artifact", "first").run_id;
+        CHECK(status(settled(service, id)) == "failed" && step == 4);
+    }
+    step = 0;
+    int summaries = 0;
+    callbacks.compaction_limits = [](const auto&, const auto&) {
+        WorkCompactionLimits limits; limits.context_tokens = 32768; limits.output_tokens = 8192;
+        limits.buffer_tokens = 8192; limits.summary_output_tokens = 2048; return limits;
+    };
+    callbacks.compaction_model = [&](const auto&, const auto&, const auto&, ModelChunk, auto) {
+        ++summaries; return text_reply("Earlier checks ran."); // Deliberately omits the saved note.
+    };
+    callbacks.model = [&](const auto&, const auto& messages, const auto&, ModelChunk, auto) {
+        assert_pairs(messages);
+        if (++step <= 3) {
+            auto reply = tool_reply({{"check-" + std::to_string(step), "read_artifact", "{}"}});
+            reply.text.assign(28000, static_cast<char>('a' + step)); return reply;
+        }
+        if (step == 4) {
+            CHECK(summaries > 0);
+            CHECK(std::none_of(messages.begin(), messages.end(), [](const auto& m) {
+                return std::any_of(m.tool_calls.begin(), m.tool_calls.end(), [](const auto& c) { return c.name == "work_save_progress"; });
+            }));
+            return tool_reply({read_note("restored")});
+        }
+        const auto receipt = Json::parse(messages.back().content);
+        const auto& meta = receipt.at("metadata");
+        CHECK(meta.at("savedCallId").as_string() == "note-two" && meta.at("attempt").as_number() == 1);
+        CHECK(meta.at("progress").dump() == Json::parse(latest.arguments).dump());
+        CHECK(receipt.at("verification").as_string().empty() && receipt.at("artifacts").as_array().empty());
+        return tool_reply({{"finish", "task_finish", R"({"summary":"verified","evidenceCallIds":["check-3"]})"}});
+    };
+    {
+        RunService service(root, callbacks, options);
+        CHECK(service.resume(id, "resume", "continue").attempt == 2);
+        auto final = settled(service, id);
+        CHECK(status(final) == "completed" && step == 5);
+    }
+    step = 0;
+    callbacks.model = [&](const auto&, const auto& messages, const auto&, ModelChunk, auto) {
+        if (++step == 1) return tool_reply({read_note("empty")});
+        CHECK(Json::parse(messages.back().content).at("metadata").at("progress").is_null());
+        return text_reply("Claim based only on my own notes");
+    };
+    RunService service(root, callbacks, options);
+    auto separate = service.submit("bot", "", "inspect the result", "another");
+    CHECK(status(settled(service, separate.run_id)) == "failed" && step == 2);
 }
 
 void resume_does_not_replay_success(const std::filesystem::path& root) {
@@ -1541,12 +1648,14 @@ int main(int argc, char** argv) {
         const std::filesystem::path root = std::filesystem::path(argv[1]) /
             ("runs-" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()));
         std::filesystem::create_directories(root);
+        reviewed_cli_text(root / "reviewed-cli");
         solo_cli_before_model(root / "solo-cli");
         cli_receipt_delivery(root / "cli-receipt-delivery");
         steering_and_idempotency(root / "steering");
         cancel_blocks_returned_tools(root / "cancel-model");
         cancel_during_tool_batch(root / "cancel-tool");
         resume_does_not_replay_success(root / "resume");
+        work_progress_survives_restart_and_compaction(root / "work-progress");
         repeat_completed_execution(root / "repeat-build", "success");
         repeat_completed_execution(root / "repeat-exit7", "exit7");
         repeat_completed_execution(root / "repeat-timeout", "timeout");
@@ -1588,6 +1697,56 @@ int main(int argc, char** argv) {
         provider_context_telemetry(root / "chat-context-reported", true);
         provider_context_telemetry(root / "chat-context-unknown", false);
         blueprint_routing_bind_and_execute(root / "blueprint-routing");
+        // Discussion-phase read-only diagnostic probe & pre-execute WorkBlocked state
+        {
+            auto callbacks = base_callbacks();
+            std::atomic<int> calls = 0;
+            std::atomic<int> probes = 0;
+            callbacks.is_read_only_tool = [](std::string_view n) { return n == "win_host_inspect"; };
+            callbacks.discussion_tools = [](const RunExecutionContext&) {
+                return std::vector<ModelTool>{
+                    {"win_host_inspect", "structured windows readonly probe", Json::Object{{"type", "object"}}},
+                    {"dangerous_write", "must be filtered out", Json::Object{{"type", "object"}}}
+                };
+            };
+            callbacks.execute_tool = [&](const ToolCall& call, const RunExecutionContext&, std::stop_token) {
+                CHECK(call.name == "win_host_inspect");
+                ++probes;
+                return ToolExecution{"{\"ok\":true,\"target\":\"v2rayN\",\"capabilities\":{\"windowsGuiControl\":false}}", false};
+            };
+            callbacks.model = [&](const ModelConfig&, const std::vector<ModelMessage>& msgs, const std::vector<ModelTool>& offered, ModelChunk, std::stop_token) {
+                // Only read-only probe may be offered during discussion
+                CHECK(offered.size() == 1 && offered.front().name == "win_host_inspect");
+                if (++calls == 1) {
+                    return tool_reply({{"probe-1", "win_host_inspect", "{\"target\":\"v2rayN\"}"}});
+                }
+                bool saw_tool_result = false;
+                for (const auto& m : msgs) if (m.role == "tool" && m.content.find("v2rayN") != std::string::npos) saw_tool_result = true;
+                CHECK(saw_tool_result);
+                return text_reply("已通过只读探针查到 v2rayN 状态；当前无 Windows GUI 控制能力，无法代点真连接延迟按钮。");
+            };
+            RunService svc(root / "discussion-probe", callbacks);
+            const auto sub = svc.submit("bot", "", "v2rayN 真连接延迟全红，直接在 Win 上看看", "probe-req-1", false, {}, {}, true);
+            const auto settled_run = settled(svc, sub.run_id);
+            CHECK(status(settled_run) == "completed");
+            CHECK(probes.load() == 1);
+            CHECK(settled_run.at("response").as_string().find("无法代点") != std::string::npos);
+        }
+        {
+            auto callbacks = base_callbacks();
+            callbacks.pre_execute_validate = [](const RunExecutionContext&, const Json&) {
+                throw WorkBlocked("锁定的 Windows 路线当前不可用，等待切换工位", "waiting_workspace_switch");
+            };
+            callbacks.model = [](const auto&, const auto&, const auto&, ModelChunk, std::stop_token) -> ModelReply {
+                throw std::runtime_error("model must not be called when pre_execute_validate blocks");
+            };
+            RunService svc(root / "pre-execute-blocked", callbacks);
+            const auto sub = svc.submit("bot", "", "直接做，不用先出计划：修复配置", "blocked-req-1", false, {}, {}, true);
+            const auto settled_run = settled(svc, sub.run_id);
+            CHECK(status(settled_run) == "blocked");
+            CHECK(settled_run.at("planPhase").as_string() == "waiting_workspace_switch");
+            CHECK(settled_run.at("error").as_string().find("等待切换工位") != std::string::npos);
+        }
         std::cout << "runs tests passed (injected models/tools, private conversation export, repeatable completed builds, real worker threads and crash recovery)\n";
         return 0;
     } catch (const std::exception& error) {

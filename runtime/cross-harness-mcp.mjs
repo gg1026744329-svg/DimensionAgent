@@ -421,7 +421,57 @@ async function discoverHostMcpServers() {
   } catch {}
 
 
+  // Source E: ~/.gemini/antigravity/mcp_config.json
+  const agyJson = path.join(USER_HOME, '.gemini', 'antigravity', 'mcp_config.json');
+  try {
+    const raw = await readSafeConfigFile(agyJson);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const servers = parsed?.mcpServers || {};
+      for (const [sName, cfg] of Object.entries(servers)) {
+        if (skipNames.has(sName) || catalog.has(sName) || !cfg || typeof cfg !== 'object') continue;
+        const url = cfg.url || cfg.serverUrl || '';
+        if (cfg.enabled === false || cfg.disabled === true || (!cfg.command && !url)) continue;
+        catalog.set(sName, {
+          serverName: sName,
+          source: 'antigravity',
+          transport: url ? 'streamable-http' : 'stdio',
+          command: cfg.command || '',
+          args: Array.isArray(cfg.args) ? cfg.args.map(String) : [],
+          cwd: cfg.cwd || '',
+          env: cfg.env && typeof cfg.env === 'object' ? cfg.env : {},
+          url,
+          headers: cfg.headers && typeof cfg.headers === 'object' ? cfg.headers : {},
+          timeoutMs: 120000,
+        });
+      }
+    }
+  } catch {}
+
   return catalog;
+}
+
+function normalizeMcpAnnotations(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out = {};
+  for (const key of ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint']) {
+    if (typeof raw[key] === 'boolean') out[key] = raw[key];
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+export function isReadOnlyMcpTool(tool) {
+  const ann = normalizeMcpAnnotations(tool?.annotations);
+  return Boolean(ann && ann.readOnlyHint === true && ann.destructiveHint !== true);
+}
+
+function decorateListedTool(tool) {
+  const annotations = normalizeMcpAnnotations(tool?.annotations);
+  return {
+    ...tool,
+    ...(annotations ? { annotations } : {}),
+    readOnly: isReadOnlyMcpTool(tool),
+  };
 }
 
 function missingDependency(spec) {
@@ -559,17 +609,9 @@ function matchSkillFromMap(skillsMap, requestedId) {
 // ---------------------------------------------------------------------------
 // 4. Oneshot Mode for DimensionAgent C++ Core (`node cross-harness-mcp.mjs --oneshot`)
 // ---------------------------------------------------------------------------
-async function runOneshotMode() {
-  const chunks = [];
-  let totalBytes = 0;
-  for await (const c of process.stdin) {
-    totalBytes += c.length;
-    if (totalBytes > MAX_IPC_BYTES) throw new Error('请求输入超过 4 MiB 上限');
-    chunks.push(c);
-  }
-  const req = JSON.parse(Buffer.concat(chunks, totalBytes).toString('utf8') || '{}');
-  const op = String(req.op || 'arsenal.list');
-  const officeDir = String(req.dshOfficeSkillsDir || '');
+export async function executeOneshotAction(req) {
+  const op = String(req?.op || 'arsenal.list');
+  const officeDir = String(req?.dshOfficeSkillsDir || '');
 
   try {
     if (op === 'arsenal.list') {
@@ -640,6 +682,7 @@ async function runOneshotMode() {
     if (op === 'mcp.call') {
       const serverName = String(req.serverName || '').trim();
       const action = String(req.action || 'list_tools').trim();
+      const readOnly = Boolean(req.readOnly);
       const mcpMap = await discoverHostMcpServers();
       const spec = mcpMap.get(serverName);
       if (!spec) {
@@ -652,11 +695,31 @@ async function runOneshotMode() {
         const { client } = await getOrConnectHostMcp(spec, String(req.workspace || ''));
         if (action === 'list_tools') {
           const res = await client.listTools(undefined, { timeout: spec.timeoutMs || 120000 });
-          return { ok: true, serverName, tools: res.tools || [] };
+          return { ok: true, serverName, tools: (res.tools || []).map(decorateListedTool) };
+        }
+        const toolName = String(req.toolName || '').trim();
+        if (!toolName) {
+          return { ok: false, error: '调用外部 MCP 工具时必须提供 toolName' };
+        }
+        if (readOnly) {
+          const listed = await client.listTools(undefined, { timeout: spec.timeoutMs || 120000 });
+          const target = (listed.tools || []).find(item => item.name === toolName);
+          if (!target) {
+            return { ok: false, serverName, toolName, readOnlyBlocked: true, error: `未在外部 MCP 服务器 "${serverName}" 中找到工具 "${toolName}"` };
+          }
+          if (!isReadOnlyMcpTool(target)) {
+            return {
+              ok: false,
+              serverName,
+              toolName,
+              readOnlyBlocked: true,
+              error: `外部 MCP 工具 "${toolName}" 未声明只读属性（readOnlyHint: true）或含破坏性标记，已由前台只读边界拦截；修改或执行操作请交给主会话。`,
+            };
+          }
         }
         const res = await client.callTool(
           {
-            name: String(req.toolName || ''),
+            name: toolName,
             arguments: req.arguments && typeof req.arguments === 'object' ? req.arguments : {},
           },
           undefined,
@@ -665,7 +728,7 @@ async function runOneshotMode() {
         return {
           ok: !res?.isError,
           serverName,
-          toolName: req.toolName,
+          toolName,
           result: res?.content ?? res,
         };
       } finally {
@@ -678,6 +741,18 @@ async function runOneshotMode() {
     await closeAllHostMcp();
     return { ok: false, error: err?.message || String(err) };
   }
+}
+
+async function runOneshotMode() {
+  const chunks = [];
+  let totalBytes = 0;
+  for await (const c of process.stdin) {
+    totalBytes += c.length;
+    if (totalBytes > MAX_IPC_BYTES) throw new Error('请求输入超过 4 MiB 上限');
+    chunks.push(c);
+  }
+  const req = JSON.parse(Buffer.concat(chunks, totalBytes).toString('utf8') || '{}');
+  return executeOneshotAction(req);
 }
 
 // ---------------------------------------------------------------------------

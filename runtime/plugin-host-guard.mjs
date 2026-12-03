@@ -262,13 +262,13 @@ async function delegate(request) {
   const input = clone(request);
   delete input.pluginHost;
   for (const key of ['scope', 'approvedPermissions', 'permissionFingerprint', 'botId', 'runId', 'runCreatedAt']) {
-    if (!request.action.startsWith('adaptation.')) delete input[key];
+    if (!request.action.startsWith('adaptation.') && !(request.action === 'tools.call' && key === 'runId')) delete input[key];
   }
   if (['tools.list', 'skill.list'].includes(request.action)) {
     for (const key of Object.keys(input)) if (!['action', 'dataDir'].includes(key)) delete input[key];
   }
   if (request.action === 'tools.call') {
-    for (const key of Object.keys(input)) if (!['action', 'dataDir', 'name', 'args', 'workspace'].includes(key)) delete input[key];
+    for (const key of Object.keys(input)) if (!['action', 'dataDir', 'name', 'args', 'workspace', 'runId'].includes(key)) delete input[key];
   }
   if (request.action === 'skill.read') {
     for (const key of Object.keys(input)) if (!['action', 'dataDir', 'pluginId', 'skillId'].includes(key)) delete input[key];
@@ -419,7 +419,7 @@ function ensureConfirmation(request, record) {
 function ensureAuth(record) {
   if (record?.auth && !['not-required', 'connected'].includes(record.auth.state)) throw new GuardError('AUTH_REQUIRED', '插件尚未完成登录；登录与启用是两个独立步骤');
 }
-function runView(state, request, record, available, kind) {
+function runView(state, request, record, available, kind, catalog) {
   if (!request.runId) return available;
   const runId = validId(request.runId, 'Work 任务');
   if (request.runCreatedAt && !Number.isFinite(Date.parse(request.runCreatedAt))) throw new GuardError('RUN_SCOPE', 'Work 任务创建时间无效');
@@ -431,11 +431,19 @@ function runView(state, request, record, available, kind) {
   const scope = selectScope(record, request);
   if (!scope) return [];
   let grant = run.plugins[id];
+  const grantedBeforeRun = !scope.confirmedAt || Date.parse(scope.confirmedAt) <= Date.parse(run.createdAt);
   if (!grant) {
-    if (scope.confirmedAt && Date.parse(scope.confirmedAt) > Date.parse(run.createdAt)) return [];
-    grant = run.plugins[id] = { fingerprint: record.fingerprint, tools: kind === 'tools' ? available.map(item => item.name) : [], skills: kind === 'skills' ? available.map(item => item.skillId) : [] };
+    if (!grantedBeforeRun) return [];
+    grant = run.plugins[id] = { fingerprint: record.fingerprint };
   }
   if (grant.fingerprint !== record.fingerprint) throw new GuardError('RUN_PERMISSION_SNAPSHOT', '旧 Work 任务保留原权限快照，不会自动获得新权限；请新建任务');
+  if (!grant.catalogComplete && grantedBeforeRun) {
+    // The host freezes tool names at enable time and keys each installed package by content.
+    // Older snapshots recorded only the first requested category. Keep nonempty lists intact.
+    if (!grant.tools?.length) grant.tools = catalog.tools.filter(tool => tool.pluginId === id).map(tool => tool.name);
+    if (!grant.skills?.length) grant.skills = array(catalog.plugins.find(p => pluginIdOf(p) === id)?.skills).map(skill => skill.id);
+    grant.catalogComplete = true;
+  }
   if (kind === 'tools') return available.filter(item => grant.tools.includes(item.name));
   return available.filter(item => grant.skills.includes(item.skillId));
 }
@@ -456,14 +464,14 @@ function groupByPluginId(items) {
   return grouped;
 }
 
-function collectScopedItems(state, request, items, kind) {
+function collectScopedItems(state, request, items, kind, catalog) {
   const byPlugin = groupByPluginId(items);
   const visible = [];
   for (const [pluginId, available] of byPlugin.entries()) {
     const record = state.plugins[pluginId];
     if (!record || !selectScope({ ...record, id: pluginId }, request)) continue;
     try {
-      visible.push(...runView(state, request, { ...record, id: pluginId }, available, kind));
+      visible.push(...runView(state, request, { ...record, id: pluginId }, available, kind, catalog));
     } catch (error) {
       if (error.code !== 'RUN_PERMISSION_SNAPSHOT') throw error;
     }
@@ -635,7 +643,7 @@ async function guardedRead(request) {
         if (record) record.toolNames = [...new Set([...(record.toolNames || []), tool.name])];
       }
       if (action === 'tools.list') {
-        const visible = collectScopedItems(state, request, tools, 'tools');
+        const visible = collectScopedItems(state, request, tools, 'tools', { tools, plugins });
         await writeState(dataDir, state, baselineJson);
         return { response: { ...sanitize(catalog), tools: visible.map(tool => sanitize(tool)) } };
       }
@@ -651,28 +659,32 @@ async function guardedRead(request) {
       ensureAuth(record);
       if (!selectScope({ ...record, id: tool.pluginId }, request)) throw new GuardError('PLUGIN_SCOPE_DENIED', '插件未授权给当前 Bot 或 Work 范围');
       const available = tools.filter(item => item.pluginId === tool.pluginId);
-      const visible = runView(state, request, { ...record, id: tool.pluginId }, available, 'tools');
+      const visible = runView(state, request, { ...record, id: tool.pluginId }, available, 'tools', { tools, plugins });
       if (!visible.some(item => item.name === tool.name)) throw new GuardError('RUN_PERMISSION_SNAPSHOT', '旧 Work 任务不自动获得后授予的插件或权限');
+      if (request.readOnly && tool.readOnly !== true) throw new GuardError('READ_ONLY_DENIED', '该插件工具未声明只读属性（readOnlyHint: true），已由前台只读边界拦截；修改或执行操作请交给主会话。');
       await writeState(dataDir, state, baselineJson);
-      return { dispatch: { action: 'tools.call', dataDir, pluginHost: request.pluginHost, name: request.name, args: request.args, workspace: request.workspace } };
+      return { dispatch: { action: 'tools.call', dataDir, pluginHost: request.pluginHost, name: request.name, args: request.args, workspace: request.workspace, runId: request.runId, ...(request.readOnly ? { readOnly: true } : {}) } };
     });
     return outcome.dispatch ? sanitize(await delegate(outcome.dispatch)) : outcome.response;
   }
   if (action === 'skill.list' || action === 'skill.read') {
-    const [response, plugins] = await Promise.all([
+    const [response, plugins, tools] = await Promise.all([
       delegate({ action: 'skill.list', dataDir, pluginHost: request.pluginHost }), rawPlugins(request),
+      request.runId ? delegate({ action: 'tools.list', dataDir, pluginHost: request.pluginHost }) : { ok: true, tools: [] },
     ]);
     if (!response.ok) return sanitize(response);
+    if (!tools.ok) return sanitize(tools);
     const skills = array(response.skills);
     const outcome = await stateTransaction(dataDir, async (state, baselineJson) => {
       syncPlugins(state, plugins);
-      const visible = collectScopedItems(state, request, skills, 'skills');
+      const visible = collectScopedItems(state, request, skills, 'skills', { tools: array(tools.tools), plugins });
       if (action === 'skill.list') {
         await writeState(dataDir, state, baselineJson);
         return { response: { ...sanitize(response), skills: visible.map(skill => sanitize(skill)) } };
       }
       const selected = visible.find(skill => skill.pluginId === request.pluginId && skill.skillId === request.skillId);
       if (!selected) throw new GuardError(state.plugins[request.pluginId] ? 'PLUGIN_SCOPE_DENIED' : 'PLUGIN_NOT_INSTALLED', '当前范围不能读取此插件 Skill');
+      await writeState(dataDir, state, baselineJson);
       await writeState(dataDir, state, baselineJson);
       return { dispatch: { action: 'skill.read', dataDir, pluginHost: request.pluginHost, pluginId: request.pluginId, skillId: request.skillId } };
     });

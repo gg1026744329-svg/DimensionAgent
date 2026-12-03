@@ -1,0 +1,3052 @@
+/*
+ * Work 输入框上沿 / 可自由拖拽停靠单只「趴框探头 / 拉出 64×80 完整全身」Q 版豆豆眼像素桌宠
+ * 与 5 主题自然融合的极简黑白双侧对话浮窗模块（含主会话同款 A/B/C/D 选项卡片与一键书写提示词）
+ * 零外部模块依赖，纯原生 ESM，彻底零系统彩色 Emoji。
+ *
+ * 导出：
+ *   createWorkPetCompanion({ hostEl, getRunId, getBots, getActiveBotId, apiFetch, onIntervened, onBotChange, onDraftPrompt })
+ *   -> { renderPets, setBotId, getSelectedBotId, setRunId, open, close, toggle, isOpen, destroy }
+ */
+
+import { createPetPromptDirector } from './work-pet-prompt-fx.js';
+import { createPetReview, petRequestError } from './work-pet-review.js';
+import { createPetDetailView } from './work-pet-detail.js';
+
+const EMPTY_RUN_KEY = '__empty__';
+const PET_DOCK_STORAGE_KEY = 'dimension.workPet.dock.v1';
+const DRAG_THRESHOLD_PX = 5;
+const EDGE_SNAP_DISTANCE_PX = 44;
+const PET_COMPACT_W = 64;
+const PET_COMPACT_H = 48;
+const PET_FULL_W = 68;
+const PET_FULL_H = 84;
+const PET_EDGE_PAD_X = 14;
+const PET_DEFAULT_RIGHT_PX = 26;
+
+const PORTRAIT_SIZE = 64;
+const SHEET_FRAME_W = 64;
+const SHEET_FRAME_H = 80;
+const SHEET_FRAME_COUNT = 10;
+
+const BUILTIN_SPRITE_KEYS = new Set([
+  'claude',
+  'deepseek',
+  'gemini',
+  'glm',
+  'gpt',
+  'grok',
+  'kimi',
+  'qwen',
+]);
+
+/* ── 1. 单色像素风 Inline SVG 图标库（彻底杜绝任何廉价彩色系统 Emoji） ── */
+
+function pixelSvg(viewBox, w, h, body, cls = 'wpet-px-icon') {
+  return (
+    `<svg class="${cls}" viewBox="${viewBox}" width="${w}" height="${h}" ` +
+    'fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false">' +
+    body +
+    '</svg>'
+  );
+}
+
+const MOOD_ICONS = Object.freeze({
+  // 10×10 像素单音符（joy）
+  note: pixelSvg(
+    '0 0 10 10', 10, 10,
+    '<rect x="5" y="1" width="1" height="6"/>' +
+    '<rect x="6" y="1" width="3" height="2"/>' +
+    '<rect x="2" y="6" width="4" height="3"/>' +
+    '<rect x="3" y="5" width="2" height="1"/>'
+  ),
+  // 10×10 像素双音符（jump）
+  notes: pixelSvg(
+    '0 0 10 10', 10, 10,
+    '<rect x="3" y="1" width="6" height="2"/>' +
+    '<rect x="3" y="3" width="1" height="4"/>' +
+    '<rect x="8" y="3" width="1" height="4"/>' +
+    '<rect x="1" y="6" width="3" height="3"/>' +
+    '<rect x="6" y="6" width="3" height="3"/>'
+  ),
+  // 10×10 像素四角星芒（wink）
+  sparkle: pixelSvg(
+    '0 0 10 10', 10, 10,
+    '<rect x="4" y="1" width="2" height="8"/>' +
+    '<rect x="1" y="4" width="8" height="2"/>' +
+    '<rect x="3" y="3" width="4" height="4"/>'
+  ),
+  // 10×10 像素问号（ponder 空闲）
+  question: pixelSvg(
+    '0 0 10 10', 10, 10,
+    '<rect x="3" y="1" width="4" height="1"/>' +
+    '<rect x="2" y="2" width="2" height="1"/>' +
+    '<rect x="6" y="2" width="2" height="2"/>' +
+    '<rect x="5" y="4" width="2" height="1"/>' +
+    '<rect x="4" y="5" width="2" height="2"/>' +
+    '<rect x="4" y="8" width="2" height="2"/>'
+  ),
+  // 12×10 像素省略号（ponder 思考等待）
+  ellipsis: pixelSvg(
+    '0 0 12 10', 12, 10,
+    '<rect x="1" y="4" width="2" height="2"/>' +
+    '<rect x="5" y="4" width="2" height="2"/>' +
+    '<rect x="9" y="4" width="2" height="2"/>'
+  ),
+  // 12×10 像素 zZ（sleepy）
+  zzz: pixelSvg(
+    '0 0 12 10', 12, 10,
+    '<rect x="1" y="5" width="4" height="1"/>' +
+    '<rect x="3" y="6" width="1" height="1"/>' +
+    '<rect x="2" y="7" width="1" height="1"/>' +
+    '<rect x="1" y="8" width="4" height="1"/>' +
+    '<rect x="6" y="1" width="5" height="1"/>' +
+    '<rect x="9" y="2" width="1" height="1"/>' +
+    '<rect x="8" y="3" width="1" height="1"/>' +
+    '<rect x="7" y="4" width="1" height="1"/>' +
+    '<rect x="6" y="5" width="5" height="1"/>'
+  ),
+  // 10×10 像素爱心（shy）
+  heart: pixelSvg(
+    '0 0 10 10', 10, 10,
+    '<rect x="2" y="2" width="2" height="1"/>' +
+    '<rect x="6" y="2" width="2" height="1"/>' +
+    '<rect x="1" y="3" width="8" height="2"/>' +
+    '<rect x="2" y="5" width="6" height="1"/>' +
+    '<rect x="3" y="6" width="4" height="1"/>' +
+    '<rect x="4" y="7" width="2" height="1"/>'
+  ),
+  // 10×10 像素星标（star）
+  star: pixelSvg(
+    '0 0 10 10', 10, 10,
+    '<rect x="4" y="1" width="2" height="2"/>' +
+    '<rect x="1" y="3" width="8" height="2"/>' +
+    '<rect x="2" y="5" width="6" height="1"/>' +
+    '<rect x="3" y="6" width="4" height="1"/>' +
+    '<rect x="2" y="7" width="2" height="2"/>' +
+    '<rect x="6" y="7" width="2" height="2"/>'
+  ),
+  // 10×10 像素感叹号（proud）
+  bang: pixelSvg(
+    '0 0 10 10', 10, 10,
+    '<rect x="4" y="1" width="2" height="5"/>' +
+    '<rect x="4" y="7" width="2" height="2"/>'
+  ),
+  // 12×10 像素 Hi（wave）
+  wave: pixelSvg(
+    '0 0 12 10', 12, 10,
+    '<rect x="1" y="2" width="2" height="6"/>' +
+    '<rect x="3" y="4" width="2" height="2"/>' +
+    '<rect x="5" y="2" width="2" height="6"/>' +
+    '<rect x="9" y="2" width="2" height="1"/>' +
+    '<rect x="9" y="4" width="2" height="4"/>'
+  ),
+});
+
+// 浮窗内单色操作图标
+const INTERVENE_BOLT_SVG =
+  '<svg class="wpet-ui-icon" viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' +
+  '<path d="M7.9 1.6 3.2 7.8h3.7l-.8 4.6 4.7-6.2H7.1l.8-4.6Z"/>' +
+  '</svg>';
+
+const DRAFT_ARROW_DOWN_SVG =
+  '<svg class="wpet-ui-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' +
+  '<path d="M8 3.25v9.5M4.5 9.25 8 12.75l3.5-3.5"/>' +
+  '</svg>';
+
+const DRAFT_SPINNER_SVG =
+  '<svg class="wpet-ui-icon wpet-draft-spinner" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true" focusable="false">' +
+  '<circle cx="8" cy="8" r="5.25" stroke-opacity="0.24"/>' +
+  '<path d="M8 2.75a5.25 5.25 0 0 1 5.25 5.25"/>' +
+  '</svg>';
+
+const SYNC_CHECK_SVG =
+  '<svg class="wpet-ui-icon" viewBox="0 0 14 14" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' +
+  '<path d="M2.8 7.3 5.7 10.2 11.4 4.1"/>' +
+  '</svg>';
+
+const SEND_ARROW_SVG =
+  '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' +
+  '<path d="M8 12.5V3.5"/><path d="M4.25 7.25 8 3.5l3.75 3.75"/>' +
+  '</svg>';
+
+/* ── 2. 心情/状态表（严格对应 640×80 精灵表 10 帧横排索引 0..9 + 单色像素 SVG） ── */
+
+const MOOD_TABLE = Object.freeze({
+  idle:   { key: 'idle',   frame: 0, icon: '',         cls: 'mood-idle' },
+  joy:    { key: 'joy',    frame: 1, icon: 'note',     cls: 'mood-joy' },
+  wink:   { key: 'wink',   frame: 2, icon: 'sparkle',  cls: 'mood-wink' },
+  ponder: { key: 'ponder', frame: 3, icon: 'question', cls: 'mood-ponder' },
+  sleepy: { key: 'sleepy', frame: 4, icon: 'zzz',      cls: 'mood-sleepy' },
+  shy:    { key: 'shy',    frame: 5, icon: 'heart',    cls: 'mood-shy' },
+  star:   { key: 'star',   frame: 6, icon: 'star',     cls: 'mood-star' },
+  proud:  { key: 'proud',  frame: 7, icon: 'bang',     cls: 'mood-proud' },
+  wave:   { key: 'wave',   frame: 8, icon: 'wave',     cls: 'mood-wave' },
+  jump:   { key: 'jump',   frame: 9, icon: 'notes',    cls: 'mood-jump' },
+});
+
+const MOOD_CLASSES = Object.values(MOOD_TABLE).map(m => m.cls);
+
+const IDLE_MOODS_COMPACT = [
+  'idle', 'idle',
+  'joy', 'wink', 'ponder', 'sleepy', 'shy', 'star', 'proud', 'wave',
+];
+const IDLE_MOODS_PULLED = [
+  'idle',
+  'joy', 'wink', 'ponder', 'sleepy', 'shy', 'star', 'proud', 'wave', 'jump',
+];
+const WELCOME_MOODS = ['wave', 'jump', 'star', 'joy', 'proud'];
+const REPLY_MOODS = [
+  { mood: 'joy',  icon: 'note' },
+  { mood: 'star', icon: 'sparkle' },
+  { mood: 'wave', icon: 'notes' },
+  { mood: 'star', icon: 'star' },
+];
+const HOVER_MOODS = ['wink', 'wave'];
+
+const IDLE_INTERVAL_MIN_MS = 4500;
+const IDLE_INTERVAL_MAX_MS = 8500;
+const BADGE_DEFAULT_DURATION_MS = 2600;
+
+function pickRandom(list, exclude = '') {
+  if (!Array.isArray(list) || !list.length) return '';
+  if (list.length === 1) return list[0];
+  const filtered = exclude ? list.filter(item => item !== exclude) : list;
+  const pool = filtered.length ? filtered : list;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+/* ── 3. 64×64 像素头像 / 640×80 全身精灵表映射 + 自定义角色合成 ── */
+
+const SPRITE_BASE_URL = new URL('./pet-sprites/', import.meta.url);
+
+// 兜底可爱 Q 版像素小头（18×16 逻辑像素，用于无头像自定义角色或离线回退）
+const FALLBACK_HEAD_GRID = [
+  '.......oo.........',
+  '......oaoo........',
+  '.....oooooo.......',
+  '...oohhhhhhoo.....',
+  '..ohhhhhhhhhho....',
+  '.ohbbbbbbbbbbho...',
+  '.obbbbbbhhbbbbo...',
+  '.obbssbbbbssbbo...',
+  '.obssessssessbo...',
+  '.obssessssessbo...',
+  '.obsfssssssfsbo...',
+  '.obssssssssssbo...',
+  '..obsssmmsssbo....',
+  '..obbssssssbbo....',
+  '...oobssssboo.....',
+  '....oooooooo......',
+];
+
+const FALLBACK_THEMES = [
+  { h: '#F2A98E', b: '#D97757', a: '#F59E0B', cloth: '#D97757', clothHi: '#F3B49B', clothLo: '#A34E34', trim: '#FFF5EB' },
+  { h: '#93C5FD', b: '#3B82F6', a: '#38BDF8', cloth: '#3B82F6', clothHi: '#93C5FD', clothLo: '#1D4ED8', trim: '#EFF6FF' },
+  { h: '#DDD6FE', b: '#8B5CF6', a: '#FDE047', cloth: '#7C3AED', clothHi: '#C4B5FD', clothLo: '#5B21B6', trim: '#F5F3FF' },
+  { h: '#A7F3D0', b: '#10B981', a: '#FBBF24', cloth: '#059669', clothHi: '#6EE7B7', clothLo: '#047857', trim: '#ECFDF5' },
+  { h: '#FBCFE8', b: '#EC4899', a: '#FDE68A', cloth: '#DB2777', clothHi: '#F9A8D4', clothLo: '#9D174D', trim: '#FDF2F8' },
+];
+
+const fallbackPackCache = new Map();
+const customPackCache = new Map();
+const customPackInflight = new Map();
+
+function hashString(str) {
+  let h = 2166136261;
+  const s = String(str || '');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function resolveBuiltinSpriteKey(bot) {
+  const id = String(bot?.id || '').trim().toLowerCase();
+  const name = String(bot?.name || '').trim().toLowerCase();
+  const stripped = id.startsWith('ai-') ? id.slice(3) : id;
+  if (BUILTIN_SPRITE_KEYS.has(stripped)) return stripped;
+  if (id.includes('deepseek') || name.includes('deepseek') || name.includes('蓝鲸') || name.includes('深度求索')) {
+    return 'deepseek';
+  }
+  if (id.includes('claude') || name.includes('claude') || name.includes('克劳德') || name.includes('大小姐')) {
+    return 'claude';
+  }
+  if (id.includes('gpt') || id.includes('openai') || name.includes('gpt') || name.includes('龙娘')) {
+    return 'gpt';
+  }
+  if (id.includes('gemini') || name.includes('gemini') || name.includes('猫娘') || name.includes('双子')) {
+    return 'gemini';
+  }
+  if (id.includes('glm') || id.includes('zhipu') || name.includes('智谱') || name.includes('狐')) {
+    return 'glm';
+  }
+  if (id.includes('kimi') || id.includes('moonshot') || name.includes('kimi') || name.includes('棱镜') || name.includes('月之暗面')) {
+    return 'kimi';
+  }
+  if (id.includes('qwen') || name.includes('qwen') || name.includes('千问') || name.includes('通义')) {
+    return 'qwen';
+  }
+  if (id.includes('grok') || id.includes('xai') || name.includes('grok') || name.includes('战斧') || name.includes('哥特') || name.includes('恶魔')) {
+    return 'grok';
+  }
+  return '';
+}
+
+function getBuiltinPortraitUrl(spriteKey) {
+  return new URL(`${spriteKey}.png`, SPRITE_BASE_URL).href;
+}
+
+function getBuiltinSheetUrl(spriteKey) {
+  return new URL(`${spriteKey}-sheet.png`, SPRITE_BASE_URL).href;
+}
+
+function resolveCustomAvatarUrl(bot) {
+  if (!bot || typeof bot !== 'object') return '';
+  const direct = String(bot.avatarUrl || bot.avatar_url || '').trim();
+  if (direct) return direct;
+  if (typeof bot.avatar === 'string' && bot.avatar.trim()) {
+    return bot.avatar.trim();
+  }
+  if (bot.hasAvatar && bot.id) {
+    const rev = bot.avatarRevision ? `?v=${encodeURIComponent(String(bot.avatarRevision))}` : '';
+    return `/api/dimension/bots/${encodeURIComponent(String(bot.id))}/avatar${rev}`;
+  }
+  return '';
+}
+
+function clampByte(n) {
+  return Math.max(0, Math.min(255, Math.round(n)));
+}
+
+function rgbHex(r, g, b) {
+  return `#${clampByte(r).toString(16).padStart(2, '0')}${clampByte(g).toString(16).padStart(2, '0')}${clampByte(b).toString(16).padStart(2, '0')}`;
+}
+
+function mixRgb(r, g, b, tr, tg, tb, t) {
+  return rgbHex(
+    r + (tr - r) * t,
+    g + (tg - g) * t,
+    b + (tb - b) * t
+  );
+}
+
+function extractOutfitPalette(imgData, fallbackTheme) {
+  if (!imgData?.data?.length) return fallbackTheme;
+  const d = imgData.data;
+  let rSum = 0;
+  let gSum = 0;
+  let bSum = 0;
+  let wSum = 0;
+
+  for (let i = 0; i < d.length; i += 4) {
+    const a = d[i + 3];
+    if (a < 200) continue;
+    const r = d[i];
+    const g = d[i + 1];
+    const b = d[i + 2];
+    const maxC = Math.max(r, g, b);
+    const minC = Math.min(r, g, b);
+    const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+    const lum = (r * 0.299 + g * 0.587 + b * 0.114) / 255;
+    if (lum < 0.14 || lum > 0.92) continue;
+    const weight = 0.25 + sat * 2.5;
+    rSum += r * weight;
+    gSum += g * weight;
+    bSum += b * weight;
+    wSum += weight;
+  }
+
+  if (wSum < 8) return fallbackTheme;
+  const mr = rSum / wSum;
+  const mg = gSum / wSum;
+  const mb = bSum / wSum;
+
+  return {
+    ...fallbackTheme,
+    cloth: rgbHex(mr, mg, mb),
+    clothHi: mixRgb(mr, mg, mb, 255, 255, 255, 0.42),
+    clothLo: mixRgb(mr, mg, mb, 28, 20, 24, 0.36),
+    trim: mixRgb(mr, mg, mb, 255, 252, 248, 0.86),
+    a: mixRgb(mr, mg, mb, 255, 224, 102, 0.55),
+  };
+}
+
+// 在 64×80 画布指定偏移处绘制配套 Q 版像素小身子躯干层（底部基线贴齐 y=80）
+function drawPixelChibiTorso64(ctx, ox, oy, frameIdx, theme) {
+  const outline = '#3E2B26';
+  const shoe = '#4A3631';
+  const sock = '#FFF8F3';
+
+  const px = (x, y, w, h, color) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(ox + x, oy + y, w, h);
+  };
+
+  const isJump = frameIdx === 9;
+  const legLift = isJump ? 4 : 0;
+  const drawLeg = (lx, ly) => {
+    px(lx, ly, 8, 10, outline);
+    px(lx + 1, ly, 6, 5, sock);
+    px(lx + 1, ly + 5, 6, 4, shoe);
+    px(lx + 2, ly + 5, 4, 1, theme.clothHi);
+  };
+
+  if (isJump) {
+    drawLeg(21, 66 - legLift);
+    drawLeg(35, 65 - legLift);
+  } else if (frameIdx === 8 || frameIdx === 1) {
+    drawLeg(22, 70);
+    drawLeg(34, 69);
+  } else {
+    drawLeg(22, 70);
+    drawLeg(34, 70);
+  }
+
+  const bodyY = isJump ? 43 : 46;
+  px(21, bodyY, 22, 5, outline);
+  px(19, bodyY + 5, 26, 8, outline);
+  px(17, bodyY + 13, 30, 9, outline);
+  px(15, bodyY + 20, 34, 5, outline);
+
+  px(22, bodyY + 1, 20, 4, theme.trim);
+  px(20, bodyY + 5, 24, 8, theme.cloth);
+  px(18, bodyY + 13, 28, 8, theme.cloth);
+  px(16, bodyY + 20, 32, 4, theme.clothLo);
+
+  // 领结 / 胸针与高光百褶
+  px(28, bodyY + 3, 8, 4, outline);
+  px(29, bodyY + 4, 6, 2, theme.a);
+  px(31, bodyY + 3, 2, 4, theme.clothHi);
+  px(18, bodyY + 21, 28, 2, theme.trim);
+  px(22, bodyY + 14, 2, 6, theme.clothHi);
+  px(31, bodyY + 14, 2, 6, theme.clothHi);
+  px(40, bodyY + 14, 2, 6, theme.clothHi);
+  px(20, bodyY + 12, 24, 2, theme.clothLo);
+  px(29, bodyY + 12, 6, 2, theme.a);
+
+  const drawSleeve = (sx, sy, w, h) => {
+    px(sx, sy, w, h, outline);
+    px(sx + 1, sy + 1, Math.max(1, w - 2), Math.max(1, h - 2), theme.clothHi);
+  };
+
+  if (frameIdx === 1 || frameIdx === 6 || frameIdx === 9) {
+    drawSleeve(13, bodyY + 1, 8, 8);
+    drawSleeve(43, bodyY + 1, 8, 8);
+  } else if (frameIdx === 2 || frameIdx === 8) {
+    drawSleeve(14, bodyY + 5, 7, 9);
+    drawSleeve(43, bodyY, 8, 8);
+  } else if (frameIdx === 3) {
+    drawSleeve(15, bodyY + 5, 7, 9);
+    drawSleeve(39, bodyY + 3, 8, 8);
+  } else if (frameIdx === 5) {
+    drawSleeve(16, bodyY + 3, 7, 8);
+    drawSleeve(41, bodyY + 3, 7, 8);
+  } else if (frameIdx === 7) {
+    drawSleeve(13, bodyY + 5, 8, 8);
+    drawSleeve(43, bodyY + 5, 8, 8);
+  } else if (frameIdx === 4) {
+    drawSleeve(15, bodyY + 6, 7, 9);
+    drawSleeve(42, bodyY + 6, 7, 9);
+  } else {
+    drawSleeve(14, bodyY + 5, 7, 9);
+    drawSleeve(43, bodyY + 5, 7, 9);
+  }
+}
+
+function drawCustomHeadMoodAccent64(ctx, ox, oy, frameIdx) {
+  const px = (x, y, w, h, color) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(ox + x, oy + y, w, h);
+  };
+  if (frameIdx === 5 || frameIdx === 1) {
+    px(19, 36, 5, 2, 'rgba(251, 113, 133, 0.72)');
+    px(40, 36, 5, 2, 'rgba(251, 113, 133, 0.72)');
+  } else if (frameIdx === 6) {
+    px(50, 12, 2, 6, '#FACC15');
+    px(48, 14, 6, 2, '#FACC15');
+    px(50, 14, 2, 2, '#FFFBEB');
+  } else if (frameIdx === 4) {
+    px(45, 33, 5, 5, 'rgba(255, 255, 255, 0.85)');
+    px(46, 34, 3, 3, 'rgba(186, 230, 253, 0.9)');
+  }
+}
+
+function buildCustomPackFromHeadCanvas(headCanvas, theme) {
+  // 1) 平时 64×64 像素小头像（顶部留 2px 安全边距，底部对齐边框）
+  const portraitCanvas = document.createElement('canvas');
+  portraitCanvas.width = PORTRAIT_SIZE;
+  portraitCanvas.height = PORTRAIT_SIZE;
+  const pctx = portraitCanvas.getContext('2d');
+  let portraitUrl = '';
+  if (pctx) {
+    pctx.imageSmoothingEnabled = false;
+    const drawW = 56;
+    const drawH = Math.min(58, Math.round((headCanvas.height / headCanvas.width) * drawW));
+    const px = Math.floor((PORTRAIT_SIZE - drawW) / 2);
+    const py = PORTRAIT_SIZE - drawH;
+    // 在底部略画领口肩部，让平时扒框构图与官方 64×64 头像一致
+    pctx.fillStyle = '#3E2B26';
+    pctx.fillRect(14, 52, 36, 12);
+    pctx.fillStyle = theme.cloth;
+    pctx.fillRect(16, 54, 32, 10);
+    pctx.fillStyle = theme.trim;
+    pctx.fillRect(22, 54, 20, 4);
+    pctx.fillStyle = theme.a;
+    pctx.fillRect(29, 57, 6, 4);
+    pctx.drawImage(headCanvas, px, Math.max(2, py - 4), drawW, drawH);
+    portraitUrl = portraitCanvas.toDataURL('image/png');
+  }
+
+  // 2) 拉出 640×80（10 帧 × 64×80）完整全身像素精灵表
+  const sheetCanvas = document.createElement('canvas');
+  sheetCanvas.width = SHEET_FRAME_W * SHEET_FRAME_COUNT;
+  sheetCanvas.height = SHEET_FRAME_H;
+  const sctx = sheetCanvas.getContext('2d');
+  let sheetUrl = '';
+  if (sctx) {
+    sctx.imageSmoothingEnabled = false;
+    const headW = 44;
+    const headH = Math.round((headCanvas.height / headCanvas.width) * headW);
+    const headX = Math.floor((SHEET_FRAME_W - headW) / 2);
+
+    for (let i = 0; i < SHEET_FRAME_COUNT; i++) {
+      const ox = i * SHEET_FRAME_W;
+      const headLift = i === 9 ? -3 : (i === 4 ? 1 : 0);
+      drawPixelChibiTorso64(sctx, ox, 0, i, theme);
+      sctx.drawImage(headCanvas, ox + headX, 5 + headLift, headW, headH);
+      drawCustomHeadMoodAccent64(sctx, ox, headLift, i);
+    }
+    sheetUrl = sheetCanvas.toDataURL('image/png');
+  }
+
+  return { portraitUrl, sheetUrl };
+}
+
+function getFallbackPack(bot) {
+  const themeIdx = hashString(bot?.id || bot?.name || 'pet') % FALLBACK_THEMES.length;
+  const cached = fallbackPackCache.get(themeIdx);
+  if (cached) return cached;
+
+  const theme = FALLBACK_THEMES[themeIdx];
+  const palette = {
+    o: '#4A332D',
+    h: theme.h,
+    b: theme.b,
+    a: theme.a,
+    s: '#FDE4D2',
+    e: '#2D2020',
+    f: '#FDA4AF',
+    m: '#C87C6A',
+  };
+
+  let pack = { portraitUrl: '', sheetUrl: '' };
+  try {
+    const headCanvas = document.createElement('canvas');
+    headCanvas.width = 36;
+    headCanvas.height = 32;
+    const hctx = headCanvas.getContext('2d');
+    if (hctx) {
+      hctx.imageSmoothingEnabled = false;
+      for (let y = 0; y < FALLBACK_HEAD_GRID.length; y++) {
+        const row = FALLBACK_HEAD_GRID[y];
+        for (let x = 0; x < row.length; x++) {
+          const col = palette[row[x]];
+          if (!col) continue;
+          hctx.fillStyle = col;
+          hctx.fillRect(x * 2, y * 2, 2, 2);
+        }
+      }
+      pack = buildCustomPackFromHeadCanvas(headCanvas, theme);
+    }
+  } catch {}
+
+  if (pack.portraitUrl || pack.sheetUrl) {
+    fallbackPackCache.set(themeIdx, pack);
+  }
+  return pack;
+}
+
+function buildCustomAvatarPack(avatarUrl, bot) {
+  const cleanUrl = String(avatarUrl || '').trim();
+  if (!cleanUrl) return Promise.resolve(null);
+  const cacheKey = `${cleanUrl}\u0000${hashString(bot?.id || bot?.name || '') % FALLBACK_THEMES.length}`;
+  if (customPackCache.has(cacheKey)) {
+    return Promise.resolve(customPackCache.get(cacheKey));
+  }
+  if (customPackInflight.has(cacheKey)) {
+    return customPackInflight.get(cacheKey);
+  }
+
+  const fallbackTheme = FALLBACK_THEMES[hashString(bot?.id || bot?.name || 'pet') % FALLBACK_THEMES.length];
+
+  const job = new Promise(resolve => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.decoding = 'async';
+
+    const finish = pack => {
+      customPackInflight.delete(cacheKey);
+      if (pack && (pack.portraitUrl || pack.sheetUrl)) {
+        customPackCache.set(cacheKey, pack);
+      }
+      resolve(pack || null);
+    };
+
+    img.onload = () => {
+      try {
+        const sw = img.naturalWidth || img.width;
+        const sh = img.naturalHeight || img.height;
+        if (!sw || !sh) {
+          finish(null);
+          return;
+        }
+
+        const headSize = 44;
+        const headCanvas = document.createElement('canvas');
+        headCanvas.width = headSize;
+        headCanvas.height = headSize;
+        const ctx = headCanvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) {
+          finish(null);
+          return;
+        }
+
+        const side = Math.min(sw, sh);
+        const sx = Math.floor((sw - side) / 2);
+        const sy = Math.floor(Math.max(0, (sh - side) * 0.16));
+
+        ctx.clearRect(0, 0, headSize, headSize);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'medium';
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, headSize, headSize);
+
+        const imgData = ctx.getImageData(0, 0, headSize, headSize);
+        const d = imgData.data;
+
+        const alphaAt = (x, y) => d[(y * headSize + x) * 4 + 3];
+        const hasTransparency =
+          alphaAt(0, 0) < 32 &&
+          alphaAt(headSize - 1, 0) < 32 &&
+          alphaAt(0, headSize - 1) < 32;
+
+        if (hasTransparency) {
+          for (let i = 0; i < d.length; i += 4) {
+            if (d[i + 3] < 120) {
+              d[i] = d[i + 1] = d[i + 2] = d[i + 3] = 0;
+            } else {
+              d[i + 3] = 255;
+            }
+          }
+        } else {
+          const cx = (headSize - 1) / 2;
+          const cy = (headSize - 1) / 2;
+          const rx = headSize * 0.48;
+          const ry = headSize * 0.46;
+          for (let y = 0; y < headSize; y++) {
+            for (let x = 0; x < headSize; x++) {
+              const idx = (y * headSize + x) * 4;
+              const nx = (x - cx) / rx;
+              const ny = (y - cy) / ry;
+              const dist = Math.hypot(nx, ny);
+              if (dist > 1.0) {
+                d[idx] = d[idx + 1] = d[idx + 2] = d[idx + 3] = 0;
+              } else if (dist > 0.91) {
+                d[idx] = 62;
+                d[idx + 1] = 43;
+                d[idx + 2] = 38;
+                d[idx + 3] = 255;
+              } else {
+                d[idx + 3] = 255;
+              }
+            }
+          }
+        }
+
+        ctx.putImageData(imgData, 0, 0);
+        const theme = extractOutfitPalette(imgData, fallbackTheme);
+        finish(buildCustomPackFromHeadCanvas(headCanvas, theme));
+      } catch {
+        finish(null);
+      }
+    };
+
+    img.onerror = () => finish(null);
+    img.src = cleanUrl;
+  });
+
+  customPackInflight.set(cacheKey, job);
+  return job;
+}
+
+/* ── 4. 轻量 XSS 安全文本格式化与 A/B/C/D 选项卡片解析 ── */
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, ch => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  }[ch]));
+}
+
+function safeHttpUrl(raw) {
+  const trimmed = String(raw || '').trim();
+  return /^https?:\/\/[^\s<>"'`]+$/i.test(trimmed) ? trimmed : '';
+}
+
+function formatAssistantHtml(rawText) {
+  const normalized = String(rawText ?? '').replace(/\r\n?/g, '\n').trim();
+  if (!normalized) return '';
+  const tokens = [];
+  const stash = html => {
+    const key = `\u0000WPET${tokens.length}\u0000`;
+    tokens.push(html);
+    return key;
+  };
+
+  let text = normalized.replace(/`([^`\n]+)`/g, (_, code) =>
+    stash(`<code class="wpet-inline-code">${escapeHtml(code)}</code>`)
+  );
+
+  text = text.replace(/\[([^\]\n]{1,160})\]\((https?:\/\/[^\s)\n]+)\)/gi, (full, label, url) => {
+    const clean = safeHttpUrl(url);
+    if (!clean) return full;
+    return stash(`<a class="wpet-link" href="${escapeHtml(clean)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`);
+  });
+
+  text = text.replace(/(^|[\s(（])(https?:\/\/[^\s<>"')）]+)/gi, (full, prefix, url) => {
+    const clean = safeHttpUrl(url);
+    if (!clean) return full;
+    return `${prefix}${stash(`<a class="wpet-link" href="${escapeHtml(clean)}" target="_blank" rel="noopener noreferrer">${escapeHtml(clean)}</a>`)}`;
+  });
+
+  let safe = escapeHtml(text);
+  safe = safe.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+
+  return safe.replace(/\u0000WPET(\d+)\u0000/g, (_, idx) => tokens[Number(idx)] ?? '');
+}
+
+const CHOICE_LETTERS = 'ABCDEFGHIJKLMNOP';
+
+function normalizeChoiceOptions(rawOptions) {
+  if (!Array.isArray(rawOptions)) return [];
+  const out = [];
+  for (let i = 0; i < rawOptions.length && out.length < 8; i++) {
+    const item = rawOptions[i];
+    if (typeof item === 'string') {
+      const label = item.trim();
+      if (!label) continue;
+      const letter = CHOICE_LETTERS[out.length] || String(out.length + 1);
+      out.push({ key: letter, label, description: '', value: `${letter}. ${label}` });
+      continue;
+    }
+    if (item && typeof item === 'object') {
+      const label = String(item.label ?? item.text ?? item.title ?? item.value ?? '').trim();
+      if (!label) continue;
+      const rawKey = String(item.key ?? item.letter ?? '').trim().toUpperCase();
+      const letter = /^[A-Z0-9]{1,2}$/.test(rawKey)
+        ? rawKey
+        : (CHOICE_LETTERS[out.length] || String(out.length + 1));
+      const description = String(item.description ?? item.hint ?? item.detail ?? '').trim();
+      const value = String(item.value ?? `${letter}. ${label}`).trim();
+      out.push({ key: letter, label, description, value });
+    }
+  }
+  return out;
+}
+
+function normalizeStructuredChoice(msg) {
+  if (!msg || typeof msg !== 'object') return null;
+  const src = (msg.choice && typeof msg.choice === 'object' && !Array.isArray(msg.choice))
+    ? msg.choice
+    : null;
+  const rawOptions = src
+    ? (src.options || src.choices || src.items)
+    : (Array.isArray(msg.choices) ? msg.choices : (Array.isArray(msg.options) ? msg.options : null));
+  const options = normalizeChoiceOptions(rawOptions);
+  if (options.length < 2) return null;
+
+  const title = String(src?.title ?? src?.question ?? msg.choiceTitle ?? msg.question ?? '').trim();
+  const multiSelect = Boolean(
+    src?.multiSelect ?? src?.multiple ?? src?.multi ?? msg.multiSelect ?? msg.multiple
+  );
+  const subtitle = String(src?.subtitle ?? src?.hint ?? '').trim()
+    || (multiSelect ? '选择所有适用项' : '选择一项');
+
+  return { title, subtitle, multiSelect, options };
+}
+
+function stripInlineMarkdown(s) {
+  return String(s || '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .trim();
+}
+
+// 自动识别助手回复末尾清晰的 A/B/C/D 或 1/2/3/4 选项列表并提取为交互式选项卡片
+function parseChoiceBlockFromText(rawText) {
+  const text = String(rawText || '').replace(/\r\n?/g, '\n').trim();
+  if (!text || text.includes('```')) return null;
+
+  const lines = text.split('\n');
+  let end = lines.length - 1;
+  while (end >= 0 && !lines[end].trim()) end--;
+  if (end < 1) return null;
+
+  // 忽略末尾类似「请回复对应字母/数字即可」的短补充行，向下搜寻选项块
+  let trailingNote = '';
+  const tailPromptRe = /^(?:请?(?:直接)?(?:回复|选择|输入|告诉|选|点击).{0,26}|回复\s*[A-H1-8].{0,20})$/i;
+  if (tailPromptRe.test(lines[end].trim()) && lines[end].trim().length <= 34) {
+    trailingNote = lines[end].trim();
+    end--;
+    while (end >= 0 && !lines[end].trim()) end--;
+  }
+
+  const letterRe = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:\[([A-H])\]|\(([A-H])\)|（([A-H])）|([A-H])[.、)）:：])(?:\*\*)?\s+(.+)$/;
+  const digitRe = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:\[([1-8])\]|\(([1-8])\)|（([1-8])）|([1-8])[.、)）:：])(?:\*\*)?\s+(.+)$/;
+
+  const matchLine = (line, mode) => {
+    const m = (mode === 'letter' ? letterRe : digitRe).exec(line);
+    if (!m) return null;
+    const token = m[1] || m[2] || m[3] || m[4] || '';
+    const body = stripInlineMarkdown(m[5] || '');
+    if (!token || !body) return null;
+    return { token, body };
+  };
+
+  let mode = '';
+  if (matchLine(lines[end], 'letter')) {
+    mode = 'letter';
+  } else if (matchLine(lines[end], 'digit')) {
+    mode = 'digit';
+  } else {
+    return null;
+  }
+
+  const collected = [];
+  let start = end;
+  for (let i = end; i >= 0; i--) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) {
+      if (collected.length > 0 && i > 0 && matchLine(lines[i - 1], mode)) {
+        continue;
+      }
+      break;
+    }
+    const matched = matchLine(lines[i], mode);
+    if (!matched) break;
+    collected.unshift(matched);
+    start = i;
+  }
+
+  if (collected.length < 2 || collected.length > 8) return null;
+
+  // 校验序号连续递增（A,B,C... 或 1,2,3...），避免误匹配零散文本
+  for (let i = 0; i < collected.length; i++) {
+    const expected = mode === 'letter' ? CHOICE_LETTERS[i] : String(i + 1);
+    if (collected[i].token.toUpperCase() !== expected) {
+      return null;
+    }
+  }
+
+  // 选项文案需简洁可读（排除长段落文章列表）
+  if (collected.some(item => item.body.length > 140)) return null;
+
+  const beforeLines = lines.slice(0, start);
+  while (beforeLines.length && !beforeLines[beforeLines.length - 1].trim()) {
+    beforeLines.pop();
+  }
+  const beforeText = beforeLines.join('\n').trim();
+  const promptContext = `${beforeText}\n${trailingNote}`;
+
+  // 数字序号需配合明确选择/提问语义，防止普通步骤列表被误转为选项卡
+  if (mode === 'digit') {
+    const choiceIntentRe = /[?？]|选择|选哪|哪[个种项条套]|方案|选项|回复|想要|倾向|偏好|优先|采用|适用|多选|单选/;
+    if (!choiceIntentRe.test(promptContext)) {
+      return null;
+    }
+  }
+
+  // 分离正文与卡片粗体标题
+  let bodyText = '';
+  let title = '';
+  if (beforeLines.length > 0) {
+    const lastBefore = stripInlineMarkdown(beforeLines[beforeLines.length - 1]);
+    if (lastBefore.length <= 90) {
+      title = lastBefore.replace(/[:：]\s*$/, '');
+      bodyText = beforeLines.slice(0, -1).join('\n').trim();
+    } else {
+      bodyText = beforeText;
+    }
+  }
+
+  const multiSelect = /多选|多项|所有适用|可多选|可以多选|同时选|任选多项|select all/i.test(promptContext);
+  const subtitle = multiSelect ? '选择所有适用项' : '选择一项';
+
+  const options = collected.map((item, idx) => {
+    const letter = CHOICE_LETTERS[idx] || String(idx + 1);
+    return {
+      key: letter,
+      label: item.body,
+      description: '',
+      value: `${letter}. ${item.body}`,
+    };
+  });
+
+  return {
+    bodyText,
+    choice: { title, subtitle, multiSelect, options },
+  };
+}
+
+/* ── 5. 消息清洗：保留双人对话气泡、结构化/自动识别选项卡片与干预状态 ── */
+
+function normalizeDisplayMessages(rawList) {
+  const list = Array.isArray(rawList) ? rawList : [];
+  const out = [];
+
+  for (let i = 0; i < list.length; i++) {
+    const msg = list[i];
+    if (!msg || typeof msg !== 'object') continue;
+    const role = String(msg.role || '').trim().toLowerCase();
+
+    if (role === 'user') {
+      const text = String(msg.text ?? msg.content ?? '').trim();
+      if (!text) continue;
+      out.push({
+        id: msg.id || `u-${i}`,
+        role: 'user',
+        text,
+      });
+      continue;
+    }
+
+    if (role === 'assistant') {
+      const rawInv = msg.intervention && typeof msg.intervention === 'object' ? msg.intervention : null;
+      const directive = rawInv ? String(rawInv.directive || '').trim() : '';
+      const summary = rawInv ? String(rawInv.summary || '').trim() : '';
+      let text = String(msg.text ?? msg.reply ?? msg.content ?? '').trim() || summary;
+      let choice = normalizeStructuredChoice(msg);
+
+      if (!choice && text) {
+        const parsed = parseChoiceBlockFromText(text);
+        if (parsed) {
+          text = parsed.bodyText;
+          choice = parsed.choice;
+        }
+      } else if (choice && !choice.title && text && text.length <= 80 && !text.includes('\n')) {
+        choice = { ...choice, title: stripInlineMarkdown(text).replace(/[:：]\s*$/, '') };
+        text = '';
+      }
+
+      if (!text && !directive && !choice) continue;
+
+      let intervention = null;
+      if (directive) {
+        let applied = Boolean(rawInv.applied || msg.applied);
+        if (!applied) {
+          for (let j = i + 1; j < list.length; j++) {
+            const later = list[j];
+            if (!later || typeof later !== 'object') continue;
+            if (String(later.role || '').toLowerCase() === 'intervention') {
+              const laterDir = String(later.directive || '').trim();
+              if (!laterDir || laterDir === directive) {
+                applied = true;
+                break;
+              }
+            }
+          }
+        }
+        intervention = {
+          directive,
+          summary,
+          applied,
+          appliedMode: rawInv.appliedMode || '',
+          _sourceRef: rawInv,
+        };
+      }
+
+      out.push({
+        id: msg.id || `a-${i}`,
+        role: 'assistant',
+        text,
+        choice,
+        intervention,
+      });
+    }
+  }
+
+  return out;
+}
+
+/* ── 6. 主工厂函数 ── */
+
+export function createWorkPetCompanion({
+  hostEl,
+  getRunId,
+  getBots,
+  getActiveBotId,
+  apiFetch,
+  onIntervened,
+  onBotChange,
+  onDraftPrompt,
+  getComposerScope,
+  getWorkBot,
+} = {}) {
+  if (!hostEl) {
+    return {
+      renderPets() {},
+      setBotId() {},
+      getSelectedBotId: () => '',
+      setRunId() {},
+      open() {},
+      close() {},
+      toggle() {},
+      isOpen: () => false,
+      playPromptAnimation: async () => false,
+      getPromptFxState: () => ({ phase: 'idle' }),
+      destroy() {},
+    };
+  }
+
+  try {
+    const computed = window.getComputedStyle?.(hostEl);
+    if (computed && computed.position === 'static') {
+      hostEl.style.position = 'relative';
+    }
+  } catch {}
+
+  let destroyed = false;
+  let popoverOpen = false;
+  let explicitRunId = '';
+  let selectedBotId = '';
+  let lastSeenActiveBotId = '';
+  let userPickedBot = false;
+  let fetchSeq = 0;
+  let sendingKey = '';
+  let arrowRaf = 0;
+  let openRaf = 0;
+  let scrollRaf = 0;
+  let swapTimer = 0;
+  let moodTimer = 0;
+  let badgeTimer = 0;
+  let hoverLeaveTimer = 0;
+  let avatarReqSeq = 0;
+  let lastRenderedBotKey = '';
+  let currentMoodKey = 'idle';
+  let isPointerInside = false;
+  let layoutObserver = null;
+  let settleTimer = 0;
+  let landingTimer = 0;
+  let tiltDecayTimer = 0;
+  let suppressClickTimer = 0;
+  let suppressNextClick = false;
+
+  // 停靠状态：edge（吸附聊天框上沿，ratio=null 为默认右上角）或 free（自由悬浮停靠，归一化相对坐标）
+  let dockState = loadDockState();
+  const dragState = {
+    active: false,
+    dragging: false,
+    pointerId: -1,
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    lastTime: 0,
+    grabOffsetX: PET_FULL_W / 2,
+    grabOffsetY: 24,
+    currentLeft: 0,
+    currentTop: 0,
+    smoothedVx: 0,
+  };
+
+  function clampNumber(val, min, max) {
+    if (max < min) return min;
+    return Math.min(max, Math.max(min, val));
+  }
+
+  function loadDockState() {
+    try {
+      const raw = window.localStorage?.getItem(PET_DOCK_STORAGE_KEY);
+      if (!raw) return { mode: 'edge', ratio: null };
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.mode === 'free') {
+        const xRatio = Number(parsed.xRatio);
+        const yRatio = Number(parsed.yRatio);
+        if (Number.isFinite(xRatio) && Number.isFinite(yRatio)) {
+          return {
+            mode: 'free',
+            xRatio: clampNumber(xRatio, 0, 1),
+            yRatio: clampNumber(yRatio, 0, 1),
+          };
+        }
+      }
+      if (parsed && parsed.mode === 'edge') {
+        if (parsed.ratio === null || parsed.ratio === undefined) {
+          return { mode: 'edge', ratio: null };
+        }
+        const ratio = Number(parsed.ratio);
+        if (Number.isFinite(ratio)) {
+          return { mode: 'edge', ratio: clampNumber(ratio, 0, 1) };
+        }
+      }
+    } catch {}
+    return { mode: 'edge', ratio: null };
+  }
+
+  function saveDockState() {
+    try {
+      window.localStorage?.setItem(PET_DOCK_STORAGE_KEY, JSON.stringify(dockState));
+    } catch {}
+  }
+
+  function clearSettleTimers() {
+    if (settleTimer) {
+      clearTimeout(settleTimer);
+      settleTimer = 0;
+    }
+    if (landingTimer) {
+      clearTimeout(landingTimer);
+      landingTimer = 0;
+    }
+    if (tiltDecayTimer) {
+      clearTimeout(tiltDecayTimer);
+      tiltDecayTimer = 0;
+    }
+  }
+
+  // 按 runId 缓存会话消息与已作答的选项卡片记录
+  const runCache = new Map();
+  const resolvedChoiceState = new Map();
+  const draftResetTimers = new Set();
+  let knownBotEntries = [];
+
+  /* ── 将书写的提示词写入主 Work 输入框 #composerInput ── */
+  function applyDraftedPrompt(promptText, opts = {}) {
+    const clean = String(promptText || '').trim();
+    if (!clean) return false;
+    if (typeof onDraftPrompt === 'function') {
+      try {
+        onDraftPrompt(clean, opts);
+        return true;
+      } catch {}
+    }
+    if (opts?.alreadyTyped) return true;
+    try {
+      const composer = document.getElementById('composerInput');
+      if (composer && 'value' in composer) {
+        composer.value = clean;
+        composer.dispatchEvent(new Event('input', { bubbles: true }));
+        composer.focus({ preventScroll: true });
+        if (typeof composer.setSelectionRange === 'function') {
+          const end = clean.length;
+          composer.setSelectionRange(end, end);
+        }
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+
+  /* ── 兼容 apiFetch 与标准 fetch ── */
+  async function requestJson(path, opts = {}) {
+    if (typeof apiFetch === 'function') {
+      const res = await apiFetch(path, opts);
+      if (res && typeof res.json === 'function' && typeof res.ok === 'boolean') {
+        const text = await res.text();
+        let data = null;
+        try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+        if (!res.ok) {
+          throw new Error(data?.error?.message || data?.error || data?.message || `HTTP ${res.status}`);
+        }
+        return data;
+      }
+      return res;
+    }
+    const res = await fetch(path, {
+      headers: { 'content-type': 'application/json', ...(opts.headers || {}) },
+      ...opts,
+    });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+    if (!res.ok) {
+      throw new Error(data?.error?.message || data?.error || data?.message || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  function resolveRunId(override) {
+    const ov = String(override || '').trim();
+    if (ov) return ov;
+    const live = String(getRunId?.() || '').trim();
+    if (live) return live;
+    return explicitRunId;
+  }
+
+  function cacheKeyFor(runId) {
+    return runId || EMPTY_RUN_KEY;
+  }
+
+  function isCurrentRunBusy() {
+    const rid = resolveRunId();
+    return sendingKey !== '' && sendingKey === cacheKeyFor(rid);
+  }
+
+  function getCachedMessages(runId) {
+    const entry = runCache.get(cacheKeyFor(runId));
+    return Array.isArray(entry?.messages) ? entry.messages : [];
+  }
+
+  function setCachedMessages(runId, messages, botId = '') {
+    const key = cacheKeyFor(runId);
+    const prev = runCache.get(key) || {};
+    runCache.set(key, {
+      botId: botId || prev.botId || selectedBotId || '',
+      messages: Array.isArray(messages) ? messages : [],
+    });
+  }
+
+  function resolveBotEntries(overrideList) {
+    const raw = Array.isArray(overrideList)
+      ? overrideList
+      : (Array.isArray(getBots?.()) ? getBots() : []);
+    const seen = new Set();
+    const cleaned = [];
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const id = String(item.id || '').trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      cleaned.push({
+        id,
+        name: String(item.name || id).trim(),
+        raw: item,
+      });
+    }
+    if (!cleaned.length) {
+      const fallbackId = String(selectedBotId || getActiveBotId?.() || 'ai-deepseek').trim();
+      cleaned.push({ id: fallbackId, name: fallbackId, raw: { id: fallbackId, name: fallbackId } });
+    }
+    return cleaned;
+  }
+
+  function findBotObject(botId) {
+    const cleanId = String(botId || '').trim();
+    if (!cleanId) return null;
+    const rawList = Array.isArray(getBots?.()) ? getBots() : [];
+    const matchedRaw = rawList.find(
+      item => item && typeof item === 'object' && String(item.id || '').trim() === cleanId
+    );
+    if (matchedRaw) return matchedRaw;
+    const matchedEntry = knownBotEntries.find(item => item.id === cleanId);
+    if (matchedEntry) {
+      return matchedEntry.raw || { id: matchedEntry.id, name: matchedEntry.name };
+    }
+    return { id: cleanId, name: cleanId };
+  }
+
+  function notifyBotChange(botId) {
+    const cleanId = String(botId || '').trim();
+    if (!cleanId || typeof onBotChange !== 'function') return;
+    const botObj = findBotObject(cleanId);
+    try {
+      onBotChange(cleanId, botObj);
+    } catch {}
+  }
+
+  function ensureSelectedBotId() {
+    if (selectedBotId && knownBotEntries.some(b => b.id === selectedBotId)) {
+      return selectedBotId;
+    }
+    const activeId = String(getActiveBotId?.() || '').trim();
+    if (activeId && knownBotEntries.some(b => b.id === activeId)) {
+      selectedBotId = activeId;
+      return selectedBotId;
+    }
+    if (selectedBotId) return selectedBotId;
+    selectedBotId = knownBotEntries[0]?.id || activeId || 'ai-deepseek';
+    return selectedBotId;
+  }
+
+  /* ── 创建 DOM（双姿态：平时 64×64 精绘像素头像 + 拉出 64×80 全身精灵表） ── */
+  const perchEl = document.createElement('div');
+  perchEl.className = 'wpet-perch';
+  perchEl.setAttribute('role', 'region');
+  perchEl.setAttribute('aria-label', '工坊像素桌宠');
+
+  const petBtn = document.createElement('button');
+  petBtn.type = 'button';
+  petBtn.className = 'wpet-item wpet-pullup is-active mood-idle';
+  petBtn.setAttribute('aria-pressed', 'false');
+
+  const moodBubbleEl = document.createElement('span');
+  moodBubbleEl.className = 'wpet-mood-bubble wpet-mood-badge';
+  moodBubbleEl.setAttribute('aria-hidden', 'true');
+
+  const stageEl = document.createElement('span');
+  stageEl.className = 'wpet-sprite-stage';
+  stageEl.setAttribute('aria-hidden', 'true');
+
+  const motionEl = document.createElement('span');
+  motionEl.className = 'wpet-sprite-motion';
+
+  const sheetEl = document.createElement('span');
+  sheetEl.className = 'wpet-sprite-sheet';
+  const detailView = createPetDetailView(sheetEl);
+  sheetEl.style.setProperty('--wpet-frame', '0');
+
+  motionEl.append(sheetEl);
+  stageEl.append(motionEl);
+  petBtn.append(moodBubbleEl, stageEl);
+  perchEl.append(petBtn);
+
+  const popoverEl = document.createElement('section');
+  popoverEl.className = 'wpet-popover';
+  popoverEl.setAttribute('role', 'dialog');
+  popoverEl.setAttribute('aria-label', '桌宠对话');
+  popoverEl.hidden = true;
+
+  const messagesEl = document.createElement('div');
+  messagesEl.className = 'wpet-messages';
+  messagesEl.setAttribute('role', 'log');
+  messagesEl.setAttribute('aria-live', 'polite');
+
+  const inputBarEl = document.createElement('div');
+  inputBarEl.className = 'wpet-input-bar';
+
+  const inputEl = document.createElement('textarea');
+  inputEl.className = 'wpet-input';
+  inputEl.rows = 1;
+  inputEl.placeholder = '聊聊想法，点消息右侧箭头生成提示词…';
+  inputEl.autocomplete = 'off';
+  inputEl.setAttribute('aria-label', '向桌宠提问或讨论提示词');
+
+  const sendBtn = document.createElement('button');
+  sendBtn.type = 'button';
+  sendBtn.className = 'wpet-send-btn';
+  sendBtn.setAttribute('aria-label', '发送');
+  sendBtn.disabled = true;
+  sendBtn.innerHTML = SEND_ARROW_SVG;
+
+  inputBarEl.append(inputEl, sendBtn);
+  popoverEl.append(messagesEl, inputBarEl);
+  hostEl.append(perchEl, popoverEl);
+
+  let lastBaseSheetUrl = '';
+  let lastBaseSheetSingle = false;
+
+  const promptDirector = createPetPromptDirector({
+    hostEl,
+    perchEl,
+    petBtn,
+    sheetEl,
+    getSpriteKey: () => resolveBuiltinSpriteKey(findBotObject(ensureSelectedBotId())),
+    onSpriteFrame: index => detailView.setFrame(10 + index),
+    restoreBaseSheet: () => {
+      detailView.setFrame(MOOD_TABLE[currentMoodKey]?.frame || 0);
+      sheetEl.classList.toggle('is-single-fallback', Boolean(lastBaseSheetSingle));
+      sheetEl.style.backgroundImage = lastBaseSheetUrl ? `url("${lastBaseSheetUrl}")` : '';
+    },
+    onMoodRequest: (moodKey, opts = {}) => {
+      if (!destroyed && !dragState.dragging) {
+        applyMood(moodKey, opts);
+        scheduleNextIdleMood();
+      }
+    },
+  });
+
+  /* ── 表情切帧与单色像素 SVG 迷你状态气泡调度 ── */
+  let holdingTranslation = false;
+  const review = createPetReview({
+    perch: perchEl, panel: popoverEl, composer: () => document.getElementById('composerInput'),
+    scope: () => getComposerScope?.() ?? (resolveRunId() || EMPTY_RUN_KEY),
+    runId: () => resolveRunId(), botId: ensureSelectedBotId, request: requestJson, commit: applyDraftedPrompt,
+    pose: active => {
+      holdingTranslation = active;
+      petBtn.classList.toggle('is-presenting-translation', active);
+      if (active) { stopIdleMoodScheduler(); applyMood('proud', { showBadge: false }); }
+      else { applyMood('idle', { showBadge: false }); scheduleNextIdleMood(); }
+    },
+  });
+  async function deliverDraft(ticket, text, token) {
+    if (!review.safe(ticket)) { promptDirector.abort(token); review.park(ticket, text); return false; }
+    const landed = await promptDirector.finishAndDeliver(text, token);
+    if (destroyed) return false;
+    if (landed) return review.deliver(ticket, text);
+    review.park(ticket, text); return false;
+  }
+
+  function hideMoodBadge() {
+    if (badgeTimer) {
+      clearTimeout(badgeTimer);
+      badgeTimer = 0;
+    }
+    moodBubbleEl.classList.remove('is-visible', 'is-persistent');
+  }
+
+  function showMoodBadge(iconKey, { persistent = false, durationMs = BADGE_DEFAULT_DURATION_MS } = {}) {
+    if (destroyed) return;
+    if (badgeTimer) {
+      clearTimeout(badgeTimer);
+      badgeTimer = 0;
+    }
+    const svgHtml = MOOD_ICONS[iconKey] || '';
+    if (!svgHtml) {
+      moodBubbleEl.classList.remove('is-visible', 'is-persistent');
+      return;
+    }
+    moodBubbleEl.innerHTML = svgHtml;
+    moodBubbleEl.dataset.icon = iconKey;
+    moodBubbleEl.classList.remove('is-visible');
+    moodBubbleEl.classList.toggle('is-persistent', Boolean(persistent));
+    void moodBubbleEl.offsetWidth;
+    moodBubbleEl.classList.add('is-visible');
+
+    if (!persistent) {
+      badgeTimer = window.setTimeout(() => {
+        badgeTimer = 0;
+        if (!destroyed) {
+          moodBubbleEl.classList.remove('is-visible');
+        }
+      }, durationMs);
+    }
+  }
+
+  function applyMood(moodKey, { iconOverride, showBadge = true, persistentBadge = false, durationMs = BADGE_DEFAULT_DURATION_MS } = {}) {
+    if (destroyed || (holdingTranslation && moodKey !== 'proud')) return;
+    if (promptDirector.isActing() && !persistentBadge) return;
+    const spec = MOOD_TABLE[moodKey] || MOOD_TABLE.idle;
+    currentMoodKey = spec.key;
+
+    petBtn.dataset.mood = spec.key;
+    sheetEl.style.setProperty('--wpet-frame', String(spec.frame));
+    if (!promptDirector.isActing()) detailView.setFrame(spec.frame);
+
+    petBtn.classList.remove(...MOOD_CLASSES);
+    void motionEl.offsetWidth;
+    petBtn.classList.add(spec.cls);
+
+    const iconKey = iconOverride !== undefined ? iconOverride : spec.icon;
+    if (showBadge && iconKey) {
+      showMoodBadge(iconKey, { persistent: persistentBadge, durationMs });
+    } else if (!persistentBadge) {
+      hideMoodBadge();
+    }
+  }
+
+  function stopIdleMoodScheduler() {
+    if (moodTimer) {
+      clearTimeout(moodTimer);
+      moodTimer = 0;
+    }
+  }
+
+  function scheduleNextIdleMood(delayOverrideMs = 0) {
+    stopIdleMoodScheduler();
+    if (destroyed) return;
+    try {
+      if (document.hidden) return;
+    } catch {}
+
+    const waitMs = delayOverrideMs > 0
+      ? delayOverrideMs
+      : IDLE_INTERVAL_MIN_MS + Math.floor(Math.random() * (IDLE_INTERVAL_MAX_MS - IDLE_INTERVAL_MIN_MS));
+
+    moodTimer = window.setTimeout(() => {
+      moodTimer = 0;
+      if (destroyed) return;
+      try {
+        if (document.hidden) return;
+      } catch {}
+
+      if (dragState.dragging) {
+        scheduleNextIdleMood(2400);
+        return;
+      }
+
+      if (isCurrentRunBusy()) {
+        if (currentMoodKey !== 'ponder') {
+          applyMood('ponder', { iconOverride: 'ellipsis', showBadge: true, persistentBadge: true });
+        }
+        scheduleNextIdleMood();
+        return;
+      }
+
+      if (isPointerInside && !popoverOpen && dockState.mode !== 'free') {
+        scheduleNextIdleMood(3200);
+        return;
+      }
+
+      const pool = (popoverOpen || dockState.mode === 'free') ? IDLE_MOODS_PULLED : IDLE_MOODS_COMPACT;
+      const nextMood = pickRandom(pool, currentMoodKey);
+      const iconOverride = nextMood === 'ponder'
+        ? (Math.random() < 0.65 ? 'question' : 'ellipsis')
+        : undefined;
+      applyMood(nextMood, {
+        iconOverride,
+        showBadge: nextMood !== 'idle',
+        persistentBadge: false,
+        durationMs: BADGE_DEFAULT_DURATION_MS,
+      });
+      scheduleNextIdleMood();
+    }, waitMs);
+  }
+
+  /* ── 安全工作区边界、自由拖拽停靠与浮窗智能自适应定位 ── */
+  function getSafeWorkspaceBounds(petW = PET_FULL_W, petH = PET_FULL_H) {
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+    const shellEl = hostEl.closest?.('.main-shell') || null;
+    const shellRect = shellEl ? shellEl.getBoundingClientRect() : null;
+    const hasShell = Boolean(shellRect && shellRect.width > 120 && shellRect.height > 120);
+
+    const left = Math.max(8, (hasShell ? shellRect.left : 0) + 10);
+    const right = Math.min(vw - 8, (hasShell ? shellRect.right : vw) - 10);
+    let top = Math.max(8, (hasShell ? shellRect.top : 0) + 10);
+    const bottom = Math.min(vh - 8, (hasShell ? shellRect.bottom : vh) - 10);
+
+    // 避开顶栏与窗口按钮，防止桌宠或浮窗压住顶部操作区
+    const topAvoidSelectors = ['#identityBtn', '.topbar .identity', '.topbar', '.window-controls'];
+    for (const sel of topAvoidSelectors) {
+      const el = (shellEl || document).querySelector?.(sel);
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      if (r.height > 0 && r.width > 0 && r.bottom > top && r.bottom < vh * 0.28) {
+        top = Math.max(top, r.bottom + 8);
+      }
+    }
+
+    const minLeft = left;
+    const maxLeft = Math.max(minLeft, right - petW);
+    const minTop = top;
+    const maxTop = Math.max(minTop, bottom - petH);
+    return { left, right, top, bottom, minLeft, maxLeft, minTop, maxTop };
+  }
+
+  function computeEdgeDockTarget(ratio) {
+    const hostRect = hostEl.getBoundingClientRect();
+    const hostW = hostRect.width || 0;
+    const maxSpan = Math.max(0, hostW - PET_COMPACT_W - PET_EDGE_PAD_X * 2);
+    const localLeft = (ratio === null || ratio === undefined)
+      ? Math.max(PET_EDGE_PAD_X, hostW - PET_COMPACT_W - PET_DEFAULT_RIGHT_PX)
+      : (PET_EDGE_PAD_X + clampNumber(ratio, 0, 1) * maxSpan);
+    return {
+      hostRect,
+      localLeft,
+      fixedLeft: hostRect.left + localLeft,
+      fixedTop: hostRect.top - PET_COMPACT_H + 1,
+    };
+  }
+
+  function applyDockPosition() {
+    if (destroyed || dragState.dragging) return;
+    perchEl.classList.remove('is-settling');
+
+    if (dockState.mode === 'free') {
+      const bounds = getSafeWorkspaceBounds(PET_FULL_W, PET_FULL_H);
+      const xSpan = Math.max(0, bounds.maxLeft - bounds.minLeft);
+      const ySpan = Math.max(0, bounds.maxTop - bounds.minTop);
+      const left = bounds.minLeft + clampNumber(dockState.xRatio, 0, 1) * xSpan;
+      const top = bounds.minTop + clampNumber(dockState.yRatio, 0, 1) * ySpan;
+
+      perchEl.classList.add('is-free');
+      perchEl.style.left = `${Math.round(left)}px`;
+      perchEl.style.top = `${Math.round(top)}px`;
+      perchEl.style.right = '';
+      perchEl.style.bottom = '';
+      petBtn.classList.add('is-free-standing');
+      return;
+    }
+
+    perchEl.classList.remove('is-free');
+    petBtn.classList.remove('is-free-standing');
+    perchEl.style.top = '';
+    perchEl.style.bottom = '';
+
+    if (dockState.ratio === null || dockState.ratio === undefined) {
+      perchEl.style.left = '';
+      perchEl.style.right = '';
+      return;
+    }
+
+    const { hostRect, localLeft } = computeEdgeDockTarget(dockState.ratio);
+    if (hostRect.width > 0) {
+      perchEl.style.left = `${Math.round(localLeft)}px`;
+      perchEl.style.right = 'auto';
+    } else {
+      perchEl.style.left = '';
+      perchEl.style.right = '';
+    }
+  }
+
+  function animateSettleToEdge(nextRatio, { fromLeft, fromTop } = {}) {
+    if (destroyed) return;
+    clearSettleTimers();
+    dockState = { mode: 'edge', ratio: nextRatio === null ? null : clampNumber(nextRatio, 0, 1) };
+    saveDockState();
+
+    const target = computeEdgeDockTarget(dockState.ratio);
+    if (!target.hostRect.width || !Number.isFinite(fromLeft) || !Number.isFinite(fromTop)) {
+      applyDockPosition();
+      return;
+    }
+
+    perchEl.classList.add('is-free');
+    perchEl.classList.remove('is-settling');
+    petBtn.classList.remove('is-free-standing', 'is-dragging', 'is-snap-ready');
+    perchEl.style.left = `${Math.round(fromLeft)}px`;
+    perchEl.style.top = `${Math.round(fromTop)}px`;
+    perchEl.style.right = '';
+    perchEl.style.bottom = '';
+    void perchEl.offsetWidth;
+
+    perchEl.classList.add('is-settling');
+    perchEl.style.left = `${Math.round(target.fixedLeft)}px`;
+    perchEl.style.top = `${Math.round(target.fixedTop)}px`;
+
+    settleTimer = window.setTimeout(() => {
+      settleTimer = 0;
+      if (destroyed || dragState.dragging) return;
+      perchEl.classList.remove('is-settling');
+      applyDockPosition();
+      if (popoverOpen) scheduleArrowUpdate();
+    }, 355);
+  }
+
+  function settleToFreePosition(rawLeft, rawTop) {
+    if (destroyed) return;
+    clearSettleTimers();
+    const bounds = getSafeWorkspaceBounds(PET_FULL_W, PET_FULL_H);
+    const left = clampNumber(rawLeft, bounds.minLeft, bounds.maxLeft);
+    const top = clampNumber(rawTop, bounds.minTop, bounds.maxTop);
+    const xSpan = Math.max(1, bounds.maxLeft - bounds.minLeft);
+    const ySpan = Math.max(1, bounds.maxTop - bounds.minTop);
+
+    dockState = {
+      mode: 'free',
+      xRatio: clampNumber((left - bounds.minLeft) / xSpan, 0, 1),
+      yRatio: clampNumber((top - bounds.minTop) / ySpan, 0, 1),
+    };
+    saveDockState();
+
+    perchEl.classList.add('is-free');
+    perchEl.classList.remove('is-settling');
+    perchEl.style.left = `${Math.round(left)}px`;
+    perchEl.style.top = `${Math.round(top)}px`;
+    perchEl.style.right = '';
+    perchEl.style.bottom = '';
+    petBtn.classList.add('is-free-standing');
+    petBtn.classList.remove('is-landing');
+    void petBtn.offsetWidth;
+    petBtn.classList.add('is-landing');
+
+    landingTimer = window.setTimeout(() => {
+      landingTimer = 0;
+      if (!destroyed) petBtn.classList.remove('is-landing');
+    }, 380);
+  }
+
+  function resetDockToDefault({ animate = true } = {}) {
+    if (destroyed) return;
+    if (popoverOpen) {
+      close({ skipMoodReset: true });
+    }
+    const rect = perchEl.getBoundingClientRect();
+    if (animate && rect.width > 0) {
+      animateSettleToEdge(null, { fromLeft: rect.left, fromTop: rect.top });
+    } else {
+      dockState = { mode: 'edge', ratio: null };
+      saveDockState();
+      applyDockPosition();
+    }
+    if (!isCurrentRunBusy()) {
+      applyMood(pickRandom(['jump', 'wave', 'joy']), { showBadge: true });
+      scheduleNextIdleMood();
+    }
+  }
+
+  function updateArrowPosition() {
+    if (destroyed || !popoverOpen || popoverEl.hidden) return;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+    const petRect = petBtn.getBoundingClientRect();
+    if (!petRect.width) return;
+
+    const hostRect = hostEl.getBoundingClientRect();
+    const bounds = getSafeWorkspaceBounds(0, 0);
+    const safeLeft = bounds.left;
+    const safeRight = bounds.right;
+    const safeTop = bounds.top;
+    const safeBottom = bounds.bottom;
+
+    // 推算展开完整全身后的真实视觉包络，避免展开动画中途跳动
+    const petCenterX = petRect.left + petRect.width / 2;
+    let petVisualTop = petRect.top;
+    let petVisualBottom = petRect.bottom;
+    if (dockState.mode === 'edge' && hostRect.width > 0) {
+      petVisualBottom = hostRect.top + 1;
+      petVisualTop = petVisualBottom - PET_FULL_H;
+    } else {
+      petVisualTop = petRect.top;
+      petVisualBottom = petRect.top + Math.max(petRect.height, PET_FULL_H);
+    }
+
+    const gap = 14;
+    const spaceAbove = Math.floor(petVisualTop - gap - safeTop);
+    const spaceBelow = Math.floor(safeBottom - (petVisualBottom + gap));
+    const placeBelow = spaceAbove < 270 && spaceBelow > spaceAbove;
+
+    const availW = Math.max(240, Math.floor(safeRight - safeLeft));
+    const availH = Math.max(180, placeBelow ? spaceBelow : spaceAbove);
+    popoverEl.style.setProperty('--wpet-safe-max-w', `${availW}px`);
+    popoverEl.style.setProperty('--wpet-safe-max-h', `${availH}px`);
+    popoverEl.classList.toggle('is-below-pet', placeBelow);
+
+    const popWidth = Math.min(408, availW, popoverEl.offsetWidth || 408);
+    const shellMidX = (safeLeft + safeRight) / 2;
+    const idealLeft = petCenterX >= shellMidX
+      ? (petCenterX - popWidth + 48)
+      : (petCenterX - 48);
+    const popLeft = clampNumber(idealLeft, safeLeft, Math.max(safeLeft, safeRight - popWidth));
+
+    popoverEl.style.left = `${Math.round(popLeft)}px`;
+    popoverEl.style.right = 'auto';
+    if (placeBelow) {
+      popoverEl.style.top = `${Math.round(petVisualBottom + gap)}px`;
+      popoverEl.style.bottom = 'auto';
+    } else {
+      popoverEl.style.bottom = `${Math.round(vh - (petVisualTop - gap))}px`;
+      popoverEl.style.top = 'auto';
+    }
+
+    const arrowLeft = clampNumber(petCenterX - popLeft, 20, Math.max(20, popWidth - 20));
+    popoverEl.style.setProperty('--wpet-arrow-left', `${Math.round(arrowLeft)}px`);
+  }
+
+  function scheduleArrowUpdate() {
+    if (arrowRaf) cancelAnimationFrame(arrowRaf);
+    arrowRaf = requestAnimationFrame(() => {
+      arrowRaf = 0;
+      updateArrowPosition();
+    });
+  }
+
+  /* ── 输入框高度与发送按钮状态同步 ── */
+  function syncInputControls() {
+    const isBusy = isCurrentRunBusy();
+    const hasText = inputEl.value.trim().length > 0;
+    sendBtn.disabled = isBusy || !hasText;
+  }
+
+  function autoResizeInput() {
+    inputEl.style.height = 'auto';
+    const nextH = Math.min(82, Math.max(28, inputEl.scrollHeight));
+    inputEl.style.height = `${nextH}px`;
+  }
+
+  /* ── 设置 640×80 同画风 Q 版全身多表情精灵表贴图（平时趴框与拉出全身无缝一体） ── */
+  function setSpriteSheetImage(sheetUrl, { isSingleSheetFallback = false } = {}) {
+    lastBaseSheetUrl = sheetUrl || '';
+    lastBaseSheetSingle = Boolean(isSingleSheetFallback);
+    if (promptDirector.isActing()) return;
+    sheetEl.classList.toggle('is-single-fallback', lastBaseSheetSingle);
+    sheetEl.style.backgroundImage = lastBaseSheetUrl ? `url("${lastBaseSheetUrl}")` : '';
+  }
+
+  function applyPetVisual(botObj, { animateSwap = false } = {}) {
+    const bot = botObj || { id: ensureSelectedBotId(), name: ensureSelectedBotId() };
+    const botId = String(bot.id || ensureSelectedBotId()).trim();
+    const botName = String(bot.name || botId).trim();
+    const spriteKey = resolveBuiltinSpriteKey(bot);
+    const customAvatarUrl = spriteKey ? '' : resolveCustomAvatarUrl(bot);
+    detailView.setActor(spriteKey, document.documentElement.dataset.petQuality || 'pixel');
+    const visualKey = `${botId}\u0000${botName}\u0000${spriteKey}\u0000${customAvatarUrl}`;
+
+    petBtn.dataset.botId = botId;
+    petBtn.dataset.spriteKey = spriteKey || 'custom';
+    petBtn.dataset.noTooltip = '1';
+    petBtn.removeAttribute('title');
+    petBtn.setAttribute('aria-label', `${botName} 像素桌宠`);
+
+    if (visualKey === lastRenderedBotKey && sheetEl.style.backgroundImage) {
+      return;
+    }
+
+    const hadPrevious = lastRenderedBotKey !== '';
+    lastRenderedBotKey = visualKey;
+    const reqId = ++avatarReqSeq;
+    const fallbackPack = getFallbackPack(bot);
+
+    if (spriteKey) {
+      const sheetUrl = getBuiltinSheetUrl(spriteKey);
+      // 平时扒框探头与拉出全身均使用同一套 Q 版豆豆眼 640×80 多表情精灵表，零画风割裂且平时也能随机换表情
+      setSpriteSheetImage(sheetUrl, { isSingleSheetFallback: false });
+
+      const sheetProbe = new Image();
+      sheetProbe.decoding = 'async';
+      sheetProbe.onerror = () => {
+        if (destroyed || reqId !== avatarReqSeq) return;
+        const portraitUrl = getBuiltinPortraitUrl(spriteKey);
+        const headProbe = new Image();
+        headProbe.onload = () => {
+          if (!destroyed && reqId === avatarReqSeq) {
+            setSpriteSheetImage(portraitUrl, { isSingleSheetFallback: true });
+          }
+        };
+        headProbe.onerror = () => {
+          if (!destroyed && reqId === avatarReqSeq && fallbackPack.sheetUrl) {
+            setSpriteSheetImage(fallbackPack.sheetUrl, { isSingleSheetFallback: false });
+          }
+        };
+        headProbe.src = portraitUrl;
+      };
+      sheetProbe.src = sheetUrl;
+    } else if (customAvatarUrl) {
+      setSpriteSheetImage(fallbackPack.sheetUrl, { isSingleSheetFallback: false });
+      void buildCustomAvatarPack(customAvatarUrl, bot).then(pack => {
+        if (destroyed || reqId !== avatarReqSeq || !pack?.sheetUrl) return;
+        setSpriteSheetImage(pack.sheetUrl, { isSingleSheetFallback: false });
+      });
+    } else {
+      setSpriteSheetImage(fallbackPack.sheetUrl, { isSingleSheetFallback: false });
+    }
+
+    if (animateSwap && hadPrevious) {
+      petBtn.classList.remove('is-swapping');
+      void petBtn.offsetWidth;
+      petBtn.classList.add('is-swapping');
+      if (swapTimer) clearTimeout(swapTimer);
+      swapTimer = window.setTimeout(() => {
+        swapTimer = 0;
+        if (!destroyed) petBtn.classList.remove('is-swapping');
+      }, 280);
+      if (!isCurrentRunBusy()) {
+        applyMood(pickRandom(['wave', 'wink', 'joy']), { showBadge: true });
+        scheduleNextIdleMood();
+      }
+    }
+  }
+
+  /* ── 同步桌宠激活态 / 拉出全身态 / 思考态 ── */
+  function syncPetStates() {
+    const activeId = ensureSelectedBotId();
+    const isBusy = isCurrentRunBusy();
+    perchEl.classList.toggle('has-open', popoverOpen);
+
+    petBtn.dataset.botId = activeId;
+    petBtn.classList.add('is-active');
+    petBtn.classList.toggle('is-open', popoverOpen);
+    petBtn.classList.toggle('is-pulled-out', popoverOpen);
+    petBtn.classList.toggle('is-free-standing', !dragState.dragging && dockState.mode === 'free');
+    petBtn.classList.toggle('is-thinking', isBusy);
+    petBtn.setAttribute('aria-pressed', popoverOpen ? 'true' : 'false');
+
+    if (dragState.dragging) return;
+
+    if (isBusy) {
+      if (currentMoodKey !== 'ponder' || !moodBubbleEl.classList.contains('is-persistent')) {
+        applyMood('ponder', { iconOverride: 'ellipsis', showBadge: true, persistentBadge: true });
+      }
+    } else if (moodBubbleEl.classList.contains('is-persistent')) {
+      moodBubbleEl.classList.remove('is-persistent');
+      hideMoodBadge();
+    }
+  }
+
+  /* ── 渲染/同步单只输入框上沿像素桌宠 ── */
+  function renderPets(botsOverride) {
+    if (destroyed) return;
+    const liveActiveId = String(getActiveBotId?.() || '').trim();
+    if (liveActiveId && liveActiveId !== lastSeenActiveBotId) {
+      lastSeenActiveBotId = liveActiveId;
+      selectedBotId = liveActiveId;
+    }
+    knownBotEntries = resolveBotEntries(botsOverride);
+    const activeId = ensureSelectedBotId();
+    const botObj = findBotObject(activeId);
+
+    applyPetVisual(botObj, { animateSwap: false });
+    syncPetStates();
+    if (popoverOpen) {
+      scheduleArrowUpdate();
+    }
+  }
+
+  /* ── 外部联动切换当前桌宠角色 ── */
+  function setBotId(nextBotId, { notify = false, persist = true } = {}) {
+    if (destroyed) return;
+    const cleanId = String(nextBotId || '').trim();
+    if (!cleanId) return;
+
+    const changed = cleanId !== selectedBotId;
+    selectedBotId = cleanId;
+    userPickedBot = true;
+    lastSeenActiveBotId = String(getActiveBotId?.() || '').trim();
+    knownBotEntries = resolveBotEntries();
+
+    const botObj = findBotObject(cleanId);
+    applyPetVisual(botObj, { animateSwap: changed });
+    syncPetStates();
+
+    if (notify) {
+      notifyBotChange(cleanId);
+      lastSeenActiveBotId = String(getActiveBotId?.() || '').trim();
+    }
+
+    if (persist) {
+      const rid = resolveRunId();
+      if (rid) {
+        void requestJson(`/api/dimension/work/runs/${encodeURIComponent(rid)}/side-chat`, {
+          method: 'PUT',
+          body: JSON.stringify({ botId: cleanId }),
+        }).catch(() => {});
+      }
+    }
+
+    if (popoverOpen) {
+      scheduleArrowUpdate();
+    }
+  }
+
+  function handlePetClick() {
+    if (destroyed) return;
+    const activeId = ensureSelectedBotId();
+    if (popoverOpen) {
+      close();
+    } else {
+      open({ botId: activeId });
+    }
+  }
+
+  /* ── 主会话同款 A/B/C/D 圆角字母徽标选项卡片构建器（支持单选直发 & 多选勾选确认） ── */
+  function buildChoiceCardElement(rid, msgId, choice, { isBusy = false } = {}) {
+    const stateKey = `${cacheKeyFor(rid)}\u0000${msgId}`;
+    const saved = resolvedChoiceState.get(stateKey) || null;
+    const pickedKeys = new Set(Array.isArray(saved?.pickedKeys) ? saved.pickedKeys : []);
+    const isResolved = Boolean(saved?.resolved);
+
+    const card = document.createElement('div');
+    card.className = 'wpet-choice-card';
+    if (choice.multiSelect) card.classList.add('is-multi');
+    if (isResolved) card.classList.add('is-resolved');
+
+    const head = document.createElement('div');
+    head.className = 'wpet-choice-head';
+    if (choice.title) {
+      const titleEl = document.createElement('div');
+      titleEl.className = 'wpet-choice-title';
+      titleEl.textContent = choice.title;
+      head.append(titleEl);
+    }
+    const subEl = document.createElement('div');
+    subEl.className = 'wpet-choice-subtitle';
+    subEl.textContent = choice.subtitle || (choice.multiSelect ? '选择所有适用项' : '选择一项');
+    head.append(subEl);
+    card.append(head);
+
+    const listEl = document.createElement('div');
+    listEl.className = 'wpet-choice-list';
+
+    const rowButtons = [];
+    let confirmBtn = null;
+
+    const syncMultiConfirm = () => {
+      if (!confirmBtn) return;
+      const count = pickedKeys.size;
+      confirmBtn.disabled = isResolved || isBusy || count === 0;
+      confirmBtn.textContent = isResolved
+        ? '已发送选择'
+        : (count > 0 ? `确认发送（已选 ${count} 项）` : '请选择至少一项');
+    };
+
+    for (const opt of choice.options) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'wpet-choice-row';
+      btn.dataset.choiceKey = opt.key;
+      const checked = pickedKeys.has(opt.key);
+      if (checked) btn.classList.add('is-picked');
+      if (isResolved || isBusy) btn.disabled = true;
+      btn.setAttribute('aria-pressed', checked ? 'true' : 'false');
+
+      const letterEl = document.createElement('span');
+      letterEl.className = 'wpet-choice-letter';
+      letterEl.textContent = opt.key;
+
+      const textWrap = document.createElement('span');
+      textWrap.className = 'wpet-choice-text-wrap';
+
+      const labelEl = document.createElement('span');
+      labelEl.className = 'wpet-choice-label';
+      labelEl.textContent = opt.label;
+      textWrap.append(labelEl);
+
+      if (opt.description) {
+        const descEl = document.createElement('span');
+        descEl.className = 'wpet-choice-desc';
+        descEl.textContent = opt.description;
+        textWrap.append(descEl);
+      }
+
+      btn.append(letterEl, textWrap);
+
+      if (choice.multiSelect) {
+        const checkEl = document.createElement('span');
+        checkEl.className = 'wpet-choice-check';
+        checkEl.setAttribute('aria-hidden', 'true');
+        checkEl.innerHTML = SYNC_CHECK_SVG;
+        btn.append(checkEl);
+      }
+
+      btn.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (destroyed || isResolved || isCurrentRunBusy()) return;
+
+        if (!choice.multiSelect) {
+          resolvedChoiceState.set(stateKey, { resolved: true, pickedKeys: [opt.key] });
+          card.classList.add('is-resolved');
+          for (const rb of rowButtons) {
+            const picked = rb === btn;
+            rb.classList.toggle('is-picked', picked);
+            rb.setAttribute('aria-pressed', picked ? 'true' : 'false');
+            rb.disabled = true;
+          }
+          void sendMessage(opt.value || `${opt.key}. ${opt.label}`);
+        } else {
+          if (pickedKeys.has(opt.key)) {
+            pickedKeys.delete(opt.key);
+          } else {
+            pickedKeys.add(opt.key);
+          }
+          resolvedChoiceState.set(stateKey, { resolved: false, pickedKeys: Array.from(pickedKeys) });
+          const nowPicked = pickedKeys.has(opt.key);
+          btn.classList.toggle('is-picked', nowPicked);
+          btn.setAttribute('aria-pressed', nowPicked ? 'true' : 'false');
+          syncMultiConfirm();
+        }
+      });
+
+      rowButtons.push(btn);
+      listEl.append(btn);
+    }
+
+    card.append(listEl);
+
+    if (choice.multiSelect) {
+      const footer = document.createElement('div');
+      footer.className = 'wpet-choice-footer';
+      confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.className = 'wpet-choice-confirm';
+      syncMultiConfirm();
+      confirmBtn.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (destroyed || isResolved || isCurrentRunBusy() || pickedKeys.size === 0) return;
+
+        const chosen = choice.options.filter(o => pickedKeys.has(o.key));
+        if (!chosen.length) return;
+        resolvedChoiceState.set(stateKey, { resolved: true, pickedKeys: chosen.map(o => o.key) });
+        card.classList.add('is-resolved');
+        for (const rb of rowButtons) rb.disabled = true;
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = '已发送选择';
+
+        const replyText = chosen.length === 1
+          ? (chosen[0].value || `${chosen[0].key}. ${chosen[0].label}`)
+          : chosen.map(o => o.value || `${o.key}. ${o.label}`).join('；');
+        void sendMessage(replyText);
+      });
+      footer.append(confirmBtn);
+      card.append(footer);
+    }
+
+    return card;
+  }
+
+  /* ── 渲染纯粹双侧消息气泡 + A/B/C/D 选项卡片 + 右侧垂直居中提示词书写箭头 ── */
+  function scrollMessagesToBottom() {
+    if (scrollRaf) cancelAnimationFrame(scrollRaf);
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = 0;
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    });
+  }
+
+  function isTransientErrorMessage(msg) {
+    const id = String(msg?.id || '');
+    return id.startsWith('err-');
+  }
+
+  function serializeDisplayMessageForPrompt(msg) {
+    if (!msg || typeof msg !== 'object') return '';
+    const parts = [];
+    const text = String(msg.text || '').trim();
+    if (text) parts.push(text);
+    if (msg.choice && Array.isArray(msg.choice.options) && msg.choice.options.length) {
+      if (msg.choice.title) parts.push(msg.choice.title);
+      parts.push(msg.choice.options.map(o => `${o.key}. ${o.label}`).join('\n'));
+    }
+    return parts.join('\n').trim();
+  }
+
+  function buildDraftArrowButton(rid, list, msgIndex, anchorText) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'wpet-draft-arrow-btn';
+    btn.innerHTML = DRAFT_ARROW_DOWN_SVG;
+    btn.dataset.dimTip = '根据对话书写提示词';
+    btn.setAttribute('aria-label', '根据对话内容书写提示词');
+    btn.addEventListener('click', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      void triggerDraftPrompt(rid, list, msgIndex, anchorText, btn);
+    });
+    return btn;
+  }
+
+  async function triggerDraftPrompt(rid, list, msgIndex, anchorText, btnEl) {
+    if (destroyed || !btnEl || btnEl.disabled) return;
+    btnEl.disabled = true;
+    btnEl.classList.remove('is-done');
+    btnEl.classList.add('is-loading');
+    btnEl.innerHTML = DRAFT_SPINNER_SVG;
+    btnEl.dataset.dimTip = '正在书写提示词…';
+
+    const slice = Array.isArray(list) ? list.slice(0, msgIndex + 1) : [];
+    const messagesPayload = [];
+    for (const item of slice) {
+      if (!item || isTransientErrorMessage(item)) continue;
+      if (item.role !== 'user' && item.role !== 'assistant') continue;
+      const serialized = serializeDisplayMessageForPrompt(item);
+      if (!serialized) continue;
+      messagesPayload.push({ role: item.role, text: serialized });
+    }
+
+    const cleanAnchor = String(anchorText || '').trim();
+    const botId = ensureSelectedBotId();
+    const endpoint = rid
+      ? `/api/dimension/work/runs/${encodeURIComponent(rid)}/side-chat/draft-prompt`
+      : '/api/dimension/work/side-chat/draft-prompt';
+
+    // 点击后立即进入背身举纸书写姿态。
+    const ticket = review.take();
+    const promptSeq = promptDirector.beginWriting();
+
+    try {
+      const data = await requestJson(endpoint, {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(botId ? { botId } : {}),
+          ...(rid ? { runId: rid } : {}),
+          messages: messagesPayload,
+          requirements: review.requirements(), adaptModel: review.adapted(), workBotId: getWorkBot?.(),
+          anchorText: cleanAnchor,
+        }),
+      });
+
+      const prompt = String(data?.prompt || '').trim();
+      if (!prompt) {
+        throw new Error('未返回有效提示词内容');
+      }
+
+      // 完稿后转身投纸，随后在输入框呈现草稿。
+      const inserted = await deliverDraft(ticket, prompt, promptSeq);
+
+      if (!destroyed && btnEl.isConnected) {
+        btnEl.classList.remove('is-loading');
+        btnEl.classList.add('is-done');
+        btnEl.innerHTML = SYNC_CHECK_SVG;
+        btnEl.title = inserted ? '已填入主输入框' : '已保留，可点击插入草稿';
+        const resetTimer = window.setTimeout(() => {
+          draftResetTimers.delete(resetTimer);
+          if (destroyed || !btnEl.isConnected) return;
+          btnEl.disabled = false;
+          btnEl.classList.remove('is-done');
+          btnEl.innerHTML = DRAFT_ARROW_DOWN_SVG;
+          btnEl.title = '根据对话内容书写提示词填入主输入框';
+        }, 1800);
+        draftResetTimers.add(resetTimer);
+      }
+    } catch (err) {
+      review.abandon(ticket); promptDirector.abort(promptSeq);
+      if (!destroyed && btnEl.isConnected) {
+        btnEl.disabled = false;
+        btnEl.classList.remove('is-loading', 'is-done');
+        btnEl.innerHTML = DRAFT_ARROW_DOWN_SVG;
+        btnEl.title = '根据对话内容书写提示词填入主输入框';
+      }
+      if (!destroyed && resolveRunId() === rid) {
+        const curr = getCachedMessages(rid).slice();
+        curr.push({
+          id: `err-draft-${Date.now()}`,
+          role: 'assistant',
+          text: petRequestError(err, '这次没能写好草稿，你的输入还在。'),
+        });
+        setCachedMessages(rid, curr);
+        renderMessages({ scrollToBottom: true });
+        if (!isCurrentRunBusy() && !dragState.dragging) {
+          applyMood('shy', { iconOverride: 'question', showBadge: true, persistentBadge: false });
+          scheduleNextIdleMood();
+        }
+      }
+    }
+  }
+
+  function appendPinAction(group, messageText) {
+    const pin = document.createElement('button');
+    pin.type = 'button'; pin.className = 'wpet-pin-action'; pin.textContent = '保留为本任务要求';
+    pin.title = '可先选中一句原话，再保留为要求';
+    const selectedQuote = () => {
+      const selection = window.getSelection();
+      if (!selection?.rangeCount || selection.isCollapsed) return '';
+      const range = selection.getRangeAt(0);
+      const bubble = group.querySelector('.wpet-bubble');
+      return bubble?.contains(range.startContainer) && bubble.contains(range.endContainer)
+        ? selection.toString() : '';
+    };
+    let quote = '';
+    pin.addEventListener('pointerdown', () => { quote = selectedQuote(); });
+    pin.onclick = () => { review.pin(selectedQuote() || quote || messageText); quote = ''; };
+    group.append(pin);
+  }
+
+  function renderMessages({ scrollToBottom = false } = {}) {
+    if (destroyed) return;
+    const rid = resolveRunId();
+    const key = cacheKeyFor(rid);
+    const rawList = getCachedMessages(rid);
+    const list = normalizeDisplayMessages(rawList);
+    const isBusy = sendingKey !== '' && sendingKey === key;
+
+    const hasValidAssistant = list.some(
+      m => m.role === 'assistant' && !isTransientErrorMessage(m) && Boolean(serializeDisplayMessageForPrompt(m))
+    );
+    let lastUserIdx = -1;
+    if (!hasValidAssistant) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i].role === 'user' && list[i].text) {
+          lastUserIdx = i;
+          break;
+        }
+      }
+    }
+
+    const frag = document.createDocumentFragment();
+
+    for (let idx = 0; idx < list.length; idx++) {
+      const msg = list[idx];
+      if (msg.role === 'user') {
+        const group = document.createElement('div');
+        group.className = 'wpet-msg-group is-user';
+        const bubble = document.createElement('div');
+        bubble.className = 'wpet-bubble is-user';
+        bubble.textContent = msg.text;
+
+        if (idx === lastUserIdx && !isBusy) {
+          const row = document.createElement('div');
+          row.className = 'wpet-msg-row';
+          const main = document.createElement('div');
+          main.className = 'wpet-msg-main';
+          main.append(bubble);
+          row.append(main, buildDraftArrowButton(rid, list, idx, msg.text));
+          group.append(row);
+        } else {
+          group.append(bubble);
+        }
+        appendPinAction(group, msg.text);
+        frag.append(group);
+        continue;
+      }
+
+      const group = document.createElement('div');
+      group.className = 'wpet-msg-group is-assistant';
+      if (msg.choice) group.classList.add('has-choice');
+
+      const anchorText = serializeDisplayMessageForPrompt(msg);
+      const showDraftArrow = !isTransientErrorMessage(msg) && Boolean(anchorText);
+
+      if (showDraftArrow) {
+        const row = document.createElement('div');
+        row.className = 'wpet-msg-row';
+        const main = document.createElement('div');
+        main.className = 'wpet-msg-main';
+
+        if (msg.text) {
+          const bubble = document.createElement('div');
+          bubble.className = 'wpet-bubble is-assistant';
+          bubble.innerHTML = formatAssistantHtml(msg.text);
+          main.append(bubble);
+        }
+        if (msg.choice) {
+          main.append(buildChoiceCardElement(rid, msg.id, msg.choice, { isBusy }));
+        }
+        row.append(main, buildDraftArrowButton(rid, list, idx, anchorText));
+        group.append(row);
+      } else {
+        if (msg.text) {
+          const bubble = document.createElement('div');
+          bubble.className = 'wpet-bubble is-assistant';
+          bubble.innerHTML = formatAssistantHtml(msg.text);
+          group.append(bubble);
+        }
+        if (msg.choice) {
+          group.append(buildChoiceCardElement(rid, msg.id, msg.choice, { isBusy }));
+        }
+      }
+
+      if (showDraftArrow) appendPinAction(group, anchorText);
+      if (msg.intervention && msg.intervention.directive) {
+        const inv = msg.intervention;
+        if (inv.applied) {
+          const note = document.createElement('span');
+          note.className = 'wpet-sync-note';
+          note.innerHTML = `${SYNC_CHECK_SVG}<span>已填入输入框</span>`;
+          group.append(note);
+        } else {
+          const pill = document.createElement('button');
+          pill.type = 'button';
+          pill.className = 'wpet-intervene-pill';
+          pill.innerHTML = `${DRAFT_ARROW_DOWN_SVG}<span>填入主输入框</span>`;
+          pill.title = inv.summary || inv.directive;
+          pill.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            triggerFillInterventionPrompt(inv, pill, group);
+          });
+          group.append(pill);
+        }
+      }
+
+      frag.append(group);
+    }
+
+    if (isBusy) {
+      const group = document.createElement('div');
+      group.className = 'wpet-msg-group is-assistant';
+      const typing = document.createElement('div');
+      typing.className = 'wpet-bubble is-assistant is-typing';
+      typing.innerHTML = '<span class="wpet-dots" aria-label="思考中"><i></i><i></i><i></i></span>';
+      group.append(typing);
+      frag.append(group);
+    }
+
+    messagesEl.replaceChildren(frag);
+    syncPetStates();
+    syncInputControls();
+
+    if (scrollToBottom) {
+      scrollMessagesToBottom();
+    }
+  }
+
+  /* ── 点击「填入主输入框」触发 8 位像素小人背身写纸 → 投进烤面包机 → 逐字输入 ── */
+  function triggerFillInterventionPrompt(inv, pillBtn, groupEl) {
+    if (destroyed || !inv?.directive || pillBtn.disabled) return;
+    pillBtn.disabled = true;
+
+    inv.applied = true;
+    if (inv._sourceRef && typeof inv._sourceRef === 'object') {
+      inv._sourceRef.applied = true;
+    }
+
+    if (!destroyed && groupEl?.isConnected) {
+      const note = document.createElement('span');
+      note.className = 'wpet-sync-note';
+      note.innerHTML = `${SYNC_CHECK_SVG}<span>已填入输入框</span>`;
+      pillBtn.replaceWith(note);
+    }
+
+    const promptSeq = promptDirector.beginWriting();
+    void deliverDraft(review.take(), inv.directive, promptSeq);
+  }
+
+  /* ── 拉取后端历史记录 ── */
+  async function loadHistory(targetRunId, { silent = false } = {}) {
+    const rid = String(targetRunId || '').trim();
+    if (!rid || destroyed) {
+      renderMessages({ scrollToBottom: !silent });
+      return;
+    }
+
+    const seq = ++fetchSeq;
+    try {
+      const data = await requestJson(`/api/dimension/work/runs/${encodeURIComponent(rid)}/side-chat`);
+      if (destroyed || seq !== fetchSeq) return;
+
+      const messages = Array.isArray(data?.messages) ? data.messages : [];
+      const backendBotId = String(data?.botId || '').trim();
+      setCachedMessages(rid, messages, backendBotId);
+
+      if (!userPickedBot && backendBotId && knownBotEntries.some(b => b.id === backendBotId)) {
+        const botChanged = selectedBotId !== backendBotId;
+        selectedBotId = backendBotId;
+        if (botChanged) {
+          applyPetVisual(findBotObject(backendBotId), { animateSwap: true });
+          notifyBotChange(backendBotId);
+          lastSeenActiveBotId = String(getActiveBotId?.() || '').trim();
+        }
+      }
+
+      if (resolveRunId() === rid) {
+        renderMessages({ scrollToBottom: !silent });
+        if (popoverOpen) scheduleArrowUpdate();
+      }
+    } catch {
+      if (destroyed || seq !== fetchSeq) return;
+      if (resolveRunId() === rid) {
+        renderMessages({ scrollToBottom: false });
+      }
+    }
+  }
+
+  /* ── 发送消息（支持输入框发送与选项卡片直点发送） ── */
+  async function sendMessage(overrideText) {
+    if (destroyed) return;
+    const fromOverride = typeof overrideText === 'string';
+    const cleanText = (fromOverride ? overrideText : inputEl.value).trim();
+    if (!cleanText) return;
+
+    const rid = resolveRunId();
+    const key = cacheKeyFor(rid);
+    if (sendingKey && sendingKey === key) return;
+
+    if (!fromOverride) {
+      inputEl.value = '';
+      autoResizeInput();
+    }
+    syncInputControls();
+
+    const botId = ensureSelectedBotId();
+    const prevMessages = getCachedMessages(rid);
+    const historyPayload = !rid
+      ? normalizeDisplayMessages(prevMessages)
+          .filter(m => !isTransientErrorMessage(m) && (m.role === 'user' || m.role === 'assistant'))
+          .map(m => ({ role: m.role, text: serializeDisplayMessageForPrompt(m) }))
+          .filter(m => m.text)
+      : null;
+
+    const optimistic = prevMessages.slice();
+    optimistic.push({
+      id: `opt-u-${Date.now()}`,
+      role: 'user',
+      text: cleanText,
+    });
+    setCachedMessages(rid, optimistic, botId);
+
+    sendingKey = key;
+    applyMood('ponder', { iconOverride: 'ellipsis', showBadge: true, persistentBadge: true });
+    renderMessages({ scrollToBottom: true });
+
+    try {
+      const endpoint = rid
+        ? `/api/dimension/work/runs/${encodeURIComponent(rid)}/side-chat/message`
+        : '/api/dimension/work/side-chat/message';
+      const data = await requestJson(
+        endpoint,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            text: cleanText,
+            ...(botId ? { botId } : {}),
+            mode: 'chat', requirements: review.requirements(), adaptModel: review.adapted(), workBotId: getWorkBot?.(),
+            ...(historyPayload ? { history: historyPayload } : {}),
+          }),
+        }
+      );
+
+      if (sendingKey === key) sendingKey = '';
+
+      let nextMessages;
+      if (Array.isArray(data?.messages)) {
+        nextMessages = data.messages;
+      } else {
+        const base = getCachedMessages(rid).slice();
+        base.push({
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          botId: data?.botId || botId,
+          text: String(data?.reply || '').trim(),
+          choice: data?.choice || null,
+          choices: data?.choices || null,
+          options: data?.options || null,
+          intervention: data?.intervention || null,
+          applied: Boolean(data?.applied || data?.intervention?.applied),
+        });
+        nextMessages = base;
+      }
+      setCachedMessages(rid, nextMessages, data?.botId || botId);
+
+      if (data?.applied === true || data?.intervention?.applied === true) {
+        try {
+          onIntervened?.(data);
+        } catch {}
+      }
+
+      if (!destroyed && resolveRunId() === rid) {
+        renderMessages({ scrollToBottom: true });
+        const celebration = pickRandom(REPLY_MOODS);
+        applyMood(celebration.mood, {
+          iconOverride: celebration.icon,
+          showBadge: true,
+          persistentBadge: false,
+        });
+        scheduleNextIdleMood();
+        if (popoverOpen) {
+          inputEl.focus({ preventScroll: true });
+        }
+      } else if (!destroyed) {
+        syncPetStates();
+        syncInputControls();
+      }
+    } catch (err) {
+      if (sendingKey === key) sendingKey = '';
+      const curr = getCachedMessages(rid).slice();
+      curr.push({
+        id: `err-msg-${Date.now()}`,
+        role: 'assistant',
+        text: petRequestError(err, '这次没能答上来，你可以再问我一次。'),
+      });
+      setCachedMessages(rid, curr, botId);
+
+      if (!destroyed && resolveRunId() === rid) {
+        renderMessages({ scrollToBottom: true });
+        applyMood('shy', { iconOverride: 'question', showBadge: true, persistentBadge: false });
+        scheduleNextIdleMood();
+        if (popoverOpen) {
+          inputEl.focus({ preventScroll: true });
+        }
+      } else if (!destroyed) {
+        syncPetStates();
+        syncInputControls();
+      }
+    }
+  }
+
+  /* ── 公共生命周期与开关 API ── */
+  function open(arg) {
+    if (destroyed) return;
+    let targetRunId = '';
+    let targetBotId = '';
+    if (typeof arg === 'string') {
+      targetRunId = arg.trim();
+    } else if (arg && typeof arg === 'object') {
+      targetRunId = String(arg.runId || '').trim();
+      targetBotId = String(arg.botId || '').trim();
+    }
+
+    const prevBotId = selectedBotId;
+    if (targetBotId) {
+      selectedBotId = targetBotId;
+      userPickedBot = true;
+      if (targetBotId !== prevBotId) {
+        notifyBotChange(targetBotId);
+        lastSeenActiveBotId = String(getActiveBotId?.() || '').trim();
+      }
+    } else if (!selectedBotId) {
+      ensureSelectedBotId();
+    }
+
+    if (targetRunId) {
+      explicitRunId = targetRunId;
+    }
+
+    const wasOpen = popoverOpen;
+    popoverOpen = true;
+    popoverEl.hidden = false;
+
+    knownBotEntries = resolveBotEntries();
+    applyPetVisual(findBotObject(ensureSelectedBotId()), { animateSwap: Boolean(targetBotId && targetBotId !== prevBotId) });
+    syncPetStates();
+
+    if (!wasOpen && !isCurrentRunBusy()) {
+      const welcomeMood = pickRandom(WELCOME_MOODS, currentMoodKey);
+      applyMood(welcomeMood, { showBadge: true, persistentBadge: false });
+      scheduleNextIdleMood();
+    }
+
+    updateArrowPosition();
+
+    if (openRaf) cancelAnimationFrame(openRaf);
+    openRaf = requestAnimationFrame(() => {
+      openRaf = 0;
+      if (!destroyed && popoverOpen) {
+        popoverEl.classList.add('is-open');
+        updateArrowPosition();
+      }
+    });
+
+    const rid = resolveRunId();
+    renderMessages({ scrollToBottom: true });
+    if (rid) {
+      void loadHistory(rid, { silent: wasOpen && getCachedMessages(rid).length > 0 });
+    }
+
+    requestAnimationFrame(() => {
+      if (!destroyed && popoverOpen) {
+        inputEl.focus({ preventScroll: true });
+      }
+    });
+  }
+
+  function close({ skipMoodReset = false } = {}) {
+    if (destroyed || !popoverOpen) return;
+    popoverOpen = false;
+    if (openRaf) {
+      cancelAnimationFrame(openRaf);
+      openRaf = 0;
+    }
+    popoverEl.classList.remove('is-open');
+    popoverEl.hidden = true;
+    syncPetStates();
+
+    if (!skipMoodReset && !isCurrentRunBusy() && !dragState.dragging) {
+      applyMood('idle', { showBadge: false });
+      scheduleNextIdleMood();
+    }
+  }
+
+  function toggle(arg) {
+    if (destroyed) return;
+    const targetBotId = arg && typeof arg === 'object' ? String(arg.botId || '').trim() : '';
+    if (popoverOpen && (!targetBotId || targetBotId === selectedBotId)) {
+      close();
+    } else {
+      open(arg);
+    }
+  }
+
+  function isOpen() {
+    return Boolean(popoverOpen);
+  }
+
+  function getSelectedBotId() {
+    return ensureSelectedBotId();
+  }
+
+  function setRunId(nextRunId) {
+    if (destroyed) return;
+    const clean = String(nextRunId || '').trim();
+    const prev = explicitRunId;
+    const changed = clean !== prev;
+    explicitRunId = clean;
+    review.select();
+    if (changed) {
+      promptDirector.abort();
+      fetchSeq++;
+      if (!popoverOpen && prev && clean) {
+        userPickedBot = false;
+      }
+    }
+    if (popoverOpen) {
+      renderMessages({ scrollToBottom: true });
+      if (clean) {
+        void loadHistory(clean);
+      }
+    } else {
+      syncPetStates();
+    }
+  }
+
+  /* ── 自由拖拽状态机 + 点击/双击事件绑定 ── */
+  const onPetPointerDown = event => {
+    if (destroyed) return;
+    if (event.button !== undefined && event.button !== 0) return;
+    clearSettleTimers();
+    const petRect = petBtn.getBoundingClientRect();
+    dragState.active = true;
+    dragState.dragging = false;
+    dragState.pointerId = event.pointerId ?? -1;
+    dragState.startX = event.clientX;
+    dragState.startY = event.clientY;
+    dragState.lastX = event.clientX;
+    dragState.lastTime = performance.now();
+    dragState.smoothedVx = 0;
+    dragState.grabOffsetX = clampNumber(event.clientX - petRect.left, 16, PET_FULL_W - 16);
+    dragState.grabOffsetY = clampNumber(event.clientY - petRect.top, 12, 38);
+    dragState.currentLeft = petRect.left;
+    dragState.currentTop = petRect.top;
+    try {
+      petBtn.setPointerCapture?.(event.pointerId);
+    } catch {}
+  };
+
+  const onPetPointerMove = event => {
+    if (destroyed || !dragState.active) return;
+    if (dragState.pointerId !== -1 && event.pointerId !== undefined && event.pointerId !== dragState.pointerId) {
+      return;
+    }
+
+    const dxTotal = event.clientX - dragState.startX;
+    const dyTotal = event.clientY - dragState.startY;
+
+    if (!dragState.dragging) {
+      if (Math.hypot(dxTotal, dyTotal) < DRAG_THRESHOLD_PX) return;
+      dragState.dragging = true;
+      suppressNextClick = true;
+      if (suppressClickTimer) {
+        clearTimeout(suppressClickTimer);
+        suppressClickTimer = 0;
+      }
+
+      if (popoverOpen) {
+        close({ skipMoodReset: true });
+      }
+
+      perchEl.classList.remove('is-settling');
+      perchEl.classList.add('is-dragging');
+      petBtn.classList.remove('is-landing');
+      petBtn.classList.add('is-dragging');
+
+      const dragMood = pickRandom(['jump', 'shy', 'star', 'wink']);
+      const dragIcon = pickRandom(['bang', 'sparkle', 'wave']);
+      applyMood(dragMood, { iconOverride: dragIcon, showBadge: true, persistentBadge: true });
+    }
+
+    const bounds = getSafeWorkspaceBounds(PET_FULL_W, PET_FULL_H);
+    const nextLeft = clampNumber(event.clientX - dragState.grabOffsetX, bounds.minLeft, bounds.maxLeft);
+    const nextTop = clampNumber(event.clientY - dragState.grabOffsetY, bounds.minTop, bounds.maxTop);
+    dragState.currentLeft = nextLeft;
+    dragState.currentTop = nextTop;
+
+    perchEl.style.left = `${Math.round(nextLeft)}px`;
+    perchEl.style.top = `${Math.round(nextTop)}px`;
+    perchEl.style.right = '';
+    perchEl.style.bottom = '';
+
+    const now = performance.now();
+    const dt = Math.max(8, now - dragState.lastTime);
+    const instVx = ((event.clientX - dragState.lastX) / dt) * 16;
+    dragState.smoothedVx = dragState.smoothedVx * 0.52 + instVx * 0.48;
+    dragState.lastX = event.clientX;
+    dragState.lastTime = now;
+
+    const tiltDeg = clampNumber(-dragState.smoothedVx * 0.9, -18, 18);
+    petBtn.style.setProperty('--wpet-drag-tilt', `${tiltDeg.toFixed(2)}deg`);
+
+    if (tiltDecayTimer) clearTimeout(tiltDecayTimer);
+    tiltDecayTimer = window.setTimeout(() => {
+      tiltDecayTimer = 0;
+      if (!destroyed && dragState.dragging) {
+        dragState.smoothedVx = 0;
+        petBtn.style.setProperty('--wpet-drag-tilt', '0deg');
+      }
+    }, 85);
+
+    const hostRect = hostEl.getBoundingClientRect();
+    const petBottom = nextTop + PET_FULL_H;
+    const petCenterX = nextLeft + PET_FULL_W / 2;
+    const snapReady = hostRect.width > 0
+      && Math.abs(petBottom - hostRect.top) <= EDGE_SNAP_DISTANCE_PX
+      && petCenterX >= hostRect.left - 24
+      && petCenterX <= hostRect.right + 24;
+    petBtn.classList.toggle('is-snap-ready', snapReady);
+  };
+
+  const finishPointerDrag = event => {
+    if (!dragState.active) return;
+    if (dragState.pointerId !== -1 && event?.pointerId !== undefined && event.pointerId !== dragState.pointerId) {
+      return;
+    }
+
+    const wasDragging = dragState.dragging;
+    const capturedId = dragState.pointerId;
+    dragState.active = false;
+    dragState.dragging = false;
+    dragState.pointerId = -1;
+    dragState.smoothedVx = 0;
+
+    if (capturedId !== -1) {
+      try {
+        petBtn.releasePointerCapture?.(capturedId);
+      } catch {}
+    }
+
+    if (tiltDecayTimer) {
+      clearTimeout(tiltDecayTimer);
+      tiltDecayTimer = 0;
+    }
+    petBtn.style.removeProperty('--wpet-drag-tilt');
+    petBtn.classList.remove('is-dragging', 'is-snap-ready');
+    perchEl.classList.remove('is-dragging');
+
+    if (!wasDragging) return;
+
+    if (suppressClickTimer) clearTimeout(suppressClickTimer);
+    suppressClickTimer = window.setTimeout(() => {
+      suppressClickTimer = 0;
+      suppressNextClick = false;
+    }, 160);
+
+    const hostRect = hostEl.getBoundingClientRect();
+    const petBottom = dragState.currentTop + PET_FULL_H;
+    const petCenterX = dragState.currentLeft + PET_FULL_W / 2;
+    const shouldSnapEdge = hostRect.width > 0
+      && Math.abs(petBottom - hostRect.top) <= EDGE_SNAP_DISTANCE_PX
+      && petCenterX >= hostRect.left - 24
+      && petCenterX <= hostRect.right + 24;
+
+    if (shouldSnapEdge) {
+      const maxSpan = Math.max(0, hostRect.width - PET_COMPACT_W - PET_EDGE_PAD_X * 2);
+      const localLeft = clampNumber(
+        dragState.currentLeft - hostRect.left,
+        PET_EDGE_PAD_X,
+        PET_EDGE_PAD_X + maxSpan
+      );
+      const nextRatio = maxSpan > 0 ? (localLeft - PET_EDGE_PAD_X) / maxSpan : 1;
+      animateSettleToEdge(nextRatio, {
+        fromLeft: dragState.currentLeft,
+        fromTop: dragState.currentTop,
+      });
+      if (!isCurrentRunBusy()) {
+        applyMood(pickRandom(['wink', 'joy']), { showBadge: true, persistentBadge: false });
+        scheduleNextIdleMood();
+      }
+    } else {
+      settleToFreePosition(dragState.currentLeft, dragState.currentTop);
+      if (!isCurrentRunBusy()) {
+        applyMood(pickRandom(['proud', 'star', 'joy', 'wave']), { showBadge: true, persistentBadge: false });
+        scheduleNextIdleMood();
+      }
+    }
+    syncPetStates();
+  };
+
+  const onPetBtnClick = event => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (suppressNextClick) {
+      suppressNextClick = false;
+      return;
+    }
+    handlePetClick();
+  };
+
+  const onPetDblClick = event => {
+    if (destroyed) return;
+    if (dockState.mode === 'edge' && (dockState.ratio === null || dockState.ratio === undefined)) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    resetDockToDefault({ animate: true });
+  };
+
+  const onPetMouseEnter = () => {
+    if (destroyed || dragState.dragging) return;
+    isPointerInside = true;
+    if (hoverLeaveTimer) {
+      clearTimeout(hoverLeaveTimer);
+      hoverLeaveTimer = 0;
+    }
+    if (isCurrentRunBusy()) return;
+    if (!popoverOpen) {
+      const hoverMood = pickRandom(HOVER_MOODS);
+      applyMood(hoverMood, { showBadge: true, durationMs: 2200 });
+    } else if (currentMoodKey === 'idle' || currentMoodKey === 'sleepy') {
+      applyMood('wink', { showBadge: true, durationMs: 2000 });
+    }
+  };
+
+  const onPetMouseLeave = () => {
+    if (destroyed) return;
+    isPointerInside = false;
+    if (dragState.dragging) return;
+    if (hoverLeaveTimer) clearTimeout(hoverLeaveTimer);
+    hoverLeaveTimer = window.setTimeout(() => {
+      hoverLeaveTimer = 0;
+      if (destroyed || isPointerInside || isCurrentRunBusy() || dragState.dragging) return;
+      if (!popoverOpen && (currentMoodKey === 'wink' || currentMoodKey === 'wave')) {
+        applyMood('idle', { showBadge: false });
+      }
+    }, 900);
+  };
+
+  const onVisibilityChange = () => {
+    if (destroyed) return;
+    try {
+      if (document.hidden) {
+        stopIdleMoodScheduler();
+      } else {
+        scheduleNextIdleMood();
+      }
+    } catch {}
+  };
+
+  const onInputChange = () => {
+    autoResizeInput();
+    syncInputControls();
+  };
+
+  const onInputKeyDown = event => {
+    if (event.key === 'Escape' && !event.isComposing) {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      return;
+    }
+    if (
+      event.key === 'Enter' &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      !event.isComposing &&
+      event.keyCode !== 229
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      void sendMessage();
+    }
+  };
+
+  const onSendClick = event => {
+    event.preventDefault();
+    event.stopPropagation();
+    void sendMessage();
+  };
+
+  const onPopoverClick = event => {
+    event.stopPropagation();
+  };
+
+  const onDocumentPointerDown = event => {
+    if (destroyed || !popoverOpen) return;
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : null;
+    if (path) {
+      if (path.includes(popoverEl) || path.includes(perchEl)) return;
+    } else {
+      const target = event.target;
+      if (target && (popoverEl.contains(target) || perchEl.contains(target))) return;
+    }
+    close();
+  };
+
+  const onDocumentKeyDown = event => {
+    if (destroyed || !popoverOpen) return;
+    if (event.key === 'Escape' && !event.isComposing) {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    }
+  };
+
+  const onWindowResize = () => {
+    if (destroyed) return;
+    if (!dragState.dragging && !settleTimer) {
+      applyDockPosition();
+    }
+    if (popoverOpen) scheduleArrowUpdate();
+  };
+
+  petBtn.addEventListener('pointerdown', onPetPointerDown);
+  petBtn.addEventListener('pointermove', onPetPointerMove);
+  petBtn.addEventListener('pointerup', finishPointerDrag);
+  petBtn.addEventListener('pointercancel', finishPointerDrag);
+  petBtn.addEventListener('click', onPetBtnClick);
+  petBtn.addEventListener('dblclick', onPetDblClick);
+  petBtn.addEventListener('mouseenter', onPetMouseEnter);
+  petBtn.addEventListener('mouseleave', onPetMouseLeave);
+  inputEl.addEventListener('input', onInputChange);
+  inputEl.addEventListener('keydown', onInputKeyDown);
+  sendBtn.addEventListener('click', onSendClick);
+  popoverEl.addEventListener('click', onPopoverClick);
+  document.addEventListener('pointerdown', onDocumentPointerDown, true);
+  document.addEventListener('keydown', onDocumentKeyDown);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('resize', onWindowResize);
+  window.addEventListener('dimension-pet-quality', renderPets);
+
+  if (typeof ResizeObserver === 'function') {
+    try {
+      layoutObserver = new ResizeObserver(() => {
+        if (destroyed) return;
+        if (!dragState.dragging && !settleTimer) {
+          applyDockPosition();
+        }
+        if (popoverOpen) scheduleArrowUpdate();
+      });
+      layoutObserver.observe(hostEl);
+      const shellEl = hostEl.closest?.('.main-shell');
+      if (shellEl && shellEl !== hostEl) {
+        layoutObserver.observe(shellEl);
+      }
+    } catch {
+      layoutObserver = null;
+    }
+  }
+
+  renderPets();
+  applyDockPosition();
+  scheduleNextIdleMood();
+
+  function destroy() {
+    if (destroyed) return;
+    destroyed = true;
+    popoverOpen = false;
+    fetchSeq++;
+    avatarReqSeq++;
+    if (arrowRaf) cancelAnimationFrame(arrowRaf);
+    if (openRaf) cancelAnimationFrame(openRaf);
+    if (scrollRaf) cancelAnimationFrame(scrollRaf);
+    if (swapTimer) clearTimeout(swapTimer);
+    if (hoverLeaveTimer) clearTimeout(hoverLeaveTimer);
+    if (suppressClickTimer) clearTimeout(suppressClickTimer);
+    clearSettleTimers();
+    for (const t of draftResetTimers) clearTimeout(t);
+    draftResetTimers.clear();
+    stopIdleMoodScheduler();
+    hideMoodBadge();
+    if (layoutObserver) {
+      try { layoutObserver.disconnect(); } catch {}
+      layoutObserver = null;
+    }
+    petBtn.removeEventListener('pointerdown', onPetPointerDown);
+    petBtn.removeEventListener('pointermove', onPetPointerMove);
+    petBtn.removeEventListener('pointerup', finishPointerDrag);
+    petBtn.removeEventListener('pointercancel', finishPointerDrag);
+    petBtn.removeEventListener('click', onPetBtnClick);
+    petBtn.removeEventListener('dblclick', onPetDblClick);
+    petBtn.removeEventListener('mouseenter', onPetMouseEnter);
+    petBtn.removeEventListener('mouseleave', onPetMouseLeave);
+    inputEl.removeEventListener('input', onInputChange);
+    inputEl.removeEventListener('keydown', onInputKeyDown);
+    sendBtn.removeEventListener('click', onSendClick);
+    popoverEl.removeEventListener('click', onPopoverClick);
+    document.removeEventListener('pointerdown', onDocumentPointerDown, true);
+    document.removeEventListener('keydown', onDocumentKeyDown);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    window.removeEventListener('resize', onWindowResize);
+    window.removeEventListener('dimension-pet-quality', renderPets);
+    review.destroy();
+    detailView.destroy();
+    promptDirector.destroy();
+    perchEl.remove();
+    popoverEl.remove();
+    runCache.clear();
+    resolvedChoiceState.clear();
+  }
+
+  return {
+    renderPets,
+    setBotId,
+    getSelectedBotId,
+    setRunId,
+    open,
+    close,
+    toggle,
+    isOpen,
+    refreshReview: review.select,
+    migrateReview: review.migrate,
+    playPromptAnimation: (promptText) => {
+      const seqToken = promptDirector.beginWriting();
+      return deliverDraft(review.take(), promptText, seqToken);
+    },
+    getPromptFxState: () => promptDirector.getState(),
+    destroy,
+  };
+}

@@ -41,7 +41,7 @@ export async function mountLivingMemorySection({
   try {
     state = await api(`/api/dimension/living-memory?botId=${encodeURIComponent(botId)}&groupId=${encodeURIComponent(groupId)}`);
   } catch (err) {
-    if (host.isConnected) host.replaceChildren(mk('p', 'lm-status-note', `✦ 活体记忆回廊暂时没能打开：${err?.message || '读取失败'}。稍后重新打开记忆面板即可重试。`));
+    if (host.isConnected) host.replaceChildren(mk('p', 'lm-status-note', `活体记忆回廊暂时没能打开：${err?.message || '读取失败'}。稍后重新打开记忆面板即可重试。`));
     notifyError(`活体记忆读取失败：${err?.message || '请稍后重试'}`);
     return;
   }
@@ -114,7 +114,7 @@ export async function mountLivingMemorySection({
     sleepBtn.onclick = async () => {
       sleepBtn.disabled = true;
       statusLine.hidden = false;
-      statusLine.textContent = '✦ 正在潜入梦境整理记忆星屑与抚平矛盾…';
+      statusLine.textContent = '正在潜入梦境整理记忆星屑与抚平矛盾…';
       try {
         const res = await api('/api/dimension/living-memory', {
           method: 'POST',
@@ -125,7 +125,7 @@ export async function mountLivingMemorySection({
         const m = res?.mergedDuplicateCount || 0;
         const c = res?.conflictsResolved || 0;
         const e = res?.expiredMidCleaned || 0;
-        statusLine.textContent = `✦ 梦境整理完毕：凝结近期动态 ${p} 枚 · 归并重影 ${m} 处 · 抚平矛盾 ${c} 处 · 拂去过期星屑 ${e} 枚。`;
+        statusLine.textContent = `梦境整理完毕：凝结近期动态 ${p} 枚 · 归并重影 ${m} 处 · 抚平矛盾 ${c} 处 · 拂去过期星屑 ${e} 枚。`;
         if ((p + m + c + e) > 0 && onNeedReload) {
           await onNeedReload();
           return;
@@ -190,7 +190,7 @@ export async function mountLivingMemorySection({
               rapportNotes: rapInput.value,
             }),
           });
-          affNote.textContent = '✦ 已铭刻最新心绪切片';
+          affNote.textContent = '已铭刻最新心绪切片';
         } catch (err) {
           affNote.textContent = err.message;
         } finally {
@@ -206,7 +206,7 @@ export async function mountLivingMemorySection({
     const workEps = state?.workEpisodes || [];
     if (workEps.length > 0) {
       const epDetails = mk('details', 'lm-work-bridge');
-      epDetails.append(mk('summary', '', `✦ 并肩作战的委托余音（${workEps.length} 卷 · 日常闲谈自动可忆）`));
+      epDetails.append(mk('summary', '', `并肩作战的委托余音（${workEps.length} 卷 · 日常闲谈自动可忆）`));
       const epList = mk('div', 'lm-work-list');
       for (const ep of workEps.slice(0, 6)) {
         const item = mk('div', 'lm-work-item');
@@ -243,7 +243,7 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
     loreState = await api('/api/dimension/lorebook');
   } catch (err) {
     if (host.isConnected) {
-      host.replaceChildren(mk('p', 'lm-status-note', `✦ 共同梗词典暂时读取失败：${err?.message || '请稍后重试'}`));
+      host.replaceChildren(mk('p', 'lm-status-note', `共同梗词典暂时读取失败：${err?.message || '请稍后重试'}`));
     }
     return;
   }
@@ -294,8 +294,10 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
 
     const head = mk('div', 'lm-lore-head');
     const titleBox = mk('div', '');
+    const loreTitle = mk('strong', 'lm-bar-title');
+    loreTitle.innerHTML = `${svgIcon('sparkles', 14)} <span>共同梗词典 &amp; 多源查梗（${loreState?.totalCount || 0} 条）</span>`;
     titleBox.append(
-      mk('strong', 'lm-bar-title', `✦ 共同梗词典 & 多源查梗（${loreState?.totalCount || 0} 条）`),
+      loreTitle,
       mk('span', 'lm-bar-sub', '内置 B站 BV 详情/标签直读、梗Wiki、百度百科、Bing 与维基百科，并可自由添加自定义搜索地址')
     );
     head.append(titleBox);
@@ -338,7 +340,7 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
             method: 'POST',
             body: JSON.stringify({ action: 'settings', chatAutoWebLookup: val }),
           });
-          setStatus(val ? '✦ 已开启聊天免配置自动查新梗与实时核实' : '✦ 已暂停聊天自动联网核实（仍使用本地梗词典）');
+          setStatus(val ? '已开启聊天免配置自动查新梗与实时核实' : '已暂停聊天自动联网核实（仍使用本地梗词典）');
         } catch (err) {
           inp.checked = !val;
           notifyError(`保存开关失败：${err?.message || '请稍后重试'}`, host);
@@ -353,7 +355,7 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
             method: 'POST',
             body: JSON.stringify({ action: 'settings', loreAutoLearn: val }),
           });
-          setStatus(val ? '✦ 已开启科普自动学习（教一次全员记住）' : '✦ 已暂停自动学习，仅保留手动/导入管理');
+          setStatus(val ? '已开启科普自动学习（教一次全员记住）' : '已暂停自动学习，仅保留手动/导入管理');
         } catch (err) {
           inp.checked = !val;
           notifyError(`保存开关失败：${err?.message || '请稍后重试'}`, host);
@@ -371,11 +373,8 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
       lookupCfg.enableWikipedia,
     ].filter(Boolean).length;
     const enabledCustomCount = lookupCfg.customSources.filter((s) => s.enabled !== false).length;
-    const srcToggleBtn = mk(
-      'button',
-      'text-btn lm-lore-src-toggle',
-      `${sourcesPanelOpen ? '▾' : '▸'} 搜索源与自定义地址（内置 ${enabledBuiltinCount}/5 · 自定义 ${enabledCustomCount}）`
-    );
+    const srcToggleBtn = mk('button', 'text-btn lm-lore-src-toggle');
+    srcToggleBtn.innerHTML = `${svgIcon(sourcesPanelOpen ? 'chevronDown' : 'chevronRight', 12)} <span>搜索源与自定义地址（内置 ${enabledBuiltinCount}/5 · 自定义 ${enabledCustomCount}）</span>`;
     srcToggleBtn.type = 'button';
     srcToggleBtn.onclick = () => {
       sourcesPanelOpen = !sourcesPanelOpen;
@@ -423,7 +422,7 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
         draftCfg.priorityDomains = doms;
         saveSrcBtn.disabled = true;
         try {
-          await saveLookupConfig(draftCfg, '✦ 搜索源与优先出处站点已保存并生效');
+          await saveLookupConfig(draftCfg, '搜索源与优先出处站点已保存并生效');
         } catch (err) {
           notifyError(`保存搜索源失败：${err?.message || '请检查配置'}`, host);
         } finally {
@@ -456,7 +455,7 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
               customSources: lookupCfg.customSources.map((x) => (x.id === s.id ? { ...x, enabled: x.enabled === false } : x)),
             };
             try {
-              await saveLookupConfig(next, `✦ 已${s.enabled === false ? '启用' : '停用'}搜索源「${s.name}」`);
+              await saveLookupConfig(next, `已${s.enabled === false ? '启用' : '停用'}搜索源「${s.name}」`);
             } catch (err) {
               notifyError(`更新失败：${err?.message || '请稍后重试'}`, host);
             }
@@ -469,7 +468,7 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
               customSources: lookupCfg.customSources.filter((x) => x.id !== s.id),
             };
             try {
-              await saveLookupConfig(next, `✦ 已移除自定义搜索源「${s.name}」`);
+              await saveLookupConfig(next, `已移除自定义搜索源「${s.name}」`);
             } catch (err) {
               notifyError(`删除失败：${err?.message || '请稍后重试'}`, host);
             }
@@ -509,7 +508,7 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
               { name: name || '自定义源', urlTemplate, format: csFmt.value, enabled: true },
             ],
           };
-          await saveLookupConfig(next, `✦ 已添加搜索源「${name || '自定义源'}」`);
+          await saveLookupConfig(next, `已添加搜索源「${name || '自定义源'}」`);
         } catch (err) {
           notifyError(`添加搜索地址失败：${err?.message || '请检查地址格式'}`, host);
         } finally {
@@ -552,7 +551,7 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
         testResultBox.append(mk('div', 'lm-lore-test-empty', `${res.fromCache ? '[缓存] ' : ''}${res.summary || res.error || '未查到公开结果'}`));
         return;
       }
-      const bar = mk('div', 'lm-lore-test-meta', `${res.fromCache ? '⚡ 缓存秒返 · ' : ''}命中 ${items.length} 条出处参考（点击链接可查看原址，或一键带入下方词典）`);
+      const bar = mk('div', 'lm-lore-test-meta', `${res.fromCache ? '缓存秒返 · ' : ''}命中 ${items.length} 条出处参考（点击链接可查看原址，或一键带入下方词典）`);
       testResultBox.append(bar);
       for (const it of items) {
         const hit = mk('div', 'lm-lore-hit-card');
@@ -567,7 +566,7 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
         const right = mk('div', 'lm-lore-item-ctrls');
         const safeUrl = safeExternalUrl(it.url);
         if (safeUrl) {
-          const link = mk('a', 'text-btn lm-lore-hit-link', '打开出处 ↗');
+          const link = mk('a', 'text-btn lm-lore-hit-link', '打开出处');
           link.href = safeUrl;
           link.target = '_blank';
           link.rel = 'noopener noreferrer';
@@ -582,7 +581,7 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
           const tail = safeUrl ? `（出处：${it.sourceLabel || '网络'} ${safeUrl}）` : '';
           meanInp.value = `${it.snippet || it.title || ''}${tail}`.trim();
           meanInp.focus();
-          setStatus(`✦ 已将「${it.sourceLabel || '网络'}」查到的出处释义填入下方，微调后点击「存入梗词典」即可全员生效`);
+          setStatus(`已将「${it.sourceLabel || '网络'}」查到的出处释义填入下方，微调后点击「存入梗词典」即可全员生效`);
         };
         right.append(pickBtn);
         htop.append(left, right);
@@ -599,7 +598,7 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
       testBtn.disabled = true;
       testBtn.textContent = '查证中…';
       testResultBox.hidden = false;
-      testResultBox.replaceChildren(mk('div', 'lm-lore-test-empty', `✦ 正在并发查询已启用的多源梗库与百科「${q}」…`));
+      testResultBox.replaceChildren(mk('div', 'lm-lore-test-empty', `正在并发查询已启用的多源梗库与百科「${q}」…`));
       try {
         const res = await api('/api/dimension/lorebook', {
           method: 'POST',
@@ -660,7 +659,7 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
             scope: scopeSel.value,
           }),
         });
-        setStatus(`✦ 已存入梗词条「${title}」，聊到相关关键词时自动触发`);
+        setStatus(`已存入梗词条「${title}」，聊到相关关键词时自动触发`);
         renderLore();
       } catch (err) {
         notifyError(`保存词条失败：${err?.message || '请稍后重试'}`, host);
@@ -689,7 +688,7 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
         loreState = res;
         renderLore();
         if (typeof window.__dimensionToast === 'function') {
-          window.__dimensionToast(`✦ 已导入梗包：新增 ${res.added || 0} 条，更新 ${res.updated || 0} 条`);
+          window.__dimensionToast(`已导入梗包：新增 ${res.added || 0} 条，更新 ${res.updated || 0} 条`);
         }
       } catch (err) {
         notifyError(`导入梗包失败：${err?.message || 'JSON 格式不正确'}`, host);
@@ -790,7 +789,7 @@ export async function mountCoreMindOverview({ api, host, botId }) {
   try {
     state = await api(`/api/dimension/living-memory?botId=${encodeURIComponent(botId)}`);
   } catch (err) {
-    if (host.isConnected) host.replaceChildren(mk('p', 'lm-status-note', `✦ 心智回廊暂时没能展开：${err?.message || '读取失败'}。`));
+    if (host.isConnected) host.replaceChildren(mk('p', 'lm-status-note', `心智回廊暂时没能展开：${err?.message || '读取失败'}。`));
     notifyError(`心智回廊读取失败：${err?.message || '请稍后重试'}`);
     return;
   }
@@ -802,8 +801,10 @@ export async function mountCoreMindOverview({ api, host, botId }) {
     const box = mk('section', 'lm-core-mind-banner');
     const head = mk('div', 'lm-core-mind-head');
     const titleWrap = mk('div', '');
+    const mindTitle = mk('strong', 'lm-bar-title');
+    mindTitle.innerHTML = `${svgIcon('sparkles', 14)} <span>四大心智回廊（13 枚微思绪凝练视图）</span>`;
     titleWrap.append(
-      mk('strong', 'lm-bar-title', '✦ 四大心智回廊（13 枚微思绪凝练视图）'),
+      mindTitle,
       mk('span', 'lm-bar-sub', mind.relativeTime ? `上次入梦凝练：${mind.relativeTime}` : '统摄潜台词感知、星屑代谢、羁绊演化与幕后自省')
     );
     const refreshLabel = `凝练并刷新心智环${MODEL_HINT}`;

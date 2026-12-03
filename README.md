@@ -2,11 +2,11 @@
 
 DimensionAgent 是一款 Windows 桌面 AI 角色聊天与协作软件。你可以和一个角色聊日常，让八位角色同台讨论，也可以打开 Work 工坊，让她们在你的项目里读代码、修改文件、跑测试。
 
-[下载 Windows x64 安装包](https://github.com/Lzum1Guce/DimensionAgent/releases/download/v0.7.31/DimensionAgent-0.7.31-Windows-x64-Setup.exe) · [查看发布说明与校验文件](https://github.com/Lzum1Guce/DimensionAgent/releases/latest)
+[下载最新 Windows x64 安装包 (v0.7.31)](https://github.com/Lzum1Guce/DimensionAgent/releases/download/v0.7.31/DimensionAgent-0.7.31-Windows-x64-Setup.exe) · [查看发布说明与校验文件](https://github.com/Lzum1Guce/DimensionAgent/releases/latest)
 
-## v0.7.31 的工作环境
+## v0.7.32 的工作环境
 
-新配置默认选择「原系统 CLI」。搜索和读取网页使用 WSL 的只读网页沙盒，修改项目、构建和运行测试使用 Windows 已安装的 CLI。升级后会保留已有执行策略，可在「客户端设置 → 工坊 CLI 与沙盒」切换。网页读取需要已配置的 `dimension-sandbox`、Bubblewrap 和 Python 3。
+Work 任务默认直接调用 Windows 本机已安装的 CLI（Codex、Claude Code、Gemini CLI、Kimi Code、DeepSeek Harness、Hermes 等）在选定项目目录中执行，并取消单次长任务的默认超时截断。网页读取改由内置 WebView2 浏览引擎提供，不再强制依赖 WSL 网页沙盒；界面支持中英双语一键切换、`Ctrl+K` 命令面板与桌宠只读状态陪伴。执行策略可在「客户端设置 → 工坊 CLI 与沙盒」中调整。
 
 ## Chat · 和八位角色一起聊天
 
@@ -39,9 +39,9 @@ Work 群聊现在默认由群主拟计划、分配成员并审查交付。确认
 
 ## 第一次使用
 
-1. 在 Windows 10/11 x64 上安装客户端。缺少 WebView2 的电脑首次安装需要联网。当前 v0.7.31 安装包未签名，Windows 可能显示 SmartScreen 提示。
+1. 在 Windows 10/11 x64 上安装客户端。缺少 WebView2 的电脑首次安装需要联网。当前已发布安装包未签名，Windows 可能显示 SmartScreen 提示。
 2. 从开始菜单打开 DimensionAgent，在模型设置中填写自己的服务地址、模型名和密钥。选一个角色发出第一条消息，或进入「AI 娘茶话会」开始群聊。
-3. 需要编程协作时，再选择项目目录和 Work 工位。外部 CLI、GitHub、WSL 沙盒和语音服务按需配置。
+3. 需要编程协作时，再选择项目目录和 Work 工位。外部 CLI、GitHub、外部 MCP 扩展和语音服务按需配置。
 
 新安装从空白聊天记录开始。模型调用使用你自己的账号和配额，安装包不含开发者的密钥、聊天记录或个人工作区。
 

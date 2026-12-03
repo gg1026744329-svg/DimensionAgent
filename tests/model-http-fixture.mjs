@@ -482,6 +482,19 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(200, { 'Content-Type': 'text/html' });
         res.end(`<p>${credential}</p>`);
         return;
+      case 'work-delayed-headers':
+      case 'responses-work-delayed-first-body':
+      case 'work-shared-first-budget': {
+        if (scenario !== 'responses-work-delayed-first-body') await pause(350);
+        if (res.destroyed) return;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.flushHeaders();
+        if (scenario !== 'work-delayed-headers') await pause(350);
+        if (!res.destroyed) res.end(JSON.stringify(responses ? responsesReply : jsonReply));
+        return;
+      }
+      case 'work-accepted-without-headers':
+        return;
       case 'slow-headers':
       case 'vision-slow-headers':
         // No timer or work outlives the client's cancellation.
@@ -542,6 +555,7 @@ try {
     });
   } finally { clearTimeout(guard); }
   assert.equal(redirectedRequests, 0, 'A redirect was followed');
+  assert.equal(requests['work-accepted-without-headers'], 1, 'Ambiguous model POST was replayed');
   assert.equal(errors.length, 0, errors.join('\n'));
   assert.ok(largestChatRequest > 10 * 1024 * 1024 && largestChatRequest <= 12 * 1024 * 1024,
     'Independent image request bound was not exercised');

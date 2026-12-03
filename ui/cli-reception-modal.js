@@ -1,8 +1,8 @@
 import { arrangeModels, effortLevels, modelChoice } from './model-catalog-view.js';
 /**
- * DimensionAgent · 接待模型「本机 CLI」设置弹窗与通用判断工具 (ESM)
+ * DimensionAgent · 本机 CLI 模型设置弹窗与通用判断工具 (ESM)
  * - 零 Emoji / 极简单色线性 SVG / 严格 CSP 合规
- * - 统一服务于 Chat 主底栏模型菜单、像素剧院/沉浸舞台模型浮窗、Work 接待模型与游乐场接待模型
+ * - 统一服务于 Chat 主底栏模型菜单与沉浸舞台模型浮窗
  */
 
 import { cliEngineDisplayName, cliOptions } from './cli-engine-catalog.js';
@@ -67,6 +67,12 @@ export function getCachedCliHarnesses() {
   return cachedHarnesses;
 }
 
+export function setCachedCliHarnesses(list) {
+  if (Array.isArray(list) && list.length) {
+    cachedHarnesses = list;
+  }
+}
+
 export async function fetchCliHarnesses(api, { refresh = false } = {}) {
   const data = await api(`/api/dimension/cli-sandbox/status${refresh ? '?refresh=1' : ''}`);
   const list = Array.isArray(data?.harnesses) ? data.harnesses : [];
@@ -92,12 +98,12 @@ export function openCliReceptionModal({
   const dialog = document.createElement('dialog');
   dialog.className = 'cli-rec-dialog';
   dialog.id = 'cliReceptionDialog';
-  dialog.setAttribute('aria-label', '接待模型本机 CLI 设置');
+  dialog.setAttribute('aria-label', '本机 CLI 模型设置');
 
   dialog.innerHTML = `
     <div class="cli-rec-head">
       <div class="cli-rec-head-left">
-        <h2 class="cli-rec-title">接待模型 · 本机 CLI 设置</h2>
+        <h2 class="cli-rec-title">本机 CLI 模型设置</h2>
         <span class="cli-rec-bot-chip" data-role="bot-chip"></span>
       </div>
       <div class="cli-rec-head-actions">
@@ -107,17 +113,17 @@ export function openCliReceptionModal({
     </div>
     <div class="cli-rec-toolbar">
       <div class="cli-rec-cur-pill" data-role="current-pill"></div>
-      <input type="search" class="cli-rec-search" data-role="search" placeholder="搜索可用模型或 CLI 引擎（如 neon / xhigh / claude / kimi）…" autocomplete="off" spellcheck="false">
+      <input type="search" class="cli-rec-search" data-role="search" placeholder="搜索可用模型或 CLI 引擎（如 claude / codex / kimi / gemini）…" autocomplete="off" spellcheck="false">
     </div>
     <div class="cli-rec-body thin-scroll" data-role="body"></div>
     <div class="cli-rec-foot">
       <label class="cli-rec-sync-label">
         <input type="checkbox" data-role="sync-work" ${defaultSyncWorkLead ? 'checked' : ''}>
-        <span>同步设为该角色在 Work 工坊的接待模型</span>
+        <span>同步设为该角色在 Work 工坊的默认模型</span>
       </label>
       <p class="cli-rec-status" data-role="status" role="status"></p>
       <div class="cli-rec-head-actions">
-        <button type="button" class="cli-rec-btn" data-role="use-api" hidden>切回维度 API</button>
+        <button type="button" class="cli-rec-btn" data-role="use-api" hidden>切回内置 API</button>
       </div>
     </div>
   `;
@@ -151,13 +157,13 @@ export function openCliReceptionModal({
     dot.className = 'cli-rec-dot';
     const txt = document.createElement('span');
     if (isCliSelection(activeSel)) {
-      txt.innerHTML = `当前接待：<strong></strong>`;
+      txt.innerHTML = `当前模型：<strong></strong>`;
       txt.querySelector('strong').textContent = formatCliSelectionLabel(activeSel);
       useApiBtn.hidden = typeof onSwitchToApi !== 'function';
     } else {
       const apiModel = activeSel?.model ? `${activeSel.providerId ? `${activeSel.providerId} / ` : ''}${activeSel.model}` : '未指定';
-      txt.innerHTML = `当前接待：<strong></strong>`;
-      txt.querySelector('strong').textContent = `维度 API（${apiModel}）`;
+      txt.innerHTML = `当前模型：<strong></strong>`;
+      txt.querySelector('strong').textContent = `内置 API（${apiModel}）`;
       useApiBtn.hidden = true;
     }
     curPill.append(dot, txt);
@@ -166,7 +172,7 @@ export function openCliReceptionModal({
   const pickCliModel = async ({ engineId, cliProvider = '', model = '', reasoningEffort = '' }) => {
     if (busy) return;
     busy = true;
-    statusEl.textContent = '正在应用本机 CLI 接待模型…';
+    statusEl.textContent = '正在应用本机 CLI 模型…';
     const nextSel = {
       mode: 'cli',
       providerId: `cli:${engineId}`,
@@ -181,10 +187,10 @@ export function openCliReceptionModal({
       }
       activeSel = nextSel;
       updateCurrentPill();
-      statusEl.textContent = `已切换接待模型为：${formatCliSelectionLabel(nextSel)}`;
+      statusEl.textContent = `已切换模型为：${formatCliSelectionLabel(nextSel)}`;
       dialog.close();
     } catch (err) {
-      statusEl.textContent = err?.message || '切换本机 CLI 接待模型失败';
+      statusEl.textContent = err?.message || '切换本机 CLI 模型失败';
     } finally {
       busy = false;
     }
@@ -396,13 +402,13 @@ export function openCliReceptionModal({
       const miss = document.createElement('div');
       miss.className = 'cli-rec-missing-note';
       const txt = document.createElement('span');
-      txt.textContent = `未安装引擎：${missing.map((x) => x.meta.label).join('、')}`;
+      txt.textContent = `本机未检测到：${missing.map((x) => x.meta.label).join('、')}`;
       miss.appendChild(txt);
       if (typeof onOpenSandboxSettings === 'function') {
         const go = document.createElement('button');
         go.type = 'button';
         go.className = 'cli-rec-btn';
-        go.textContent = '前往安装管理';
+        go.textContent = '前往引擎设置';
         go.addEventListener('click', () => {
           dialog.close();
           onOpenSandboxSettings();
@@ -444,7 +450,7 @@ export function openCliReceptionModal({
   useApiBtn.addEventListener('click', async () => {
     if (busy || typeof onSwitchToApi !== 'function') return;
     busy = true;
-    statusEl.textContent = '正在切回维度 API…';
+    statusEl.textContent = '正在切回内置 API…';
     try {
       if (await onSwitchToApi({ syncWorkLead: Boolean(syncWorkChk.checked) }) === false) {
         statusEl.textContent = '切换未完成，请检查 API 配置后重试。';
@@ -452,7 +458,7 @@ export function openCliReceptionModal({
       }
       dialog.close();
     } catch (err) {
-      statusEl.textContent = err?.message || '切回维度 API 失败';
+      statusEl.textContent = err?.message || '切回内置 API 失败';
     } finally {
       busy = false;
     }

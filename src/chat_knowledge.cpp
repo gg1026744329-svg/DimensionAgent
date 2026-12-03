@@ -150,6 +150,14 @@ struct WinHttpHandle {
     ~WinHttpHandle() { if (h) WinHttpCloseHandle(h); }
     WinHttpHandle(const WinHttpHandle&) = delete;
     WinHttpHandle& operator=(const WinHttpHandle&) = delete;
+    WinHttpHandle& operator=(WinHttpHandle&& other) noexcept {
+        if (this != &other) {
+            if (h) WinHttpCloseHandle(h);
+            h = other.h;
+            other.h = nullptr;
+        }
+        return *this;
+    }
     explicit operator bool() const { return h != nullptr; }
 };
 
@@ -183,41 +191,78 @@ HttpGetResult winhttp_get(const std::string& url, int timeout_ms, std::stop_toke
     const INTERNET_PORT port = comps.nPort ? comps.nPort : (is_https ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT);
 
     const int eff_timeout = std::clamp(timeout_ms, 800, 8000);
-    WinHttpHandle session(open_configured_winhttp_session(
-        L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) DimensionAgent/0.7",
-        0));
-    if (!session) {
-        res.error = "winhttp_open_failed";
-        return res;
-    }
-    WinHttpSetTimeouts(session.h, eff_timeout, eff_timeout, eff_timeout, eff_timeout);
-    WinHttpHandle conn(WinHttpConnect(session.h, host.c_str(), port, 0));
-    if (!conn) {
-        res.error = "winhttp_connect_failed";
-        return res;
-    }
-    WinHttpHandle req(WinHttpOpenRequest(
-        conn.h,
-        L"GET",
-        path.c_str(),
-        nullptr,
-        WINHTTP_NO_REFERER,
-        WINHTTP_DEFAULT_ACCEPT_TYPES,
-        is_https ? WINHTTP_FLAG_SECURE : 0));
-    if (!req) {
-        res.error = "winhttp_request_failed";
-        return res;
-    }
-    DWORD disable_flags = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
-    WinHttpSetOption(req.h, WINHTTP_OPTION_DISABLE_FEATURE, &disable_flags, sizeof(disable_flags));
-    DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-    WinHttpSetOption(req.h, WINHTTP_OPTION_REDIRECT_POLICY, &redirect_policy, sizeof(redirect_policy));
+    const NetworkProxySettings cur_proxy_cfg = get_network_proxy_settings();
+    const AutoRouteDecision route = (cur_proxy_cfg.mode == "auto")
+        ? decide_auto_proxy_route(url, cur_proxy_cfg.bypass)
+        : AutoRouteDecision::Direct;
+    const bool is_unknown_host = !has_active_bot_proxy_override() &&
+                                 cur_proxy_cfg.mode == "auto" &&
+                                 !url_prefers_direct(url) &&
+                                 !url_requires_proxy(url) &&
+                                 !url_matches_bypass(url, cur_proxy_cfg.bypass);
+    const bool allow_proxy_retry = !has_active_bot_proxy_override() &&
+                                   cur_proxy_cfg.mode == "auto" &&
+                                   route == AutoRouteDecision::TryDirectFirst;
 
     const std::wstring headers = L"Accept: application/rss+xml, application/atom+xml, application/xml, application/json, text/html;q=0.9, text/plain;q=0.8\r\n"
                                  L"Accept-Language: zh-CN,zh;q=0.9,en;q=0.6\r\n";
-    if (!WinHttpSendRequest(req.h, headers.c_str(), static_cast<DWORD>(headers.size()),
-                            WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-        !WinHttpReceiveResponse(req.h, nullptr)) {
+
+    WinHttpHandle session;
+    WinHttpHandle conn;
+    WinHttpHandle req;
+    bool used_proxy_fallback = false;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const bool try_proxy = (attempt == 1);
+        session = WinHttpHandle(open_configured_winhttp_session_for_url(
+            L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) DimensionAgent/0.7",
+            0,
+            url,
+            try_proxy,
+            try_proxy));
+        if (!session) {
+            res.error = "winhttp_open_failed";
+            return res;
+        }
+        WinHttpSetTimeouts(session.h, eff_timeout, eff_timeout, eff_timeout, eff_timeout);
+        conn = WinHttpHandle(WinHttpConnect(session.h, host.c_str(), port, 0));
+        if (!conn) {
+            res.error = "winhttp_connect_failed";
+            return res;
+        }
+        req = WinHttpHandle(WinHttpOpenRequest(
+            conn.h,
+            L"GET",
+            path.c_str(),
+            nullptr,
+            WINHTTP_NO_REFERER,
+            WINHTTP_DEFAULT_ACCEPT_TYPES,
+            is_https ? WINHTTP_FLAG_SECURE : 0));
+        if (!req) {
+            res.error = "winhttp_request_failed";
+            return res;
+        }
+        DWORD disable_flags = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
+        WinHttpSetOption(req.h, WINHTTP_OPTION_DISABLE_FEATURE, &disable_flags, sizeof(disable_flags));
+        DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+        WinHttpSetOption(req.h, WINHTTP_OPTION_REDIRECT_POLICY, &redirect_policy, sizeof(redirect_policy));
+
+        if (WinHttpSendRequest(req.h, headers.c_str(), static_cast<DWORD>(headers.size()),
+                               WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+            WinHttpReceiveResponse(req.h, nullptr)) {
+            used_proxy_fallback = try_proxy || (route == AutoRouteDecision::Proxy);
+            if (is_unknown_host) {
+                record_auto_proxy_host_outcome(url, used_proxy_fallback);
+            }
+            break;
+        }
+        if (attempt == 0 && allow_proxy_retry && !stop.stop_requested()) {
+            const auto refreshed = probe_network_proxy_with_latency({}, false);
+            const auto resolved = resolve_network_proxy(cur_proxy_cfg, refreshed);
+            if (resolved.use_proxy && (!resolved.winhttp_proxy_spec.empty() || !refreshed.detected_local_proxies.empty())) {
+                record_auto_proxy_host_outcome(url, true);
+                continue;
+            }
+        }
         res.error = "winhttp_send_failed";
         return res;
     }
@@ -2031,6 +2076,10 @@ LoreAutoLearnResult LorebookStore::auto_learn_from_turn(std::string_view user_te
         } catch (...) {}
     }
     return res;
+}
+
+HttpGetResult native_winhttp_get(const std::string& url, int timeout_ms, std::stop_token stop) {
+    return winhttp_get(url, timeout_ms, stop);
 }
 
 } // namespace dimension

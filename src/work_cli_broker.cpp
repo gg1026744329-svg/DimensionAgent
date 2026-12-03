@@ -4,6 +4,7 @@
 #include "dimension/work_cli_broker.hpp"
 #include "dimension/cli_context_bus.hpp"
 #include "dimension/network_proxy.hpp"
+#include "dimension/isolated_bot_pool.hpp"
 #include "dimension/atomic_file.hpp"
 #include "dimension/managed_workspaces.hpp"
 
@@ -232,6 +233,71 @@ std::wstring quote_win_arg(const std::wstring& arg) {
     return out;
 }
 
+std::vector<fs::path> collect_extended_windows_path_dirs() {
+    std::vector<fs::path> dirs;
+    std::set<std::string> seen;
+    auto push_dir = [&](const fs::path& p) {
+        if (p.empty()) return;
+        std::string key = ascii_lower(path_to_utf8(p));
+        while (key.size() > 3 && (key.back() == '\\' || key.back() == '/')) key.pop_back();
+        if (key.empty() || !seen.insert(key).second) return;
+        std::error_code ec;
+        if (fs::is_directory(p, ec)) dirs.push_back(p);
+    };
+    auto parse_path_env = [&](const std::wstring& raw) {
+        std::size_t pos = 0;
+        while (pos < raw.size()) {
+            const auto sep = raw.find(L';', pos);
+            std::wstring item = (sep == std::wstring::npos) ? raw.substr(pos) : raw.substr(pos, sep - pos);
+            pos = (sep == std::wstring::npos) ? raw.size() : sep + 1;
+            while (!item.empty() && (item.front() == L' ' || item.front() == L'"')) item.erase(item.begin());
+            while (!item.empty() && (item.back() == L' ' || item.back() == L'"')) item.pop_back();
+            if (item.empty()) continue;
+            if (item.find(L'%') != std::wstring::npos) {
+                wchar_t exp[4096]{};
+                const DWORD n = ExpandEnvironmentStringsW(item.c_str(), exp, 4096);
+                if (n > 0 && n < 4096) item.assign(exp);
+            }
+            push_dir(fs::path(item));
+        }
+    };
+    auto read_reg_path = [&](HKEY root, const wchar_t* subkey) {
+        HKEY k = nullptr;
+        if (RegOpenKeyExW(root, subkey, 0, KEY_READ, &k) != ERROR_SUCCESS) return;
+        DWORD type = 0, bytes = 0;
+        if (RegQueryValueExW(k, L"Path", nullptr, &type, nullptr, &bytes) == ERROR_SUCCESS &&
+            (type == REG_SZ || type == REG_EXPAND_SZ) && bytes >= sizeof(wchar_t)) {
+            std::wstring buf(bytes / sizeof(wchar_t), L'\0');
+            if (RegQueryValueExW(k, L"Path", nullptr, &type, reinterpret_cast<LPBYTE>(buf.data()), &bytes) == ERROR_SUCCESS) {
+                while (!buf.empty() && buf.back() == L'\0') buf.pop_back();
+                parse_path_env(buf);
+            }
+        }
+        RegCloseKey(k);
+    };
+    read_reg_path(HKEY_CURRENT_USER, L"Environment");
+    read_reg_path(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment");
+
+    const fs::path user_prof = utf8_to_path(env_var_utf8(L"USERPROFILE"));
+    const fs::path local_app = utf8_to_path(env_var_utf8(L"LOCALAPPDATA"));
+    const fs::path app_data = utf8_to_path(env_var_utf8(L"APPDATA"));
+    if (!user_prof.empty()) {
+        push_dir(user_prof / L"nodejs");
+        push_dir(user_prof / L".local" / L"bin");
+        push_dir(user_prof / L".cargo" / L"bin");
+        push_dir(user_prof / L".bun" / L"bin");
+        push_dir(user_prof / L".volta" / L"bin");
+        push_dir(user_prof / L"scoop" / L"shims");
+    }
+    if (!app_data.empty()) push_dir(app_data / L"npm");
+    if (!local_app.empty()) {
+        push_dir(local_app / L"pnpm");
+        push_dir(local_app / L"Microsoft" / L"WinGet" / L"Links");
+        push_dir(local_app / L"Programs" / L"nodejs");
+    }
+    return dirs;
+}
+
 std::string find_in_windows_path(std::initializer_list<const wchar_t*> names) {
     for (const wchar_t* name : names) {
         wchar_t buf[4096]{};
@@ -239,6 +305,14 @@ std::string find_in_windows_path(std::initializer_list<const wchar_t*> names) {
         if (len > 0 && len < 4096) {
             std::error_code ec;
             if (fs::is_regular_file(buf, ec)) return wide_to_utf8(std::wstring_view(buf, len));
+        }
+    }
+    const auto extra_dirs = collect_extended_windows_path_dirs();
+    std::error_code ec;
+    for (const auto& dir : extra_dirs) {
+        for (const wchar_t* name : names) {
+            const fs::path cand = dir / name;
+            if (fs::is_regular_file(cand, ec)) return path_to_utf8(fs::absolute(cand, ec));
         }
     }
     return {};
@@ -326,7 +400,7 @@ bool should_skip_walk_dir(std::string_view name) {
     const auto low = ascii_lower(name);
     return low == ".git" || low == "node_modules" || low == "__pycache__" ||
            low == ".venv" || low == "venv" || low == ".hermes" || low == ".kimi" ||
-           low == ".dimension" || low == ".dimension-cli-tmp" || low == "target" ||
+           low == ".dimension" || low == ".dimension-cli-tmp" || low == ".agent-tools" || low == "target" ||
            low == ".next" || low == "dist-cache";
 }
 
@@ -347,7 +421,12 @@ std::string read_small_file(const fs::path& p) {
     if (!in) return {};
     std::ostringstream oss;
     oss << in.rdbuf();
-    return oss.str();
+    std::string out = oss.str();
+    if (out.size() >= 3 && static_cast<unsigned char>(out[0]) == 0xEF &&
+        static_cast<unsigned char>(out[1]) == 0xBB && static_cast<unsigned char>(out[2]) == 0xBF) {
+        out.erase(0, 3);
+    }
+    return out;
 }
 
 std::map<std::string, FileSnap> snapshot_workspace(const fs::path& root) {
@@ -478,6 +557,10 @@ Json CliNativeModelGroup::to_json() const {
 Json CliHarnessDescriptor::to_json() const {
     A groups;
     for (const auto& g : native_model_groups) groups.push_back(g.to_json());
+    O windows;
+    for (const auto& [mid, win] : native_model_windows) {
+        if (!mid.empty() && win >= 8192U) windows[mid] = static_cast<double>(win);
+    }
     return O{
         {"id", id},
         {"name", name},
@@ -492,6 +575,7 @@ Json CliHarnessDescriptor::to_json() const {
         {"nativeStatusLabel", native_status_label},
         {"nativeDefaultModel", native_default_model},
         {"nativeModelGroups", std::move(groups)},
+        {"nativeModelWindows", std::move(windows)},
         {"sandboxInstalled", sandbox_installed},
         {"sandboxBinaryPath", sandbox_binary_path},
         {"sandboxVersion", sandbox_version},
@@ -566,6 +650,7 @@ Json NormalizedCliEvent::to_json() const {
         {"isError", is_error},
         {"exitCode", static_cast<double>(exit_code)},
         {"inputTokens", static_cast<double>(input_tokens)},
+        {"cachedInputTokens", cached_input_tokens ? Json(*cached_input_tokens) : Json()},
         {"outputTokens", static_cast<double>(output_tokens)}
     };
 }
@@ -592,6 +677,7 @@ Json CliHarnessRunResult::to_json() const {
         {"error", error_detail},
         {"durationMs", static_cast<double>(duration_ms)},
         {"inputTokens", static_cast<double>(input_tokens)},
+        {"cachedInputTokens", cached_input_tokens ? Json(*cached_input_tokens) : Json()},
         {"outputTokens", static_cast<double>(output_tokens)},
         {"files", std::move(files)}
     };
@@ -947,6 +1033,9 @@ std::string normalize_cli_anthropic_base_url(std::string_view raw) {
 void maybe_prewarm_hermes_gateway(const std::string& binary_path, const fs::path& hermes_home) {
 #ifdef _WIN32
     if (binary_path.empty() || hermes_home.empty()) return;
+    // A managed launcher may bootstrap an installation in an explicit profile.
+    // Hermes' session client starts that profile's gateway using its installed interpreter.
+    if (!env_var_utf8(L"HERMES_HOME").empty()) return;
     std::error_code ec;
     const fs::path bin_p = utf8_to_path(binary_path);
     if (!fs::is_regular_file(bin_p, ec) || !fs::is_directory(hermes_home, ec)) return;
@@ -1211,6 +1300,26 @@ void probe_hermes_native(CliHarnessDescriptor& d, const fs::path& hermes_home) {
         : (d.installed ? "已安装" : "未安装");
 }
 
+std::string find_kimi_cli_from_migration_report(const fs::path& kimi_home) {
+    std::error_code ec;
+    const fs::path report_p = kimi_home / L"migration-report.json";
+    if (!fs::is_regular_file(report_p, ec)) return {};
+    try {
+        const auto doc = Json::parse(read_small_file(report_p));
+        const std::string src = trim_copy(jstr(doc, "source"));
+        if (src.empty()) return {};
+        const fs::path base = utf8_to_path(src);
+        return first_existing_file({
+            base / L"daimon" / L"npm-global" / L"kimi.cmd",
+            base / L"npm-global" / L"kimi.cmd",
+            base / L"bin" / L"kimi.exe",
+            base / L"bin" / L"kimi.cmd"
+        });
+    } catch (...) {
+        return {};
+    }
+}
+
 void probe_kimi_code_native(CliHarnessDescriptor& d, const fs::path& kimi_home) {
     std::error_code ec;
     const fs::path toml_p = kimi_home / L"config.toml";
@@ -1223,19 +1332,45 @@ void probe_kimi_code_native(CliHarnessDescriptor& d, const fs::path& kimi_home) 
         const std::string content = read_small_file(toml_p);
         std::istringstream iss(content);
         std::string line;
+        std::string current_model_key;
+        std::string current_model_name;
         while (std::getline(iss, line)) {
             const std::string t = trim_copy(line);
             if (t.empty() || t.front() == '#') continue;
-            if (t.starts_with("default_model")) {
+            if (t.front() == '[' && t.back() == ']') {
+                current_model_key.clear();
+                current_model_name.clear();
+                if (t.starts_with("[models.")) {
+                    std::string key = unquote_simple(t.substr(8, t.size() - 9));
+                    if (!key.empty() && !key.starts_with("dimension_work/")) {
+                        push_unique_str(configured_models, key);
+                        current_model_key = key;
+                    }
+                }
+                continue;
+            }
+            if (t.starts_with("default_model") && current_model_key.empty()) {
                 const auto eq = t.find('=');
                 if (eq != std::string::npos) {
                     const auto dm = unquote_simple(t.substr(eq + 1));
                     if (!dm.empty() && !dm.starts_with("dimension_work/")) d.native_default_model = dm;
                 }
-            } else if (t.starts_with("[models.") && t.back() == ']') {
-                std::string key = unquote_simple(t.substr(8, t.size() - 9));
-                if (!key.empty() && !key.starts_with("dimension_work/")) {
-                    push_unique_str(configured_models, key);
+            } else if (!current_model_key.empty()) {
+                const auto eq = t.find('=');
+                if (eq != std::string::npos) {
+                    const std::string k = trim_copy(t.substr(0, eq));
+                    const std::string v = unquote_simple(t.substr(eq + 1));
+                    if (k == "model" && !v.empty()) {
+                        current_model_name = v;
+                    } else if (k == "max_context_size" || k == "context_window") {
+                        try {
+                            const auto win = static_cast<std::size_t>(std::stoull(v));
+                            if (win >= 8192U && win <= 4194304U) {
+                                d.native_model_windows[current_model_key] = win;
+                                if (!current_model_name.empty()) d.native_model_windows[current_model_name] = win;
+                            }
+                        } catch (...) {}
+                    }
                 }
             }
         }
@@ -1280,7 +1415,16 @@ void probe_codex_native(CliHarnessDescriptor& d, const fs::path& codex_home) {
             const auto doc = Json::parse(read_small_file(cache_p));
             if (const auto* arr = doc.find("models"); arr && arr->is_array()) {
                 for (const auto& m : arr->as_array()) {
-                    if (m.is_object()) push_unique_str(cached_models, jstr(m, "slug"));
+                    if (!m.is_object()) continue;
+                    const std::string slug = jstr(m, "slug");
+                    if (slug.empty()) continue;
+                    push_unique_str(cached_models, slug);
+                    if (const auto* cw = m.find("context_window"); cw && cw->is_number()) {
+                        const auto win = static_cast<std::size_t>(cw->as_number());
+                        if (win >= 8192U && win <= 4194304U) {
+                            d.native_model_windows[slug] = win;
+                        }
+                    }
                 }
             }
         } catch (...) {}
@@ -1420,9 +1564,33 @@ void probe_deepseek_harness_native(CliHarnessDescriptor& d, const fs::path& dsh_
         : (d.installed ? "在 DeepSeek Harness 登录账号后可用" : "未安装");
 }
 
+struct AntigravityModelsProbeRegistry {
+    using Clock = std::chrono::steady_clock;
+    struct Snapshot {
+        std::thread worker;
+        bool running = false;
+        std::vector<std::string> models;
+        Clock::time_point next_probe{};
+    };
+    std::atomic_bool shutting_down{false};
+    std::mutex mutex;
+    std::map<std::string, Snapshot> snapshots;
+    ~AntigravityModelsProbeRegistry() {
+        shutting_down.store(true, std::memory_order_release);
+        for (auto& [_, snap] : snapshots) {
+            if (snap.worker.joinable()) snap.worker.join();
+        }
+    }
+};
+
+AntigravityModelsProbeRegistry& agy_models_probe_registry() {
+    static AntigravityModelsProbeRegistry reg;
+    return reg;
+}
+
 std::vector<std::string> probe_antigravity_cli_models(const std::string& binary_path) {
     std::vector<std::string> found;
-    if (binary_path.empty()) return found;
+    if (binary_path.empty() || agy_models_probe_registry().shutting_down.load(std::memory_order_acquire)) return found;
     const std::wstring bin_w = utf8_to_wide(binary_path);
     const bool is_cmd = ascii_lower(binary_path).ends_with(".cmd") || ascii_lower(binary_path).ends_with(".bat");
     std::wstring cmd_line = is_cmd
@@ -1444,7 +1612,7 @@ std::vector<std::string> probe_antigravity_cli_models(const std::string& binary_
 
     std::vector<wchar_t> mutable_cmd(cmd_line.begin(), cmd_line.end());
     mutable_cmd.push_back(L'\0');
-    const auto proxy_overrides = build_host_proxy_env_overrides();
+    const auto proxy_overrides = build_host_proxy_env_overrides_for_cli("antigravity");
     std::wstring env_block;
     LPVOID env_ptr = nullptr;
     DWORD create_flags = CREATE_NO_WINDOW;
@@ -1467,6 +1635,10 @@ std::vector<std::string> probe_antigravity_cli_models(const std::string& binary_
     std::string raw;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
     for (;;) {
+        if (agy_models_probe_registry().shutting_down.load(std::memory_order_acquire)) {
+            TerminateProcess(proc_h.h, 1);
+            return found;
+        }
         const bool done = WaitForSingleObject(proc_h.h, 20) == WAIT_OBJECT_0;
         DWORD available = 0;
         if (PeekNamedPipe(out_read.h, nullptr, 0, nullptr, &available, nullptr) && available) {
@@ -1491,29 +1663,56 @@ std::vector<std::string> probe_antigravity_cli_models(const std::string& binary_
     return parse_antigravity_models_output(raw);
 }
 
+void shutdown_antigravity_models_probe() noexcept {
+    auto& reg = agy_models_probe_registry();
+    reg.shutting_down.store(true, std::memory_order_release);
+    std::vector<std::thread> joining;
+    {
+        std::lock_guard lock(reg.mutex);
+        for (auto& [_, snap] : reg.snapshots) {
+            if (snap.worker.joinable()) joining.push_back(std::move(snap.worker));
+        }
+    }
+    for (auto& t : joining) {
+        if (t.joinable()) t.join();
+    }
+    {
+        std::lock_guard lock(reg.mutex);
+        for (auto& [_, snap] : reg.snapshots) snap.running = false;
+    }
+    reg.shutting_down.store(false, std::memory_order_release);
+}
+
 // Installation discovery must never wait on the remote subscription catalog.
 std::vector<std::string> cached_antigravity_models(const std::string& binary) {
     using Clock = std::chrono::steady_clock;
-    struct Snapshot {
-        std::future<std::vector<std::string>> pending;
-        std::vector<std::string> models;
-        Clock::time_point next_probe{};
-    };
-    static std::mutex mutex;
-    static std::map<std::string, Snapshot> snapshots;
-    std::lock_guard lock(mutex);
-    auto& snapshot = snapshots[binary];
-    const auto now = Clock::now();
-    if (snapshot.pending.valid() && snapshot.pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-        std::vector<std::string> fresh;
-        try { fresh = snapshot.pending.get(); } catch (const std::exception&) {}
-        snapshot.next_probe = now + (fresh.empty() ? std::chrono::seconds(5) : std::chrono::minutes(5));
-        if (!fresh.empty()) snapshot.models = std::move(fresh);
+    auto& reg = agy_models_probe_registry();
+    std::thread finished_worker;
+    std::vector<std::string> result;
+    {
+        std::lock_guard lock(reg.mutex);
+        auto& snapshot = reg.snapshots[binary];
+        const auto now = Clock::now();
+        if (!snapshot.running && snapshot.worker.joinable()) {
+            finished_worker = std::move(snapshot.worker);
+        }
+        if (!snapshot.running && now >= snapshot.next_probe && !reg.shutting_down.load(std::memory_order_acquire)) {
+            snapshot.running = true;
+            snapshot.worker = std::thread([binary]() {
+                std::vector<std::string> fresh;
+                try { fresh = probe_antigravity_cli_models(binary); } catch (...) {}
+                auto& r = agy_models_probe_registry();
+                std::lock_guard g(r.mutex);
+                auto& s = r.snapshots[binary];
+                s.next_probe = Clock::now() + (fresh.empty() ? std::chrono::seconds(5) : std::chrono::minutes(5));
+                if (!fresh.empty()) s.models = std::move(fresh);
+                s.running = false;
+            });
+        }
+        result = snapshot.models;
     }
-    if (!snapshot.pending.valid() && now >= snapshot.next_probe) {
-        snapshot.pending = std::async(std::launch::async, probe_antigravity_cli_models, binary);
-    }
-    return snapshot.models;
+    if (finished_worker.joinable()) finished_worker.join();
+    return result;
 }
 
 void probe_antigravity_native(CliHarnessDescriptor& d, const fs::path& agy_cfg_dir, const fs::path& agy_app_dir) {
@@ -2700,6 +2899,133 @@ Json launch_sandbox_cli_login_terminal(const std::string& engine_id,
     };
 }
 
+Json launch_isolated_bot_cli_login_terminal(const std::string& bot_id,
+                                            const std::string& engine_id,
+                                            const std::filesystem::path& wsl_executable,
+                                            const std::string& sandbox_distribution,
+                                            const std::filesystem::path& linux_scripts_dir) {
+    const auto iso = IsolatedBotPoolManager::instance().active_profile(bot_id);
+    if (!iso) {
+        throw std::runtime_error("该 Bot 尚未在「隔离 Bot 池」中启用");
+    }
+    const SandboxCliSpec* spec = find_sandbox_cli_spec(engine_id);
+    if (!spec) throw std::runtime_error("不支持的沙盒 CLI 引擎：" + engine_id);
+    const fs::path wsl = resolve_wsl_exe_path(wsl_executable);
+    if (wsl.empty() || sandbox_distribution.empty()) {
+        throw std::runtime_error("隔离沙盒（WSL dimension-sandbox）未就绪");
+    }
+    const auto snap = probe_sandbox_cli_snapshot(wsl, sandbox_distribution);
+    const auto it = snap.items.find(engine_id);
+    if (it == snap.items.end() || !it->second.installed) {
+        throw std::runtime_error("该 CLI 尚未下载到隔离沙盒，请先在「工坊 CLI 与沙盒」中点击下载");
+    }
+    if (iso->egress_mode == "offline") {
+        throw std::runtime_error("该隔离 Bot 当前处于「纯离线」模式，无法进行在线账号登录；请先切换为固定代理或域名白名单模式");
+    }
+
+    const auto bridge = IsolatedBotPoolManager::instance().prepare_bot_egress(bot_id);
+    if (bridge.socket_linux_path.empty()) {
+        throw std::runtime_error("隔离 Bot 固定代理通道未就绪，已阻断登录终端启动");
+    }
+
+    const fs::path userns_py = linux_scripts_dir / L"dimension-userns.py";
+    const fs::path shim_py = linux_scripts_dir / L"dimension-proxy-shim.py";
+    std::error_code ec;
+    if (!fs::is_regular_file(userns_py, ec) || !fs::is_regular_file(shim_py, ec)) {
+        throw std::runtime_error("缺少 Linux 隔离脚本（dimension-userns.py / dimension-proxy-shim.py）");
+    }
+
+    const std::string key = isolated_bot_storage_key(bot_id);
+    const std::string cli_home = "/var/lib/dimension-cli-homes/isolated/" + key + "/" + engine_id;
+    const std::string uid_s = std::to_string(iso->linux_uid());
+    const std::string gid_s = std::to_string(iso->linux_gid());
+    const std::string scheme = bridge.scheme.empty() ? std::string("http") : bridge.scheme;
+    const std::string userns_linux = windows_path_to_wsl_path(userns_py, sandbox_distribution);
+    const std::string shim_linux = windows_path_to_wsl_path(shim_py, sandbox_distribution);
+
+    const std::string inner_shell =
+        "echo '============================================================'; "
+        "echo '  DimensionAgent 隔离 Bot 池专属 CLI 登录 (" + bot_id + " · " + std::string(spec->engine_id) + ")'; "
+        "echo '  独立 UID: " + uid_s + " · 仅经专属固定代理出口 (" + iso->proxy_url + ")'; "
+        "echo '  凭据仅保存在该 Bot 专属隔离目录，与宿主机及其他 Bot 物理隔绝。'; "
+        "echo '============================================================'; "
+        "cd /home/dimension; " + std::string(spec->login_shell_cmd) + "; "
+        "echo ''; echo '登录进程已结束，按回车键关闭窗口...'; read _dummy";
+
+    std::vector<std::string> argv{
+        "/usr/bin/python3", userns_linux,
+        "--map-uid", uid_s, "--map-gid", gid_s,
+        "--seccomp-profile", "strict",
+        "--ensure-dir", cli_home,
+        "--unshare-ipc", "--unshare-pid", "--unshare-net", "--unshare-uts", "--unshare-cgroup",
+        "--die-with-parent", "--new-session", "--cap-drop", "ALL",
+        "--ro-bind", "/usr", "/usr",
+        "--symlink", "usr/bin", "/bin",
+        "--symlink", "usr/sbin", "/sbin",
+        "--symlink", "usr/lib", "/lib",
+        "--symlink", "usr/lib64", "/lib64",
+        "--ro-bind-try", "/etc/passwd", "/etc/passwd",
+        "--ro-bind-try", "/etc/group", "/etc/group",
+        "--ro-bind-try", "/etc/hosts", "/etc/hosts",
+        "--ro-bind-try", "/etc/resolv.conf", "/etc/resolv.conf",
+        "--ro-bind-try", "/etc/nsswitch.conf", "/etc/nsswitch.conf",
+        "--ro-bind-try", "/etc/ssl", "/etc/ssl",
+        "--ro-bind-try", "/etc/ca-certificates", "/etc/ca-certificates",
+        "--ro-bind-try", "/etc/alternatives", "/etc/alternatives",
+        "--ro-bind-try", "/etc/ld.so.cache", "/etc/ld.so.cache",
+        "--ro-bind-try", "/etc/localtime", "/etc/localtime",
+        "--ro-bind", "/opt/dimension-tools", "/opt/dimension-tools",
+        "--proc", "/proc", "--dev", "/dev",
+        "--tmpfs", "/tmp", "--tmpfs", "/run",
+        "--bind", bridge.socket_linux_path, "/run/dim-proxy.sock",
+        "--ro-bind", shim_linux, "/dimension-proxy-shim.py",
+        "--dir", "/home/dimension", "--bind", cli_home, "/home/dimension",
+        "--uid", uid_s, "--gid", gid_s,
+        "--clearenv",
+        "--setenv", "PATH", "/opt/dimension-tools/bin:/usr/local/bin:/usr/bin:/bin",
+        "--setenv", "HOME", "/home/dimension",
+        "--setenv", "USER", "dimension",
+        "--setenv", "LANG", "C.UTF-8",
+        "--setenv", "TERM", "xterm-256color",
+        "--setenv", "TMPDIR", "/tmp",
+        "--chdir", "/home/dimension",
+        "--", "/usr/bin/python3", "/dimension-proxy-shim.py",
+        "--socket", "/run/dim-proxy.sock", "--port", "0", "--scheme", scheme,
+        "--", "/bin/sh", "-c", inner_shell
+    };
+
+    std::wstring cmd_line = quote_win_arg(wsl.wstring())
+        + L" -d " + quote_win_arg(utf8_to_wide(sandbox_distribution))
+        + L" -u root --exec";
+    for (const auto& a : argv) {
+        cmd_line.push_back(L' ');
+        cmd_line += quote_win_arg(utf8_to_wide(a));
+    }
+
+    std::vector<wchar_t> mutable_cmd(cmd_line.begin(), cmd_line.end());
+    mutable_cmd.push_back(L'\0');
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, mutable_cmd.data(), nullptr, nullptr, FALSE,
+                        CREATE_NEW_CONSOLE, nullptr, nullptr, &si, &pi)) {
+        throw std::runtime_error("无法打开隔离 Bot 登录终端窗口（Win32 错误码 " + std::to_string(GetLastError()) + "）");
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+
+    return O{
+        {"ok", true},
+        {"scope", "isolated-bot-pool"},
+        {"botId", bot_id},
+        {"engineId", engine_id},
+        {"linuxUid", iso->linux_uid()},
+        {"proxyUrl", iso->proxy_url},
+        {"message", "已在该 Bot 专属隔离环境中打开官方登录终端（独立 UID " + uid_s + " · 固定代理 " + iso->proxy_url + "）"}
+    };
+}
+
 Json launch_host_cli_login_terminal(const std::string& engine_id,
                                     const std::filesystem::path& app_root) {
     const SandboxCliSpec* spec = find_sandbox_cli_spec(engine_id);
@@ -2738,7 +3064,7 @@ Json launch_host_cli_login_terminal(const std::string& engine_id,
     std::vector<wchar_t> mutable_cmd(cmd_line.begin(), cmd_line.end());
     mutable_cmd.push_back(L'\0');
 
-    std::wstring env_block = build_environment_block(build_host_proxy_env_overrides());
+    std::wstring env_block = build_environment_block(build_host_proxy_env_overrides_for_cli(engine_id));
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
@@ -2938,6 +3264,159 @@ Json set_windows_autostart_enabled(bool enable, const std::filesystem::path& hos
     };
 }
 
+std::string extract_semver_token(std::string_view raw) {
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(raw[i]))) continue;
+        if (i > 0 && (std::isalnum(static_cast<unsigned char>(raw[i - 1])) && raw[i - 1] != 'v' && raw[i - 1] != 'V')) continue;
+        std::size_t j = i;
+        int dots = 0;
+        while (j < raw.size() && (std::isdigit(static_cast<unsigned char>(raw[j])) || raw[j] == '.')) {
+            if (raw[j] == '.') ++dots;
+            ++j;
+        }
+        if (dots >= 1 && j > i && raw[j - 1] != '.') {
+            std::size_t k = j;
+            if (k < raw.size() && raw[k] == '-') {
+                ++k;
+                while (k < raw.size() && (std::isalnum(static_cast<unsigned char>(raw[k])) || raw[k] == '.' || raw[k] == '-')) {
+                    ++k;
+                }
+                if (k > j + 1) j = k;
+            }
+            return std::string(raw.substr(i, j - i));
+        }
+        i = j;
+    }
+    return {};
+}
+
+std::string probe_host_cli_version(std::string_view engine_id, const std::string& binary_path) {
+    if (binary_path.empty()) return {};
+    std::error_code ec;
+    const fs::path bin_p = utf8_to_path(binary_path);
+    if (!fs::is_regular_file(bin_p, ec)) return {};
+    const auto mtime = fs::last_write_time(bin_p, ec);
+    const std::string cache_key = std::string(engine_id) + "|" + binary_path + "|" +
+        std::to_string(mtime.time_since_epoch().count());
+
+    static std::mutex ver_mutex;
+    static std::map<std::string, std::string> ver_cache;
+    {
+        std::lock_guard lk(ver_mutex);
+        if (const auto it = ver_cache.find(cache_key); it != ver_cache.end()) {
+            return it->second;
+        }
+    }
+
+    std::string detected;
+    // 1. Fast file-based version lookup for npm-wrapped CLIs (zero process spawn)
+    const fs::path bin_dir = bin_p.parent_path();
+    auto read_pkg_version = [&](const fs::path& pkg_json) -> std::string {
+        if (!fs::is_regular_file(pkg_json, ec)) return {};
+        try {
+            const auto doc = Json::parse(read_small_file(pkg_json));
+            return trim_copy(jstr(doc, "version"));
+        } catch (...) {
+            return {};
+        }
+    };
+    if (engine_id == "hermes") {
+        const fs::path stamp = bin_dir.parent_path() / L"hermes-agent" / L"install-stamp.json";
+        if (fs::is_regular_file(stamp, ec)) {
+            try {
+                const auto doc = Json::parse(read_small_file(stamp));
+                for (const char* field : {"displayVersion", "derived_version", "baseVersion", "base_version", "version"}) {
+                    detected = extract_semver_token(jstr(doc, field));
+                    if (!detected.empty()) break;
+                }
+            } catch (...) {}
+        }
+    } else if (engine_id == "kimi-code") {
+        detected = read_pkg_version(bin_dir / L"node_modules" / L"@moonshot-ai" / L"kimi-code" / L"package.json");
+    } else if (engine_id == "deepseek-harness") {
+        detected = read_pkg_version(bin_dir.parent_path().parent_path().parent_path() / L"app" / L"package.json");
+        if (detected.empty()) {
+            detected = read_pkg_version(bin_dir / L"node_modules" / L"@deepseek-ai" / L"dsh" / L"package.json");
+        }
+    } else if (engine_id == "claude-code") {
+        detected = read_pkg_version(bin_dir / L"node_modules" / L"@anthropic-ai" / L"claude-code" / L"package.json");
+    } else if (engine_id == "codex") {
+        detected = read_pkg_version(bin_dir / L"node_modules" / L"@openai" / L"codex" / L"package.json");
+    } else if (engine_id == "gemini-cli") {
+        detected = read_pkg_version(bin_dir / L"node_modules" / L"@google" / L"gemini-cli" / L"package.json");
+    } else if (engine_id == "qwen-code") {
+        detected = read_pkg_version(bin_dir / L"node_modules" / L"@qwen-code" / L"qwen-code" / L"package.json");
+    } else if (engine_id == "opencode") {
+        detected = read_pkg_version(bin_dir / L"node_modules" / L"opencode-ai" / L"package.json");
+    }
+
+    // 2. Fallback: quick bounded --version probe (cached per binary+mtime)
+    bool timed_out = false;
+    if (detected.empty() && (engine_id != "hermes" || env_var_utf8(L"HERMES_HOME").empty())) {
+        const std::wstring bin_w = bin_p.wstring();
+        const bool is_cmd = ascii_lower(binary_path).ends_with(".cmd") || ascii_lower(binary_path).ends_with(".bat");
+        std::wstring cmd_line = is_cmd
+            ? (L"cmd.exe /d /s /c \"" + quote_win_arg(bin_w) + L" --version\"")
+            : (quote_win_arg(bin_w) + L" --version");
+        SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+        HANDLE out_r = nullptr, out_w = nullptr;
+        if (CreatePipe(&out_r, &out_w, &sa, 0)) {
+            HandleGuard out_read(out_r), out_write(out_w);
+            SetHandleInformation(out_read.h, HANDLE_FLAG_INHERIT, 0);
+            STARTUPINFOW si{};
+            si.cb = sizeof(si);
+            si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+            si.wShowWindow = SW_HIDE;
+            si.hStdOutput = out_write.h;
+            si.hStdError = out_write.h;
+            std::vector<wchar_t> mutable_cmd(cmd_line.begin(), cmd_line.end());
+            mutable_cmd.push_back(L'\0');
+            PROCESS_INFORMATION pi{};
+            if (CreateProcessW(nullptr, mutable_cmd.data(), nullptr, nullptr, TRUE,
+                               CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+                HandleGuard proc_h(pi.hProcess), thread_h(pi.hThread);
+                out_write = HandleGuard{};
+                std::string raw;
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
+                for (;;) {
+                    const bool done = WaitForSingleObject(proc_h.h, 15) == WAIT_OBJECT_0;
+                    DWORD avail = 0;
+                    if (PeekNamedPipe(out_read.h, nullptr, 0, nullptr, &avail, nullptr) && avail) {
+                        char buf[2048];
+                        DWORD n = 0;
+                        if (ReadFile(out_read.h, buf, std::min<DWORD>(avail, sizeof(buf)), &n, nullptr)) {
+                            raw.append(buf, std::min<std::size_t>(n, 4096 - raw.size()));
+                        }
+                    } else if (done) {
+                        break;
+                    }
+                    if (std::chrono::steady_clock::now() >= deadline) {
+                        timed_out = true;
+                        TerminateProcess(proc_h.h, 1);
+                        break;
+                    }
+                }
+                if (!raw.empty()) {
+                    // Only extract from first non-empty line to avoid matching Python/SDK version lines
+                    std::istringstream iss(raw);
+                    std::string first_line;
+                    while (std::getline(iss, first_line)) {
+                        first_line = trim_copy(first_line);
+                        if (!first_line.empty()) break;
+                    }
+                    detected = extract_semver_token(first_line);
+                }
+            }
+        }
+    }
+
+    if (!detected.empty() || !timed_out) {
+        std::lock_guard lk(ver_mutex);
+        ver_cache[cache_key] = detected;
+    }
+    return detected;
+}
+
 std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::path& app_root,
                                                          const std::filesystem::path& wsl_executable,
                                                          const std::string& sandbox_distribution,
@@ -2962,7 +3441,10 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
         });
         if (d.binary_path.empty()) d.binary_path = find_in_windows_path({L"hermes.exe", L"hermes.cmd"});
         d.installed = !d.binary_path.empty();
-        const fs::path h_home = fs::is_directory(local_app / L"hermes", ec) ? (local_app / L"hermes") : (user_prof / L".hermes");
+        if (d.installed) d.version = probe_host_cli_version(d.id, d.binary_path);
+        const std::string selected_home = env_var_utf8(L"HERMES_HOME");
+        const fs::path h_home = !selected_home.empty() ? utf8_to_path(selected_home) :
+            fs::is_directory(local_app / L"hermes", ec) ? (local_app / L"hermes") : (user_prof / L".hermes");
         probe_hermes_native(d, h_home);
         if (d.installed && d.native_configured && !app_root.empty() && execution_policy != "sandbox_only") {
             maybe_prewarm_hermes_gateway(d.binary_path, h_home);
@@ -2980,11 +3462,13 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
             local_app / L"Programs" / L"deepseek-harness" / L"resources" / L"runtime" / L"cli" / L"bin" / L"dsh.cmd",
             local_app / L"Programs" / L"DeepSeek Harness" / L"resources" / L"runtime" / L"cli" / L"bin" / L"dsh.cmd",
             user_prof / L".local" / L"bin" / L"dsh.cmd",
+            user_prof / L"nodejs" / L"dsh.cmd",
             app_data / L"npm" / L"dsh.cmd"
         });
         if (d.binary_path.empty()) d.binary_path = find_in_windows_path({L"dsh.exe", L"dsh.cmd"});
         if (d.binary_path.empty()) d.binary_path = find_dsh_cli_from_registry();
         d.installed = !d.binary_path.empty();
+        if (d.installed) d.version = probe_host_cli_version(d.id, d.binary_path);
         probe_deepseek_harness_native(d, user_prof / L".dsh");
         list.push_back(std::move(d));
     }
@@ -2998,10 +3482,15 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
         d.binary_path = first_existing_file({
             runtime_directory(app_root) / L"cli-kit" / L"bin" / L"kimi.exe",
             user_prof / L".kimi-code" / L"bin" / L"kimi.exe",
-            local_app / L"kimi-code" / L"bin" / L"kimi.exe"
+            local_app / L"kimi-code" / L"bin" / L"kimi.exe",
+            user_prof / L".local" / L"bin" / L"kimi.exe",
+            user_prof / L"nodejs" / L"kimi.cmd",
+            app_data / L"npm" / L"kimi.cmd"
         });
         if (d.binary_path.empty()) d.binary_path = find_in_windows_path({L"kimi.exe", L"kimi.cmd"});
+        if (d.binary_path.empty()) d.binary_path = find_kimi_cli_from_migration_report(user_prof / L".kimi-code");
         d.installed = !d.binary_path.empty();
+        if (d.installed) d.version = probe_host_cli_version(d.id, d.binary_path);
         probe_kimi_code_native(d, user_prof / L".kimi-code");
         list.push_back(std::move(d));
     }
@@ -3015,15 +3504,45 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
         d.binary_path = first_existing_file({
             user_prof / L".local" / L"bin" / L"claude.exe",
             local_app / L"AnthropicClaude" / L"claude.exe",
+            local_app / L"Programs" / L"claude-code" / L"claude.exe",
+            user_prof / L"nodejs" / L"claude.cmd",
             app_data / L"npm" / L"claude.cmd"
         });
         if (d.binary_path.empty()) d.binary_path = find_in_windows_path({L"claude.exe", L"claude.cmd"});
+        if (d.binary_path.empty()) {
+            const fs::path cc_dir = app_data / L"Claude" / L"claude-code";
+            if (fs::is_directory(cc_dir, ec)) {
+                fs::file_time_type best_t{};
+                fs::path best_p;
+                for (const auto& entry : fs::directory_iterator(cc_dir, ec)) {
+                    if (ec) break;
+                    if (!entry.is_directory(ec)) continue;
+                    const fs::path cand = entry.path() / L"claude.exe";
+                    if (fs::is_regular_file(cand, ec)) {
+                        const auto t = fs::last_write_time(cand, ec);
+                        if (best_p.empty() || t > best_t) { best_p = cand; best_t = t; }
+                    }
+                }
+                if (!best_p.empty()) d.binary_path = path_to_utf8(fs::absolute(best_p, ec));
+            }
+        }
         d.installed = !d.binary_path.empty();
-        d.native_configured = d.installed && (fs::is_regular_file(user_prof / L".claude" / L"settings.json", ec) ||
+        if (d.installed) d.version = probe_host_cli_version(d.id, d.binary_path);
+        const fs::path claude_settings = user_prof / L".claude" / L"settings.json";
+        d.native_configured = d.installed && (fs::is_regular_file(claude_settings, ec) ||
                                               fs::is_regular_file(user_prof / L".claude.json", ec));
+        if (fs::is_regular_file(claude_settings, ec)) {
+            try {
+                const auto doc = Json::parse(read_small_file(claude_settings));
+                const auto dm = trim_copy(jstr(doc, "model"));
+                if (!dm.empty()) d.native_default_model = dm;
+            } catch (...) {}
+        }
+        std::vector<std::string> claude_models = {"claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"};
+        if (!d.native_default_model.empty()) push_unique_str(claude_models, d.native_default_model);
         d.native_model_groups.push_back({
             "CLAUDE 订阅模型", "",
-            {"claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"}
+            std::move(claude_models)
         });
         d.native_status_label = d.native_configured ? "已连接 Claude 原生配置" : (d.installed ? "已安装 · 支持 Claude 订阅直连" : "未安装");
         list.push_back(std::move(d));
@@ -3037,24 +3556,29 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
         d.platform = "windows";
         d.binary_path = first_existing_file({
             user_prof / L".cargo" / L"bin" / L"codex.exe",
+            user_prof / L"nodejs" / L"codex.cmd",
             app_data / L"npm" / L"codex.cmd"
         });
         if (d.binary_path.empty()) d.binary_path = find_in_windows_path({L"codex.exe", L"codex.cmd"});
         if (d.binary_path.empty()) {
             const fs::path codex_bins = local_app / L"OpenAI" / L"Codex" / L"bin";
             if (fs::is_directory(codex_bins, ec)) {
+                fs::file_time_type best_t{};
+                fs::path best_p;
                 for (const auto& entry : fs::directory_iterator(codex_bins, ec)) {
                     if (ec) break;
                     if (!entry.is_directory(ec)) continue;
                     const fs::path cand = entry.path() / L"codex.exe";
                     if (fs::is_regular_file(cand, ec)) {
-                        d.binary_path = path_to_utf8(fs::absolute(cand, ec));
-                        break;
+                        const auto t = fs::last_write_time(cand, ec);
+                        if (best_p.empty() || t > best_t) { best_p = cand; best_t = t; }
                     }
                 }
+                if (!best_p.empty()) d.binary_path = path_to_utf8(fs::absolute(best_p, ec));
             }
         }
         d.installed = !d.binary_path.empty();
+        if (d.installed) d.version = probe_host_cli_version(d.id, d.binary_path);
         probe_codex_native(d, user_prof / L".codex");
         list.push_back(std::move(d));
     }
@@ -3067,10 +3591,12 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
         d.platform = "windows";
         d.binary_path = first_existing_file({
             user_prof / L".opencode" / L"bin" / L"opencode.exe",
+            user_prof / L"nodejs" / L"opencode.cmd",
             app_data / L"npm" / L"opencode.cmd"
         });
         if (d.binary_path.empty()) d.binary_path = find_in_windows_path({L"opencode.exe", L"opencode.cmd"});
         d.installed = !d.binary_path.empty();
+        if (d.installed) d.version = probe_host_cli_version(d.id, d.binary_path);
         d.native_configured = d.installed && fs::is_directory(user_prof / L".config" / L"opencode", ec);
         d.native_model_groups.push_back({
             "OPENCODE 原生模型", "",
@@ -3086,9 +3612,10 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
         q.id = "qwen-code";
         q.name = "Qwen Code";
         q.platform = "windows";
-        q.binary_path = first_existing_file({app_data / L"npm" / L"qwen.cmd"});
+        q.binary_path = first_existing_file({user_prof / L"nodejs" / L"qwen.cmd", app_data / L"npm" / L"qwen.cmd"});
         if (q.binary_path.empty()) q.binary_path = find_in_windows_path({L"qwen.exe", L"qwen.cmd"});
         q.installed = !q.binary_path.empty();
+        if (q.installed) q.version = probe_host_cli_version(q.id, q.binary_path);
         q.native_configured = q.installed && fs::is_directory(user_prof / L".qwen", ec);
         q.native_model_groups.push_back({"QWEN 原生模型", "", {"qwen3-coder-plus", "qwen3-max"}});
         q.native_status_label = q.installed ? "已安装 · 支持 Qwen OAuth 订阅" : "未安装";
@@ -3099,9 +3626,10 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
         g.name = "Gemini CLI";
         g.platform = "windows";
         g.supports_custom_model = false;
-        g.binary_path = first_existing_file({app_data / L"npm" / L"gemini.cmd"});
+        g.binary_path = first_existing_file({user_prof / L"nodejs" / L"gemini.cmd", app_data / L"npm" / L"gemini.cmd"});
         if (g.binary_path.empty()) g.binary_path = find_in_windows_path({L"gemini.exe", L"gemini.cmd"});
         g.installed = !g.binary_path.empty();
+        if (g.installed) g.version = probe_host_cli_version(g.id, g.binary_path);
         g.native_configured = g.installed && fs::is_directory(user_prof / L".gemini", ec);
         g.native_model_groups.push_back({"GEMINI 原生订阅", "", {"gemini-2.5-pro", "gemini-2.5-flash"}});
         g.native_status_label = g.native_configured ? "已连接 Google 原生账号" : (g.installed ? "已安装 · 支持 Google 账号登录" : "未安装");
@@ -3116,24 +3644,27 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
         agy.binary_path = first_existing_file({
             local_app / L"agy" / L"bin" / L"agy.exe",
             user_prof / L".local" / L"bin" / L"agy.exe",
-            local_app / L"Programs" / L"Antigravity" / L"agy.exe"
+            local_app / L"Programs" / L"Antigravity" / L"agy.exe",
+            user_prof / L"nodejs" / L"agy.cmd",
+            app_data / L"npm" / L"agy.cmd"
         });
         if (agy.binary_path.empty()) agy.binary_path = find_in_windows_path({L"agy.exe", L"agy.cmd"});
         agy.installed = !agy.binary_path.empty();
+        if (agy.installed) agy.version = probe_host_cli_version(agy.id, agy.binary_path);
         probe_antigravity_native(agy, user_prof / L".gemini" / L"antigravity-cli", user_prof / L".gemini" / L"antigravity");
         list.push_back(std::move(agy));
-    }
-
-    // Record host discovery results and enrich with WSL Bubblewrap sandbox discovery
-    SandboxCliSnapshot sb_snap;
-    const bool probe_sandbox = !sandbox_distribution.empty() && !resolve_wsl_exe_path(wsl_executable).empty();
-    if (probe_sandbox) {
-        sb_snap = probe_sandbox_cli_snapshot(wsl_executable, sandbox_distribution, true);
     }
 
     const std::string policy = (execution_policy == "sandbox_only" || execution_policy == "host_prefer" || execution_policy == "sandbox_first")
         ? std::string(execution_policy)
         : std::string("host_only");
+
+    // Skip slow WSL sandbox probing completely when running in native Windows host_only mode!
+    SandboxCliSnapshot sb_snap;
+    const bool probe_sandbox = (policy != "host_only") && !sandbox_distribution.empty() && !resolve_wsl_exe_path(wsl_executable).empty();
+    if (probe_sandbox) {
+        sb_snap = probe_sandbox_cli_snapshot(wsl_executable, sandbox_distribution, true);
+    }
 
     for (auto& d : list) {
         d.host_installed = d.installed;
@@ -3213,9 +3744,11 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
             d.version = d.host_version;
             d.native_configured = d.host_native_configured;
             d.execution_mode = "host";
-            d.boundary_enforcement = "host_unconfined";
-            d.enforces_workspace_boundary = false;
-            d.boundary_detail = "Windows 宿主进程仅设定起始目录，无法强制限制跨目录访问与仓库脚本；首版不展示为项目内读写";
+            d.boundary_enforcement = "windows_native";
+            d.enforces_workspace_boundary = (policy == "host_only");
+            d.boundary_detail = (policy == "host_only")
+                ? "Windows 原生直连执行（按会话目录绑定，零 WSL 沙盒开销）"
+                : "Windows 宿主进程仅设定起始目录，无法强制限制跨目录访问与仓库脚本；首版不展示为项目内读写";
         } else {
             d.installed = false;
             d.platform = (policy == "sandbox_only") ? "wsl" : "windows";
@@ -3229,9 +3762,9 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
                 ? "仅宿主机已装，当前策略要求沙盒强制边界"
                 : "未安装";
             if (policy == "sandbox_only" && d.host_installed) {
-                d.native_status_label = "仅宿主机已装（当前策略要求沙盒，请在设置中下载到沙盒）";
-            } else {
-                d.native_status_label = "未安装（可在设置 → 工坊 CLI 与沙盒一键下载）";
+                d.native_status_label = "仅宿主机已装（当前策略要求沙盒）";
+            } else if (d.native_status_label.empty() || d.native_status_label == "未安装") {
+                d.native_status_label = "本机未检测到该 CLI";
             }
         }
     }
@@ -3342,6 +3875,9 @@ bool parse_cli_json_event(std::string_view engine_id,
 
     (void)engine_id;
     out_event = NormalizedCliEvent{};
+    for (const auto* key : {"usage", "tokens"}) if (const auto* stats = obj_val.find(key)) {
+        if (auto cache = reported_cache_tokens(*stats)) out_event.cached_input_tokens = cache;
+    }
     const std::string type = jstr(obj_val, "type");
     const std::string role = jstr(obj_val, "role");
     const std::string event_name = jstr(obj_val, "event");
@@ -3854,7 +4390,7 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
     // Authoritative Model Identity Override: prevents CLI shells (such as Hermes's SOUL.md / DEFAULT_AGENT_IDENTITY
     // "You are Hermes Agent, built by Nous Research") from impersonating the routed underlying LLM!
     std::string effective_prompt;
-    if (!effective_target_model.empty()) {
+    if (!req.verbatim_prompt && !effective_target_model.empty()) {
         effective_prompt +=
             "【底层大模型真实身份准则（最高优先级，覆盖本地执行器默认系统提示词）】\n"
             "- 本次会话实际路由并驱动你思考与回复的底层大语言模型为：" + effective_target_model + "。\n"
@@ -3862,7 +4398,7 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
             "- 若用户询问「你是什么模型 / 你是谁」，必须直接、诚实地以你的真实底层大模型身份（" + effective_target_model + "）作答，严禁自称「我是 Hermes CLI / 我是 Hermes Agent」！\n\n";
     }
     effective_prompt += req.prompt;
-    if (!req.image_paths.empty()) {
+    if (!req.verbatim_prompt && !req.image_paths.empty()) {
         std::string img_block;
         for (const auto& img_p : req.image_paths) {
             const std::string mapped = map_image_for_cli(img_p);
@@ -4063,6 +4599,10 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
             inv.args.push_back("--reasoning");
             inv.args.push_back(hermes_eff);
         }
+        if (req.verbatim_prompt) for (const auto& image : req.image_paths) {
+            const auto mapped = map_image_for_cli(image);
+            if (!mapped.empty()) { inv.args.push_back("--image"); inv.args.push_back(mapped); }
+        }
         if (inject_work_model) {
             if (host_is_anthropic) {
                 inv.env_overrides.emplace_back("ANTHROPIC_BASE_URL", host_anth_url);
@@ -4088,6 +4628,25 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
             if (!req.native_model.empty()) {
                 inv.args.push_back("-m");
                 inv.args.push_back(req.native_model);
+            }
+        }
+        if (!in_bwrap && req.work_plugin_context.is_object()) {
+            const auto runtime = utf8_to_path(jstr(req.work_plugin_context, "pluginHost")).parent_path();
+            const auto bridge = runtime / L"hermes-work.mjs";
+            if (fs::is_regular_file(bridge, ec) && fs::is_regular_file(runtime / L"hermes-work-session.py", ec)) {
+                inv.args.insert(inv.args.begin(), {path_to_utf8(bridge), "--session", inv.binary_path});
+                inv.binary_path = jstr(req.work_plugin_context, "node");
+                inv.close_stdin_to_stop = true;
+                inv.env_overrides.emplace_back("DIMENSION_HERMES_CONTROL_STDIN", "1");
+                if (req.work_plugin_context.find("runId") && req.image_paths.empty() &&
+                    !req.read_only_reception && !req.constraints.forbid_skills) {
+                    inv.env_overrides.emplace_back("DIMENSION_WORK_PLUGIN_CONTEXT", req.work_plugin_context.dump());
+                }
+                const auto key = std::find(inv.args.begin(), inv.args.end(), "--api-key");
+                if (key != inv.args.end() && key + 1 != inv.args.end()) {
+                    inv.env_overrides.emplace_back("DIMENSION_HERMES_LAUNCH_KEY", *(key + 1));
+                    inv.args.erase(key, key + 2);
+                }
             }
         }
     } else if (inv.engine_id == "deepseek-harness") {
@@ -4501,6 +5060,20 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
         }
     }
 
+    if (req.verbatim_prompt && inv.stdin_payload.empty() && inv.engine_id != "hermes") {
+        const auto arg = std::find(inv.args.begin(), inv.args.end(), effective_prompt);
+        if (arg != inv.args.end()) {
+            if (inv.engine_id == "codex") *arg = "-";
+            else if (inv.engine_id == "qwen-code" || inv.engine_id == "gemini-cli") *arg = "";
+            else if (inv.engine_id == "kimi-code") {
+                // Kimi print mode reads the user message from stdin if --prompt is absent.
+                if (arg != inv.args.begin() && *(arg - 1) == "-p") inv.args.erase(arg - 1, arg + 1);
+                if (std::find(inv.args.begin(), inv.args.end(), "--print") == inv.args.end()) inv.args.push_back("--print");
+            } else inv.args.erase(arg);
+            inv.stdin_payload = effective_prompt;
+        }
+    }
+
     // Avoid shell/process command-line length limits.
     // Windows .cmd/.bat go through cmd.exe (~8191 char cap); native .exe supports 32,767 UTF-16 chars;
     // WSL/Linux bwrap safely handles large argv (>100 KB). Stdin & query-file engines are unaffected.
@@ -4525,19 +5098,61 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
     // Build Bubblewrap (bwrap) namespace sandbox command when running inside WSL sandbox
     if (in_bwrap) {
         inv.use_bwrap_sandbox = true;
+        inv.isolated_pool_mode = req.isolated_pool_mode;
         inv.linux_workspace_path = windows_path_to_wsl_path(ws_abs, req.sandbox_distribution);
         inv.linux_task_dir = windows_path_to_wsl_path(inv.isolated_home_dir, req.sandbox_distribution);
-        inv.linux_home_path = (req.model_source == "native")
-            ? ("/var/lib/dimension-cli-homes/" + inv.engine_id)
-            : std::string{};
+
+        const bool iso_mode = req.isolated_pool_mode;
+        if (iso_mode) {
+            inv.bwrap_uid = (req.isolated_linux_uid >= 1000 && req.isolated_linux_uid <= 60000) ? req.isolated_linux_uid : 2001;
+            inv.bwrap_gid = (req.isolated_linux_gid >= 1000 && req.isolated_linux_gid <= 60000) ? req.isolated_linux_gid : 1002;
+            const std::string iso_key = !req.isolated_bot_key.empty()
+                ? req.isolated_bot_key
+                : isolated_bot_storage_key(req.bot_id);
+            inv.linux_home_path = !req.isolated_cli_home_linux.empty()
+                ? req.isolated_cli_home_linux
+                : ("/var/lib/dimension-cli-homes/isolated/" + iso_key + "/" + inv.engine_id);
+            const fs::path userns_py = req.linux_scripts_dir / L"dimension-userns.py";
+            std::error_code sc_ec;
+            if (!req.linux_scripts_dir.empty() && fs::is_regular_file(userns_py, sc_ec)) {
+                inv.use_userns_seccomp = true;
+                inv.userns_script_linux = windows_path_to_wsl_path(userns_py, req.sandbox_distribution);
+            }
+        } else {
+            inv.bwrap_uid = 1001;
+            inv.bwrap_gid = 1002;
+            inv.linux_home_path = (req.model_source == "native")
+                ? ("/var/lib/dimension-cli-homes/" + inv.engine_id)
+                : std::string{};
+        }
 
         auto add_bw = [&](std::initializer_list<std::string> items) {
             for (const auto& s : items) inv.bwrap_args.push_back(s);
         };
+        if (iso_mode) {
+            // Isolated Bot Pool: NEVER pass --share-net. Strictly private --unshare-net namespace!
+            if (inv.use_userns_seccomp) {
+                add_bw({
+                    "--unshare-ipc",
+                    "--unshare-pid",
+                    "--unshare-net",
+                    "--unshare-uts",
+                    "--unshare-cgroup"
+                });
+            } else {
+                add_bw({
+                    "/usr/bin/bwrap",
+                    "--unshare-all"
+                });
+            }
+        } else {
+            add_bw({
+                "/usr/bin/bwrap",
+                "--unshare-all",
+                "--share-net"
+            });
+        }
         add_bw({
-            "/usr/bin/bwrap",
-            "--unshare-all",
-            "--share-net",
             "--die-with-parent",
             "--new-session",
             "--cap-drop", "ALL",
@@ -4565,14 +5180,28 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
             "--bind", inv.linux_task_dir, "/run/dim-task",
             req.read_only_reception ? "--ro-bind" : "--bind", inv.linux_workspace_path, "/workspace"
         });
+        const bool mount_iso_proxy = iso_mode &&
+            req.isolated_egress_mode != "offline" &&
+            !req.isolated_proxy_socket.empty();
+        if (mount_iso_proxy) {
+            const fs::path shim_py = req.linux_scripts_dir / L"dimension-proxy-shim.py";
+            std::error_code sh_ec;
+            if (req.linux_scripts_dir.empty() || !fs::is_regular_file(shim_py, sh_ec)) {
+                throw std::runtime_error("隔离 CLI 代理转发脚本 dimension-proxy-shim.py 未找到");
+            }
+            add_bw({
+                "--bind", req.isolated_proxy_socket, "/run/dim-proxy.sock",
+                "--ro-bind", windows_path_to_wsl_path(shim_py, req.sandbox_distribution), "/dimension-proxy-shim.py"
+            });
+        }
         if (!inv.linux_home_path.empty()) {
             add_bw({"--dir", "/home/dimension", "--bind", inv.linux_home_path, "/home/dimension"});
         } else {
             add_bw({"--dir", "/tmp/dim-home", "--symlink", "/tmp/dim-home", "/home/dimension"});
         }
         add_bw({
-            "--uid", "1001",
-            "--gid", "1002",
+            "--uid", std::to_string(inv.bwrap_uid),
+            "--gid", std::to_string(inv.bwrap_gid),
             "--clearenv",
             "--setenv", "PATH", "/opt/dimension-tools/bin:/usr/local/bin:/usr/bin:/bin",
             "--setenv", "HOME", "/home/dimension",
@@ -4583,14 +5212,28 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
             "--setenv", "TERM", "dumb",
             "--setenv", "TMPDIR", "/tmp"
         });
-        for (const auto& [pk, pv] : build_sandbox_proxy_env_overrides()) {
-            add_bw({"--setenv", pk, pv});
+        if (!iso_mode) {
+            for (const auto& [pk, pv] : build_sandbox_proxy_env_overrides()) {
+                add_bw({"--setenv", pk, pv});
+            }
         }
         for (const auto& [ek, ev] : inv.env_overrides) {
             if (ek == "PATH_PREPEND" || ek == "PATH" || ek == "HOME") continue;
             add_bw({"--setenv", ek, ev});
         }
-        add_bw({"--chdir", "/workspace", "--", inv.binary_path});
+        if (mount_iso_proxy) {
+            const std::string sch = req.isolated_proxy_scheme.empty() ? std::string("http") : req.isolated_proxy_scheme;
+            add_bw({
+                "--chdir", "/workspace", "--",
+                "/usr/bin/python3", "/dimension-proxy-shim.py",
+                "--socket", "/run/dim-proxy.sock",
+                "--port", "0",
+                "--scheme", sch,
+                "--", inv.binary_path
+            });
+        } else {
+            add_bw({"--chdir", "/workspace", "--", inv.binary_path});
+        }
         for (const auto& a : inv.args) inv.bwrap_args.push_back(a);
     }
 
@@ -4642,8 +5285,24 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
         cmd_line = quote_win_arg(wsl_exe.wstring())
             + L" -d " + quote_win_arg(utf8_to_wide(req.sandbox_distribution))
             + L" -u root --exec ";
-        if (!inv.linux_home_path.empty()) {
-            const std::string prep = "mkdir -p -m 700 \"$1\" && chown 1001:1002 \"$1\" && shift && exec \"$@\"";
+        if (inv.isolated_pool_mode && inv.use_userns_seccomp && !inv.userns_script_linux.empty()) {
+            cmd_line += L"/usr/bin/python3 " + quote_win_arg(utf8_to_wide(inv.userns_script_linux))
+                + L" --map-uid " + std::to_wstring(inv.bwrap_uid)
+                + L" --map-gid " + std::to_wstring(inv.bwrap_gid)
+                + L" --seccomp-profile strict";
+            if (!inv.linux_home_path.empty()) {
+                cmd_line += L" --ensure-dir " + quote_win_arg(utf8_to_wide(inv.linux_home_path));
+            }
+            for (const auto& ba : inv.bwrap_args) {
+                cmd_line.push_back(L' ');
+                cmd_line += quote_win_arg(utf8_to_wide(ba));
+            }
+        } else if (!inv.linux_home_path.empty()) {
+            const std::string uid_s = std::to_string(inv.bwrap_uid);
+            const std::string gid_s = std::to_string(inv.bwrap_gid);
+            const std::string prep =
+                "mkdir -p -m 700 \"$1\" && chown " + uid_s + ":" + gid_s + " \"$1\" && shift && "
+                "exec /usr/bin/setpriv --reuid=" + uid_s + " --regid=" + gid_s + " --clear-groups \"$@\"";
             cmd_line += L"/bin/sh -c " + quote_win_arg(utf8_to_wide(prep)) + L" _ "
                 + quote_win_arg(utf8_to_wide(inv.linux_home_path));
             for (const auto& ba : inv.bwrap_args) {
@@ -4651,9 +5310,11 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
                 cmd_line += quote_win_arg(utf8_to_wide(ba));
             }
         } else {
-            for (std::size_t i = 0; i < inv.bwrap_args.size(); ++i) {
-                if (i > 0) cmd_line.push_back(L' ');
-                cmd_line += quote_win_arg(utf8_to_wide(inv.bwrap_args[i]));
+            cmd_line += L"/usr/bin/setpriv --reuid=" + std::to_wstring(inv.bwrap_uid) +
+                        L" --regid=" + std::to_wstring(inv.bwrap_gid) + L" --clear-groups";
+            for (const auto& ba : inv.bwrap_args) {
+                cmd_line.push_back(L' ');
+                cmd_line += quote_win_arg(utf8_to_wide(ba));
             }
         }
     } else {
@@ -4686,7 +5347,7 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
     if (!CreatePipe(&in_r, &in_w, &sa, 0)) throw std::runtime_error("无法创建 CLI stdin 管道");
     HandleGuard in_read(in_r), in_write(in_w);
     SetHandleInformation(in_write.h, HANDLE_FLAG_INHERIT, 0);
-    if (inv.stdin_payload.empty()) {
+    if (inv.stdin_payload.empty() && !inv.close_stdin_to_stop) {
         in_write = HandleGuard{}; // Non-interactive immediate EOF
     }
 
@@ -4715,7 +5376,29 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
         // Bubblewrap isolates & injects the exact clean Linux environment via --clearenv --setenv.
         cwd_w = inv.isolated_home_dir.wstring();
     } else {
-        std::vector<std::pair<std::string, std::string>> merged_env = build_host_proxy_env_overrides();
+        const bool uses_work_slot_endpoint = (req.model_source != "native") &&
+                                             !req.work_slot_model.base_url.empty() &&
+                                             !req.work_slot_model.model.empty();
+        const std::string proxy_base_url = uses_work_slot_endpoint ? req.work_slot_model.base_url : std::string{};
+        std::string proxy_provider_hint;
+        if (uses_work_slot_endpoint) {
+            proxy_provider_hint = req.work_slot_model.provider_id;
+        } else {
+            proxy_provider_hint = req.native_provider;
+            if (proxy_provider_hint.empty()) {
+                for (std::size_t i = 0; i + 1U < inv.args.size(); ++i) {
+                    if (inv.args[i] == "--provider") {
+                        proxy_provider_hint = inv.args[i + 1U];
+                        break;
+                    }
+                }
+            }
+            if (proxy_provider_hint.empty() && !req.native_model.empty()) {
+                proxy_provider_hint = req.native_model;
+            }
+        }
+        std::vector<std::pair<std::string, std::string>> merged_env =
+            build_host_proxy_env_overrides_for_cli(inv.engine_id, proxy_provider_hint, proxy_base_url);
         for (const auto& kv : inv.env_overrides) merged_env.push_back(kv);
         merged_env.emplace_back("PYTHONUTF8", "1");
         merged_env.emplace_back("PYTHONIOENCODING", "utf-8");
@@ -4762,7 +5445,7 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
     std::string plain_stdout_fallback;
     std::string stderr_capture;
 
-    auto handle_stdout_line = [&](std::string_view raw_line) {
+    auto handle_stdout_line = [&](std::string_view raw_line, bool terminated) {
         const std::string utf8_line = ensure_valid_utf8(raw_line);
         std::string_view line(utf8_line);
         NormalizedCliEvent ev;
@@ -4776,9 +5459,11 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
                 if (ev.kind == "commentary" && !ev.text.empty()) {
                     streamed_text_acc += ev.text;
                 } else if (ev.kind == "usage") {
+                    if (ev.cached_input_tokens) out.cached_input_tokens = ev.cached_input_tokens;
                     out.input_tokens += ev.input_tokens;
                     out.output_tokens += ev.output_tokens;
                 } else if (ev.kind == "result") {
+                    if (ev.cached_input_tokens) out.cached_input_tokens = ev.cached_input_tokens;
                     if (!ev.text.empty()) out.final_response = ev.text;
                     out.input_tokens = std::max(out.input_tokens, ev.input_tokens);
                     out.output_tokens = std::max(out.output_tokens, ev.output_tokens);
@@ -4790,6 +5475,21 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
             }
         } else {
             const std::string clean = trim_copy(line);
+            if (req.verbatim_prompt) {
+                // Unrecognized control packets from a JSON stream are private protocol traffic.
+                if (!clean.empty() && clean.front() == '{') {
+                    try { const auto packet = Json::parse(clean);
+                        if (packet.find("type") || packet.find("event") || packet.find("jsonrpc")) return;
+                    } catch (...) {}
+                }
+                auto piece = utf8_line + (terminated ? "\n" : "");
+                { std::lock_guard lk(state_mu); plain_stdout_fallback += piece; }
+                if (on_event && !piece.empty()) {
+                    NormalizedCliEvent visible; visible.kind = "commentary"; visible.text = std::move(piece);
+                    try { on_event(visible); } catch (...) {}
+                }
+                return;
+            }
             if (!clean.empty()) {
                 {
                     std::lock_guard lk(state_mu);
@@ -4827,12 +5527,12 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
             std::size_t nl = 0;
             while ((nl = pending.find('\n')) != std::string::npos) {
                 std::string line = pending.substr(0, nl);
-                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (!req.verbatim_prompt && !line.empty() && line.back() == '\r') line.pop_back();
                 pending.erase(0, nl + 1);
-                handle_stdout_line(line);
+                handle_stdout_line(line, true);
             }
         }
-        if (!pending.empty()) handle_stdout_line(pending);
+        if (!pending.empty()) handle_stdout_line(pending, false);
         stdout_done.store(true, std::memory_order_release);
     });
 
@@ -4868,23 +5568,26 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
         stderr_done.store(true, std::memory_order_release);
     });
 
-    const int timeout_sec = std::clamp(req.timeout_seconds, 15, 3600);
-    const auto deadline = started_at + std::chrono::seconds(timeout_sec);
+    std::optional<std::chrono::steady_clock::time_point> deadline;
+    if (req.timeout_seconds) {
+        deadline = started_at + std::chrono::seconds(std::clamp(*req.timeout_seconds, 15, 3600));
+    }
     bool timed_out = false;
 
     while (true) {
         const DWORD wait_rc = WaitForSingleObject(proc_h.h, 80);
         if (wait_rc == WAIT_OBJECT_0) break;
-        if (stop.stop_requested()) {
-            out.cancelled = true;
-            if (job.h) TerminateJobObject(job.h, 130);
-            else TerminateProcess(proc_h.h, 130);
-            break;
-        }
-        if (std::chrono::steady_clock::now() >= deadline) {
-            timed_out = true;
-            if (job.h) TerminateJobObject(job.h, 124);
-            else TerminateProcess(proc_h.h, 124);
+        out.cancelled = stop.stop_requested();
+        timed_out = !out.cancelled && deadline && std::chrono::steady_clock::now() >= *deadline;
+        if (out.cancelled || timed_out) {
+            // Hermes turns live in a shared gateway. Let the client stop its admission before detaching.
+            if (inv.close_stdin_to_stop) {
+                in_write = HandleGuard{};
+                if (WaitForSingleObject(proc_h.h, 6000) == WAIT_OBJECT_0) break;
+            }
+            const UINT exit_code = out.cancelled ? 130 : 124;
+            if (job.h) TerminateJobObject(job.h, exit_code);
+            else TerminateProcess(proc_h.h, exit_code);
             break;
         }
     }
@@ -4967,6 +5670,7 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
         out.error_detail = "任务已按你的新要求即时打断或停止";
     } else if (timed_out) {
         out.success = false;
+        const auto timeout_sec = std::chrono::duration_cast<std::chrono::seconds>(*deadline - started_at).count();
         out.error_detail = "CLI 执行超过单轮时间上限（" + std::to_string(timeout_sec) + "s）";
     } else if (out.exit_code == 0) {
         out.success = true;
@@ -5149,8 +5853,8 @@ std::string build_cli_reception_prompt(const std::vector<ModelMessage>& messages
             << "说明：你当前担任 DimensionAgent Work 工坊的接待与总指挥（Lead / Commander），直接接入原生后端状态机。\n"
             << "【最高铁律】：你当前进程所在的 `cli-reception-sandbox` 只是空白只读中继目录，**绝不是用户的真实项目工作区**（严禁在方案或派单参数中提及或写入 `cli-reception-sandbox` 路径，调用 `dispatch_native_cli` 时后端会自动绑定用户的真实项目目录）！\n"
             << "1. **绝对禁止调用你 CLI 自身内置的任何工具**（包括 Write / Edit / Read / Glob / Shell / Bash / ExitPlanMode / 写入计划文件等，任何自行动手或写计划文件都是无效的！）；\n"
-            << "2. 当下方「可调用的 Dimension 原生后端工具」为空（需求讨论阶段）时，你只能纯文字对话，并严格按照下方工坊指令末尾要求输出确认问句；\n"
-            << "3. 当下方提供了 `dispatch_native_cli` 等 Dimension 原生工具（执行阶段）时，**必须且只能通过输出 `<dimension_tool_call>` 块（块内严格放单个纯 JSON 对象，严禁再套 `<tool_name>` 或 `<arguments>` XML 子标签）**来调用 `dispatch_native_cli` 派单给真实工作区的底层 CLI 工程师干活，以及调用 `read_file` / `verify_file` 验收和 `task_finish` 交付！\n\n";
+            << "2. 当下方「可调用的 Dimension 原生后端工具」为空（纯讨论阶段）时，你只能纯文字对话；当讨论阶段提供了 `win_host_inspect` 等结构化只读探针时，你可以直接通过 `<dimension_tool_call>` 块调用该探针查本机状态后再回答或出计划；\n"
+            << "3. 当下方提供了 `dispatch_native_cli` 等 Dimension 原生工具（执行阶段）时，**必须且只能通过输出 `<dimension_tool_call>` 块（块内严格放单个纯 JSON 对象，严禁再套 `<tool_name>` 或 `<arguments>` XML 子标签）**来调用下方明确列出的 Dimension 原生工具！\n\n";
     }
 
     std::string sys_combined;
@@ -5218,6 +5922,38 @@ std::string build_cli_reception_prompt(const std::vector<ModelMessage>& messages
     }
     out << "=== 请开始本轮回复 ===\n";
     return out.str();
+}
+
+Json take_cli_work_intervention(std::string& text) {
+    constexpr std::string_view open = "<work_intervention>", close = "</work_intervention>";
+    const auto trimmed = trim_copy(text);
+    const auto lower = ascii_lower(trimmed);
+    if (!lower.ends_with(close)) return {};
+    const auto pos = lower.rfind(open);
+    if (pos == std::string::npos) return {};
+    const auto prev_line = lower.rfind('\n', pos);
+    const auto line_start = prev_line == std::string::npos ? 0 : prev_line + 1;
+    if (!trim_copy(std::string_view(trimmed).substr(line_start, pos - line_start)).empty()) return {};
+    const auto body_start = pos + open.size();
+    auto body = trim_copy(std::string_view(trimmed).substr(body_start, trimmed.size() - close.size() - body_start));
+    constexpr std::string_view fence = "```";
+    if (body.starts_with(fence)) {
+        const auto newline = body.find('\n');
+        if (newline == std::string::npos || !body.ends_with(fence) || newline + 1 > body.size() - fence.size()) return {};
+        const auto language = ascii_lower(trim_copy(std::string_view(body).substr(fence.size(), newline - fence.size())));
+        if (!language.empty() && language != "json") return {};
+        body = trim_copy(std::string_view(body).substr(newline + 1, body.size() - fence.size() - newline - 1));
+    }
+    Json proposal;
+    try { proposal = Json::parse(body); }
+    catch (const std::runtime_error&) { return {}; }
+    const auto directive = trim_copy(jstr(proposal, "directive"));
+    if (directive.empty()) return {};
+    proposal["directive"] = directive;
+    const auto summary = trim_copy(jstr(proposal, "summary"));
+    proposal["summary"] = summary.empty() ? "已生成主任务干预指令提议" : summary;
+    text = trim_copy(std::string_view(trimmed).substr(0, pos));
+    return proposal;
 }
 
 std::string build_cli_reception_delta_prompt(const std::vector<ModelMessage>& new_messages) {
@@ -5508,6 +6244,7 @@ std::optional<std::string> try_build_incremental_delta_prompt(const CachedRecept
 struct ResolvedReceptionRuntime {
     std::string engine_id;
     std::string engine_name;
+    std::string provider_hint;
     std::string platform; // "windows" | "wsl"
     std::string binary_path;
     fs::path wsl_exe;
@@ -5581,7 +6318,9 @@ std::wstring build_persistent_command_line(const ResolvedReceptionRuntime& rt,
         bw.push_back(rt.binary_path);
         for (const auto& a : cli_args) bw.push_back(a);
 
-        const std::string prep = "mkdir -p -m 700 \"$1\" && chown 1001:1002 \"$1\" && shift && exec \"$@\"";
+        const std::string prep =
+            "mkdir -p -m 700 \"$1\" && chown 1001:1002 \"$1\" && shift && "
+            "exec /usr/bin/setpriv --reuid=1001 --regid=1002 --clear-groups \"$@\"";
         std::wstring cmd = quote_win_arg(wsl_exe.wstring())
             + L" -d " + quote_win_arg(utf8_to_wide(rt.sandbox_distribution))
             + L" -u root --exec /bin/sh -c " + quote_win_arg(utf8_to_wide(prep)) + L" _ "
@@ -5603,7 +6342,7 @@ std::wstring build_persistent_command_line(const ResolvedReceptionRuntime& rt,
         inner += quote_win_arg(utf8_to_wide(a));
     }
     out_cwd_w = rt.sandbox_ws.wstring();
-    std::vector<std::pair<std::string, std::string>> p_env = build_host_proxy_env_overrides();
+    auto p_env = build_host_proxy_env_overrides_for_cli(rt.engine_id, rt.provider_hint);
     p_env.emplace_back("PYTHONUTF8", "1");
     p_env.emplace_back("PYTHONIOENCODING", "utf-8");
     out_env_block = build_environment_block(p_env);
@@ -6740,6 +7479,13 @@ public:
         auto rt = resolve_runtime(config.cli_engine_id, data_root, app_root, wsl_executable,
                                   sandbox_distribution, execution_policy);
         if (!rt) return out;
+        if (rt->platform == "windows") {
+            rt->provider_hint = config.cli_native_provider.empty() ? config.cli_native_model : config.cli_native_provider;
+            // A running child keeps its initial environment, including after a
+            // settings change or a switch between direct and proxied providers.
+            rt->runtime_key += "|proxy:" + std::to_string(network_proxy_generation()) +
+                (cli_engine_requires_proxy(rt->engine_id, rt->provider_hint) ? "|proxy-eligible" : "|direct");
+        }
 
         const std::string fingerprint = compute_cli_reception_system_fingerprint(config, messages, tools);
         const ReceptionTurnInputs inputs = extract_reception_turn_inputs(messages);
@@ -7062,6 +7808,7 @@ void prewarm_cli_reception_engine(const std::string& engine_id,
 }
 
 void shutdown_cli_reception_pool() {
+    shutdown_antigravity_models_probe();
     CliReceptionPool::instance().shutdown();
 }
 

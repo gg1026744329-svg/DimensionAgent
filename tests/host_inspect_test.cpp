@@ -24,7 +24,7 @@ static void test_sensitive_path_denylist() {
 
     // Ordinary log files must be allowed
     CHECK(!is_sensitive_host_path(fs::path(L"F:\\v2rayN\\guiLogs\\2026-11-29.txt")));
-    CHECK(!is_sensitive_host_path(fs::path(L"C:\\ExampleApp\\workspaces\\run-1\\app.log")));
+    CHECK(!is_sensitive_host_path(fs::path(L"L:\\DimensionAgent\\workspaces\\run-1\\app.log")));
 }
 
 static void test_local_redaction_rules() {

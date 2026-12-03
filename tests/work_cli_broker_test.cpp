@@ -84,6 +84,7 @@ int wmain(int argc, wchar_t** argv) {
         };
 
         CliHarnessRunRequest hreq;
+        check(!hreq.timeout_seconds, "Ordinary CLI work has no wall-clock deadline");
         hreq.engine_id = "hermes";
         hreq.model_source = "work";
         hreq.bot_id = "bot-alpha";
@@ -958,6 +959,33 @@ int wmain(int argc, wchar_t** argv) {
         }
     }
 
+    {
+        const std::string block = "<work_intervention>{\"directive\":\"review\",\"autoApply\":true}</work_intervention>";
+        std::string reply = "Ready.\n" + block;
+        const auto proposal = take_cli_work_intervention(reply);
+        check(reply == "Ready." && proposal.at("directive").as_string() == "review" &&
+              proposal.at("autoApply").as_bool(), "Complete trailing CLI proposal is separated from the reply");
+        for (auto sample : {std::string("Example: ") + block, "```xml\n" + block + "\n```",
+                            "Keep reading.\n" + block + "\nMore text.", block.substr(0, block.find("</"))}) {
+            const auto original = sample;
+            check(take_cli_work_intervention(sample).is_null() && sample == original,
+                  "A partial or quoted tag stays in the side-chat text");
+        }
+    }
+    {
+        CliHarnessDescriptor wdesc;
+        wdesc.id = "codex";
+        wdesc.name = "Codex";
+        wdesc.installed = true;
+        wdesc.native_model_windows["gpt-6.2-astra"] = 272000U;
+        wdesc.native_model_windows["gpt-6.2-sol"] = 500000U;
+        const auto j = wdesc.to_json();
+        const auto* wm = j.find("nativeModelWindows");
+        check(wm && wm->is_object() &&
+              wm->at("gpt-6.2-astra").as_number() == 272000.0 &&
+              wm->at("gpt-6.2-sol").as_number() == 500000.0,
+              "CliHarnessDescriptor::to_json exports probed nativeModelWindows accurately");
+    }
     fs::remove_all(test_root, ec);
     std::cout << "work_cli_broker: " << g_checks << " checks passed\n";
     return 0;

@@ -1,6 +1,7 @@
 .task-template-dialog { width:min(980px,calc(100vw - 32px)); }
 .task-template-toolbar { display:flex; justify-content:flex-end; margin:10px 0 14px; }
 .task-template-layout { display:grid; grid-template-columns:minmax(220px,1fr) minmax(0,1.5fr); gap:20px; align-items:start; }
+.task-template-layout:not(:has(> .task-template-editor:not([hidden]))) { grid-template-columns:1fr; }
 .task-template-list { display:flex; flex-direction:column; gap:10px; max-height:52vh; overflow:auto; padding-right:4px; }
 .task-template-card { box-sizing:border-box; padding:12px; border:1px solid var(--color-hairline); border-radius:11px; background:var(--color-raised); overflow-wrap:anywhere; }
 .task-template-card.active { border-color:var(--color-accent-border); }

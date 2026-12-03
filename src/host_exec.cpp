@@ -22,7 +22,7 @@ namespace {
 namespace fs = std::filesystem;
 using O = Json::Object;
 
-constexpr std::size_t kMaxStreamCaptureBytes = 128U * 1024U;
+constexpr std::size_t kMaxStreamCaptureBytes = 4U * 1024U * 1024U;
 
 struct HandleGuard {
     HANDLE h = nullptr;
@@ -88,7 +88,7 @@ std::string decode_output(std::string_view bytes, bool truncated) {
     std::string result(size, '\0');
     WideCharToMultiByte(CP_UTF8, 0, wide.data(), count, result.data(), size, nullptr, nullptr);
     std::erase_if(result, [](unsigned char c) { return c < 32 && c != '\r' && c != '\n' && c != '\t'; });
-    if (truncated) result += "\n...[输出已截断至 128 KiB]";
+    if (truncated) result += "\n...[输出已截断至 4 MiB]";
     return result;
 }
 

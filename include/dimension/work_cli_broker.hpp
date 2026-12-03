@@ -6,7 +6,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -38,6 +40,7 @@ struct CliHarnessDescriptor {
     std::string native_status_label;                     // Clean Chinese status e.g. "已就绪 · 原生配置已连接"
     std::string native_default_model;                    // Detected default model in native config if any
     std::vector<CliNativeModelGroup> native_model_groups;// Discovered + built-in native subscription models
+    std::map<std::string, std::size_t> native_model_windows; // Probed native model context windows (tokens)
 
     // Dual-location (Sandbox vs Host) awareness for Bubblewrap CLI isolation & in-app downloader
     bool sandbox_installed = false;
@@ -108,6 +111,7 @@ struct NormalizedCliEvent {
     int exit_code = 0;
     std::int64_t input_tokens = 0;
     std::int64_t output_tokens = 0;
+    std::optional<int> cached_input_tokens;
     Json to_json() const;
 };
 
@@ -134,17 +138,31 @@ struct CliHarnessRunRequest {
     std::vector<std::filesystem::path> image_paths; // Pasted/attached visual reference images for Vision-to-Work
     std::filesystem::path data_root;     // Dimension native-data-v1 root (hosts per-Bot isolated CLI homes)
     std::filesystem::path app_root;      // Dimension deploy root (hosts native-runtime/cli-kit & runtime/node)
+    Json work_plugin_context;            // Hermes launcher paths, with a run-scoped tool grant when authorized.
     std::filesystem::path wsl_executable;
     std::string sandbox_distribution;
     bool require_exact_engine = false;
     std::string approved_platform; // Empty until a plan pins the executor carrier.
+    bool verbatim_prompt = false;
     bool file_prompt_for_batch = false; // Keep project file contents out of cmd.exe argument parsing.
     bool use_worktree = false;           // Optional git worktree isolation for concurrent multi-bot edits
     bool read_only_reception = false;    // Read-only Work reception/orchestration mode (no workspace writes, no skills/MCP)
     std::string execution_policy = "host_only"; // "host_only" | "sandbox_first" | "sandbox_only" | "host_prefer"
     bool require_sandbox = false;        // Hard-enforce Bubblewrap WSL sandbox execution (never fall back to host)
     bool require_workspace_boundary = false; // Reject engines that cannot enforce workspace directory isolation
-    int timeout_seconds = 1200;
+    // Work runs until the CLI exits or the session is stopped. Reception sets a deadline.
+    std::optional<int> timeout_seconds;
+
+    // Optional Isolated Bot Pool strict execution overrides (disabled by default -> zero impact on non-pooled Bots)
+    bool isolated_pool_mode = false;
+    int isolated_linux_uid = 1001;
+    int isolated_linux_gid = 1002;
+    std::string isolated_egress_mode;        // "pinned_proxy" | "allowlist_proxy" | "offline"
+    std::string isolated_proxy_socket;       // WSL Unix socket path e.g. /run/dimension-bot-proxies/bot-<hex>.sock
+    std::string isolated_proxy_scheme;       // "http" | "https" | "socks5" | "socks5h"
+    std::string isolated_bot_key;            // Deterministic key from isolated_bot_storage_key(bot_id)
+    std::string isolated_cli_home_linux;     // Dedicated per-Bot isolated CLI home under /var/lib/dimension-cli-homes/isolated/
+    std::filesystem::path linux_scripts_dir; // Directory holding dimension-userns.py & dimension-proxy-shim.py
 };
 
 struct CliHarnessRunResult {
@@ -160,6 +178,7 @@ struct CliHarnessRunResult {
     std::int64_t duration_ms = 0;
     std::int64_t input_tokens = 0;
     std::int64_t output_tokens = 0;
+    std::optional<int> cached_input_tokens;
     std::vector<WorkspaceFileDelta> file_deltas;
     Json to_json() const;
 };
@@ -255,6 +274,12 @@ Json launch_sandbox_cli_login_terminal(const std::string& engine_id,
                                        const std::filesystem::path& wsl_executable,
                                        const std::string& sandbox_distribution);
 
+Json launch_isolated_bot_cli_login_terminal(const std::string& bot_id,
+                                            const std::string& engine_id,
+                                            const std::filesystem::path& wsl_executable,
+                                            const std::string& sandbox_distribution,
+                                            const std::filesystem::path& linux_scripts_dir);
+
 Json launch_host_cli_login_terminal(const std::string& engine_id,
                                     const std::filesystem::path& app_root);
 
@@ -317,12 +342,18 @@ struct PreparedCliInvocation {
     std::filesystem::path isolated_home_dir;
     std::filesystem::path session_id_map_file;
     std::string stdin_payload;
+    bool close_stdin_to_stop = false;
     std::string model_label;
     bool use_bwrap_sandbox = false;
     std::string linux_workspace_path;
     std::string linux_home_path;
     std::string linux_task_dir;
     std::vector<std::string> bwrap_args;
+    bool isolated_pool_mode = false;
+    bool use_userns_seccomp = false;
+    int bwrap_uid = 1001;
+    int bwrap_gid = 1002;
+    std::string userns_script_linux;
 };
 
 PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
@@ -356,6 +387,10 @@ std::string build_cli_reception_prompt(const std::vector<ModelMessage>& messages
                                        std::string_view engine_id = {});
 
 std::string build_cli_reception_delta_prompt(const std::vector<ModelMessage>& new_messages);
+
+// Strip a single complete trailing side-chat proposal and return its fields.
+// Ordinary text, quoted examples and incomplete replies remain available for display.
+Json take_cli_work_intervention(std::string& text);
 
 std::string compute_cli_reception_system_fingerprint(const ModelConfig& config,
                                                      const std::vector<ModelMessage>& messages,

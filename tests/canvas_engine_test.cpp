@@ -19,6 +19,11 @@ namespace {
 
 int g_checks = 0;
 
+std::string utf8_path(const fs::path& path) {
+    const auto bytes = path.u8string();
+    return {bytes.begin(), bytes.end()};
+}
+
 void check(bool ok, const char* msg) {
     if (!ok) {
         std::cerr << "FAIL: " << msg << "\n";
@@ -43,7 +48,11 @@ Json wait_run_status(CanvasRuntimeService& svc, const std::string& run_id,
 
 } // namespace
 
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv) {
+#else
 int main(int argc, char** argv) {
+#endif
     const fs::path test_root = argc > 1 ? fs::path(argv[1]) : (fs::temp_directory_path() / "dim_canvas_engine_test");
     std::error_code ec;
     fs::remove_all(test_root, ec);
@@ -184,7 +193,7 @@ int main(int argc, char** argv) {
             CanvasNode{.id = "in", .type = "input", .title = "起点"},
             CanvasNode{.id = "A", .type = "agent", .title = "主干A"},
             CanvasNode{.id = "C", .type = "agent", .title = "补充C"},
-            CanvasNode{.id = "R", .type = "reference", .title = "spec.txt", .ref_mode = "file", .file_path = ref_file.string(), .max_inline_chars = 600},
+            CanvasNode{.id = "R", .type = "reference", .title = "spec.txt", .ref_mode = "file", .file_path = utf8_path(ref_file), .max_inline_chars = 600},
             CanvasNode{.id = "B", .type = "agent", .title = "接收B"}
         };
         par_g.edges = {
@@ -400,9 +409,9 @@ int main(int argc, char** argv) {
         ag.name = "动作积木测试";
         CanvasNode n_in; n_in.id = "in"; n_in.type = "input"; n_in.title = "开始";
         CanvasNode n_dir; n_dir.id = "dir"; n_dir.type = "action"; n_dir.title = "读取目录";
-        n_dir.action_kind = "read_file"; n_dir.action_target = act_dir.string();
+        n_dir.action_kind = "read_file"; n_dir.action_target = utf8_path(act_dir);
         CanvasNode n_file; n_file.id = "file"; n_file.type = "action"; n_file.title = "读取具体文件";
-        n_file.action_kind = "read_file"; n_file.action_target = (act_dir / "readme_notes.txt").string();
+        n_file.action_kind = "read_file"; n_file.action_target = utf8_path(act_dir / "readme_notes.txt");
         CanvasNode n_fetch; n_fetch.id = "web"; n_fetch.type = "action"; n_fetch.title = "获取网页信息";
         n_fetch.action_kind = "fetch_url"; n_fetch.action_target = "https://example.test/status";
         CanvasNode n_end; n_end.id = "end"; n_end.type = "agent"; n_end.title = "伙伴汇总";

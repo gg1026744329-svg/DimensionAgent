@@ -5,7 +5,21 @@
 import { createChangeDiff } from './change-diff-ui.js';
 import { copyMessageText, messageActionNotice } from './message-context-ui.js';
 import { renderRichMessage } from './markdown-lite.js';
-import { createModelCanvasPane } from './model-canvas-ui.js';
+import { svgIcon } from './ui-icons.js';
+
+const DOCK_SVG_PATHS = {
+  windowPop: '<rect x="2.25" y="3" width="11.5" height="10" rx="1.75"/><path d="M2.25 6h11.5M5 4.5h.01M7 4.5h.01"/>',
+  globe: '<circle cx="8" cy="8" r="5.75"/><path d="M2.5 8h11M8 2.25c1.7 1.65 2.55 3.57 2.55 5.75S9.7 12.1 8 13.75C6.3 12.1 5.45 10.18 5.45 8S6.3 3.9 8 2.25Z"/>',
+  external: '<path d="M9.5 2.75h3.75v3.75"/><path d="m7.25 8.75 6-6"/><path d="M12.25 9.25v2.5a1.5 1.5 0 0 1-1.5 1.5h-6.5a1.5 1.5 0 0 1-1.5-1.5v-6.5a1.5 1.5 0 0 1 1.5-1.5h2.5"/>',
+  refresh: '<path d="M13 8a5 5 0 1 1-1.35-3.4"/><path d="M13.25 2.75v2.5h-2.5"/>',
+  close: '<path d="m4.25 4.25 7.5 7.5m0-7.5-7.5 7.5"/>',
+};
+
+function dockSvgIcon(name, size = 13) {
+  const body = DOCK_SVG_PATHS[name];
+  if (!body) return svgIcon(name, size);
+  return `<svg class="ui-svg-icon" width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
+}
 
 const DOCK_WIDTH_KEY = 'dimension-work-dock-width';
 const DOCK_WIDE_WIDTH_KEY = 'dimension-work-dock-wide-width';
@@ -112,9 +126,11 @@ export function createWorkArtifactsDock({
   onCheckpointRestored,
   onManualRefresh,
   onPickProjectCwd,
-  onOpenDesktopEmbed,
-  onDetachDesktopEmbed,
+  onSideChatIntervened,
   onQuoteBrowserContext,
+  getCurrentRunId,
+  getBotName,
+  getBotAvatar,
   getBots,
   getProviderGroups,
   getActiveBotId,
@@ -127,9 +143,11 @@ export function createWorkArtifactsDock({
   if (!host) {
     return {
       isOpen: () => false, openArtifacts: () => {}, openOverview: () => {}, openInspector: () => {},
+      openSideChat: () => {}, setActiveRunId: () => {},
       openCanvas: () => {}, openCanvasGraph: async () => {}, attachCanvasRun: async () => {},
       ensureCanvasSaved: async () => true, setCanvasWorkLink: () => {}, refreshCanvasLibrary: () => {},
       openDesktop: () => {}, openBrowserUrl: () => {}, openBrowserNewTab: () => {}, toggleBrowser: () => {},
+      syncAgentBrowser: () => {}, takeoverBrowserEngine: async () => ({ ok: false }),
       updateArtifacts: () => {}, updateOverview: () => {}, updateInspector: () => {},
       registerDevServerUrl: () => {}, openDevServerUrl: () => {},
       syncNativeOverlay: () => {},
@@ -137,7 +155,7 @@ export function createWorkArtifactsDock({
     };
   }
 
-  let shellTab = 'home'; // 'home' | 'canvas' | 'desktop' | `web-<n>`
+  let shellTab = 'home'; // 'home' | 'canvas' | `web-<n>`
   let activeTab = 'overview'; // sub-tab inside default Home page: 'overview' | 'artifacts' | 'inspector'
   let viewMode = 'preview'; // 'preview' | 'source' | 'changes' | 'sandbox' | 'devserver'
   let viewportMode = 'desktop'; // 'desktop' | 'mobile'
@@ -153,6 +171,7 @@ export function createWorkArtifactsDock({
   let devServerUrl = '';
   let selectedFileUrl = '';
   let showByproducts = false;
+  let overviewActions = null;
   let inspectorData = null;
   let previewSessionId = '';
   let webviewListener = null;
@@ -164,12 +183,13 @@ export function createWorkArtifactsDock({
 
   // Embedded multi-tab native browser state
   let nativeBrowserReady = false;
+  let lastActivatedNativeTabId = '';
   let webTabSeq = 0;
-  const webTabs = []; // { id, url, title, loading, canGoBack, canGoForward, error }
+  const webTabs = []; // { id, url, title, loading, canGoBack, canGoForward, error, isAgentSync? }
   const pendingContextReqs = new Map();
-  let desktopAttachPending = null; // { library, targetBotId }
+  let takeoverBusy = false;
 
-  // Read saved widths (compact 440px default for Home page, wider 700px default for Browser / Linux Desktop tabs)
+  // Read saved widths (compact 440px default for Home page, wider 720px default for Blueprint & Browser)
   let dockWidth = 440;
   let wideDockWidth = 720;
   try {
@@ -209,17 +229,11 @@ export function createWorkArtifactsDock({
   const canvasShellBtn = el('button', 'wb-tab is-pinned is-tone-canvas');
   canvasShellBtn.type = 'button';
   canvasShellBtn.dataset.shellTab = 'canvas';
-  canvasShellBtn.title = 'DimensionImage · 可视化自动化流程蓝图（打开软件、读取资料、获取信息、伙伴协同与打包复用）';
+  canvasShellBtn.title = 'DimensionImage · 可视化自动化流程蓝图（多模型协作、读取资料、获取信息与打包复用）';
   canvasShellBtn.innerHTML = `<span class="wb-tab-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.4" width="4.2" height="3.6" rx="1"/><rect x="10" y="2.4" width="4.2" height="3.6" rx="1"/><rect x="5.9" y="10.2" width="4.2" height="3.6" rx="1"/><path d="M6 4.2h4M8 4.2v6"/></svg></span><span class="wb-tab-label">蓝图</span>`;
 
-  const desktopShellBtn = el('button', 'wb-tab is-pinned is-tone-desktop');
-  desktopShellBtn.type = 'button';
-  desktopShellBtn.dataset.shellTab = 'desktop';
-  desktopShellBtn.title = '在右侧浏览器中实时预览与接管 Linux 隔离桌面';
-  desktopShellBtn.innerHTML = `<span class="wb-tab-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.75" width="12" height="8.25" rx="1.4"/><path d="M5.5 13.5h5M8 11v2.5"/></svg></span><span class="wb-tab-label">桌面</span>`;
-
   const dynamicTabsSlot = el('div', 'wb-dynamic-tabs');
-  browserTabsWrap.append(homeShellBtn, canvasShellBtn, desktopShellBtn, dynamicTabsSlot);
+  browserTabsWrap.append(homeShellBtn, canvasShellBtn, dynamicTabsSlot);
 
   const newTabBtn = el('button', 'wb-newtab', '＋');
   newTabBtn.type = 'button';
@@ -241,7 +255,6 @@ export function createWorkArtifactsDock({
   };
   const closeBtnHome = makeCloseBtn();
   const closeBtnWeb = makeCloseBtn();
-  const closeBtnDesktop = makeCloseBtn();
 
   // --- Browser Navigation & Address Bar (shown when an embedded web tab is active) ---
   const navBar = el('div', 'wb-navbar');
@@ -250,8 +263,9 @@ export function createWorkArtifactsDock({
   navBackBtn.type = 'button'; navBackBtn.title = '后退';
   const navFwdBtn = el('button', 'wb-nav-btn', '→');
   navFwdBtn.type = 'button'; navFwdBtn.title = '前进';
-  const navReloadBtn = el('button', 'wb-nav-btn', '↻');
+  const navReloadBtn = el('button', 'wb-nav-btn');
   navReloadBtn.type = 'button'; navReloadBtn.title = '刷新';
+  navReloadBtn.innerHTML = dockSvgIcon('refresh', 13);
   const urlForm = el('form', 'wb-url-form');
   const urlInput = el('input', 'wb-url-input');
   urlInput.type = 'text';
@@ -260,13 +274,18 @@ export function createWorkArtifactsDock({
   urlInput.placeholder = '输入网址（如 github.com / localhost:5173）或直接搜索…';
   urlInput.setAttribute('aria-label', '内置浏览器地址栏');
   urlForm.append(urlInput);
-  const quoteCtxBtn = el('button', 'wb-tool-btn is-quote', '✦ 引用');
+  const takeoverBtn = el('button', 'wb-tool-btn is-takeover');
+  takeoverBtn.type = 'button'; takeoverBtn.title = '弹出内置 WebView2 原生窗口接管（方便登录需扫码/验证码网站）';
+  takeoverBtn.innerHTML = `${dockSvgIcon('windowPop', 12)}<span>接管窗口</span>`;
+  const quoteCtxBtn = el('button', 'wb-tool-btn is-quote');
   quoteCtxBtn.type = 'button'; quoteCtxBtn.title = '把当前网页标题、链接与选中内容发送至左侧 Work 输入框';
+  quoteCtxBtn.innerHTML = `${svgIcon('sparkles', 12)}<span>引用</span>`;
   const devtoolsBtn = el('button', 'wb-tool-btn', '调试');
   devtoolsBtn.type = 'button'; devtoolsBtn.title = '打开 Chromium 开发者工具 (DevTools)';
-  const openExtBtn = el('button', 'wb-tool-btn', '↗');
+  const openExtBtn = el('button', 'wb-tool-btn');
   openExtBtn.type = 'button'; openExtBtn.title = '在系统默认浏览器中打开';
-  navBar.append(navBackBtn, navFwdBtn, navReloadBtn, urlForm, quoteCtxBtn, devtoolsBtn, openExtBtn, closeBtnWeb);
+  openExtBtn.innerHTML = dockSvgIcon('external', 12);
+  navBar.append(navBackBtn, navFwdBtn, navReloadBtn, urlForm, takeoverBtn, quoteCtxBtn, devtoolsBtn, openExtBtn, closeBtnWeb);
 
   // --- Pane A: Default Home Page (Original Work Dock: Overview / Live Canvas / Inspector) ---
   const homeShellPane = el('div', 'wb-pane wb-pane-home');
@@ -307,28 +326,47 @@ export function createWorkArtifactsDock({
   // --- Pane A2: Model Canvas Blueprint & Circuit Editor Tab ---
   const canvasShellPane = el('div', 'wb-pane wb-pane-canvas');
   canvasShellPane.hidden = true;
-  const modelCanvasCtrl = createModelCanvasPane({
-    api,
-    host: canvasShellPane,
-    getBots,
-    getProviderGroups,
-    getActiveBotId,
-    getProjectCwd,
-    getLatestUserInput,
-    onCloseDock: () => close(),
-    onBotPromoted,
-    onNotify: onNotify || (msg => messageActionNotice(msg)),
-  });
+  // 蓝图画布模块约 140 KB，第一次打开画布（或有画布任务挂入）时才加载。
+  // 未加载时没有打开的蓝图，所以 deactivate / ensureSaved / refreshLibrary 可以直接返回。
+  let canvasReal = null;
+  let canvasLoading = null;
+  let pendingWorkLink;
+  const loadCanvas = () => {
+    if (canvasReal) return Promise.resolve(canvasReal);
+    canvasLoading ||= import('./model-canvas-ui.js').then(({ createModelCanvasPane }) => {
+      canvasReal = createModelCanvasPane({
+        api,
+        host: canvasShellPane,
+        getBots,
+        getProviderGroups,
+        getActiveBotId,
+        getProjectCwd,
+        getLatestUserInput,
+        onCloseDock: () => close(),
+        onBotPromoted,
+        onNotify: onNotify || (msg => messageActionNotice(msg)),
+      });
+      if (pendingWorkLink !== undefined) canvasReal.setWorkLink(pendingWorkLink);
+      return canvasReal;
+    }).catch((err) => {
+      canvasLoading = null;
+      (onNotify || messageActionNotice)(err?.message || '蓝图画布加载失败，请稍后重试');
+      throw err;
+    });
+    return canvasLoading;
+  };
+  const modelCanvasCtrl = {
+    activate: () => loadCanvas().then(c => c.activate()),
+    deactivate: () => canvasReal?.deactivate(),
+    refreshLibrary: () => (canvasReal ? canvasReal.refreshLibrary() : Promise.resolve()),
+    getActiveGraph: () => canvasReal?.getActiveGraph() ?? null,
+    openGraph: (...args) => loadCanvas().then(c => c.openGraph(...args)),
+    attachRun: (...args) => loadCanvas().then(c => c.attachRun(...args)),
+    ensureSaved: (canvasId = '') => (canvasReal ? canvasReal.ensureSaved(canvasId) : Promise.resolve(true)),
+    setWorkLink: (linkCtx) => { if (canvasReal) canvasReal.setWorkLink(linkCtx); else pendingWorkLink = linkCtx; },
+  };
 
-  // --- Pane B: Embedded Linux Desktop Preview Tab ---
-  const desktopShellPane = el('div', 'wb-pane wb-pane-desktop');
-  desktopShellPane.hidden = true;
-  const desktopTopbar = el('div', 'wb-desktop-topbar');
-  desktopTopbar.append(el('span', 'wb-desktop-crumb', '隔离桌面预览'), closeBtnDesktop);
-  const desktopEmbedHost = el('div', 'wb-desktop-host thin-scroll');
-  desktopShellPane.append(desktopTopbar, desktopEmbedHost);
-
-  // --- Pane C: Embedded Native WebView2 Browser Tab ---
+  // --- Pane B: Embedded Native WebView2 Browser Tab ---
   const webShellPane = el('div', 'wb-pane wb-pane-web');
   webShellPane.hidden = true;
   const webStatusBanner = el('div', 'wb-web-status');
@@ -341,7 +379,7 @@ export function createWorkArtifactsDock({
   webViewport.append(webFallback);
   webShellPane.append(webStatusBanner, webStartPage, webViewport);
 
-  shellMain.append(chromeSpacer, navBar, homeShellPane, canvasShellPane, desktopShellPane, webShellPane);
+  shellMain.append(chromeSpacer, navBar, homeShellPane, canvasShellPane, webShellPane);
   host.append(resizer, bookmarkRail, shellMain);
 
   const postNativeBrowser = payload => {
@@ -358,7 +396,7 @@ export function createWorkArtifactsDock({
     if (document.querySelector('dialog[open]')) return true;
     return Boolean(document.querySelector(
       '#clientSettings:not([hidden]), #modal:not([hidden]), #globalSearchModal:not([hidden]), ' +
-      '#drawer:not([hidden]), #publicWorkbenchModal:not([hidden]), .modal:not([hidden]), ' +
+      '#drawer:not([hidden]), #publicWorkbenchModal:not([hidden]), #chatImageLightbox:not([hidden]), .modal:not([hidden]), ' +
       '#modelMenu:not([hidden]), #reviewMenu:not([hidden]), .hcp-popover:not([hidden]), ' +
       '.work-cli-popover:not([hidden]), [data-cli-picker-open="true"], .context-menu:not([hidden])'
     ));
@@ -411,6 +449,12 @@ export function createWorkArtifactsDock({
       if (!msg || msg.source !== 'dimension-browser') return;
       if (msg.action === 'ready' && msg.native) {
         nativeBrowserReady = true;
+        for (const t of webTabs) {
+          if (t.url) {
+            t.loading = true;
+            postNativeBrowser({ action: 'create', id: t.id, url: t.url, activate: shellTab === t.id });
+          }
+        }
         renderActiveWebPane();
         scheduleNativeBoundsSync();
         return;
@@ -524,10 +568,46 @@ export function createWorkArtifactsDock({
     scheduleNativeBoundsSync();
   });
 
+  const notify = msg => {
+    if (onNotify) onNotify(msg);
+    else messageActionNotice(msg);
+  };
+
+  const resolveActiveRunId = () => String(currentRunId || getCurrentRunId?.() || '').trim();
+
+  async function takeoverBrowserEngine({ runId = '', sessionId = '', visible = true } = {}) {
+    if (!api) return { ok: false, error: '接口未就绪' };
+    if (takeoverBusy) return { ok: false, error: '正在弹出接管窗口' };
+    takeoverBusy = true;
+    takeoverBtn.disabled = true;
+    const prevHtml = takeoverBtn.innerHTML;
+    takeoverBtn.innerHTML = `${dockSvgIcon('windowPop', 12)}<span>弹出中…</span>`;
+    try {
+      const rid = String(runId || resolveActiveRunId()).trim();
+      const sid = String(sessionId || (rid ? `work-${rid}` : 'default')).trim();
+      const res = await api('/api/dimension/browser-engine/takeover', {
+        method: 'POST',
+        body: JSON.stringify({ ...(rid ? { runId: rid } : {}), sessionId: sid, visible }),
+      });
+      if (res && res.ok === false) {
+        notify(res.error || '无法弹出 WebView2 原生接管窗口');
+      } else {
+        notify(res?.message || '已弹出 WebView2 原生接管窗口，登录或通过验证后关闭窗口即可继续');
+      }
+      return res || { ok: true };
+    } catch (err) {
+      notify(`弹出接管窗口失败：${err?.message || err}`);
+      return { ok: false, error: String(err?.message || err) };
+    } finally {
+      takeoverBusy = false;
+      takeoverBtn.disabled = false;
+      takeoverBtn.innerHTML = prevHtml;
+    }
+  }
+
   function renderBrowserTabBar() {
     homeShellBtn.classList.toggle('is-active', shellTab === 'home');
     canvasShellBtn.classList.toggle('is-active', shellTab === 'canvas');
-    desktopShellBtn.classList.toggle('is-active', shellTab === 'desktop');
     dynamicTabsSlot.replaceChildren();
     for (let i = 0; i < webTabs.length; i++) {
       const tab = webTabs[i];
@@ -559,10 +639,10 @@ export function createWorkArtifactsDock({
     webStartPage.replaceChildren();
     const hero = el('div', 'wb-start-hero');
     hero.append(
-      el('h3', 'wb-start-title', '工坊内置浏览器'),
+      el('h3', 'wb-start-title', '工坊内置 WebView2 浏览器'),
       el('p', 'wb-start-sub', nativeBrowserReady
-        ? '独立隔离浏览内核 · 直接访问文档站、GitHub、B 站或本地 localhost 服务，随时点「✦ 引用」喂给左侧 AI 娘。'
-        : '当前运行于普通浏览器预览模式（原生客户端内将自动启用真 WebView2 内核浏览全部外网）。')
+        ? '全 Windows 原生独立隔离浏览内核 · 直接访问文档站、GitHub、B 站或本地 localhost 服务，随时点「引用」喂给左侧工坊，或点「接管窗口」扫码登录。'
+        : '内置 WebView2 浏览器与右侧面板实时同步（遇到需扫码/验证码页面可点击「接管窗口」弹出原生窗口接管）。')
     );
 
     const quickForm = el('form', 'wb-start-search');
@@ -594,13 +674,14 @@ export function createWorkArtifactsDock({
       grid.append(card);
     }
 
-    const deskTip = el('div', 'wb-start-foot');
-    const toDeskBtn = el('button', 'wb-quick-link-btn', '切换到「Linux 桌面」预览标签 →');
-    toDeskBtn.type = 'button';
-    toDeskBtn.onclick = () => setShellTab('desktop');
-    deskTip.append(toDeskBtn);
+    const startFoot = el('div', 'wb-start-foot');
+    const popTakeoverBtn = el('button', 'wb-quick-link-btn');
+    popTakeoverBtn.type = 'button';
+    popTakeoverBtn.innerHTML = `${dockSvgIcon('windowPop', 13)}<span>弹出 WebView2 原生窗口接管（登录/验证）</span>`;
+    popTakeoverBtn.onclick = () => void takeoverBrowserEngine();
+    startFoot.append(popTakeoverBtn);
 
-    webStartPage.append(hero, quickForm, grid, deskTip);
+    webStartPage.append(hero, quickForm, grid, startFoot);
   }
 
   function renderActiveWebPane({ keepUrlFocus = false } = {}) {
@@ -608,7 +689,7 @@ export function createWorkArtifactsDock({
     if (!tab) return;
     navBackBtn.disabled = !nativeBrowserReady || !tab.canGoBack;
     navFwdBtn.disabled = !nativeBrowserReady || !tab.canGoForward;
-    navReloadBtn.textContent = tab.loading ? '✕' : '↻';
+    navReloadBtn.innerHTML = dockSvgIcon(tab.loading ? 'close' : 'refresh', 13);
     navReloadBtn.title = tab.loading ? '停止加载' : '刷新';
     quoteCtxBtn.disabled = !tab.url;
     devtoolsBtn.hidden = !nativeBrowserReady;
@@ -640,8 +721,12 @@ export function createWorkArtifactsDock({
     if (nativeBrowserReady) {
       webFallback.hidden = true;
       webFallback.replaceChildren();
-      postNativeBrowser({ action: 'activate', id: tab.id });
+      if (lastActivatedNativeTabId !== tab.id) {
+        lastActivatedNativeTabId = tab.id;
+        postNativeBrowser({ action: 'activate', id: tab.id });
+      }
       scheduleNativeBoundsSync();
+      setTimeout(scheduleNativeBoundsSync, 120);
     } else {
       // Non-native fallback (e.g. headless browser smoke test or web dev mode)
       webFallback.hidden = false;
@@ -714,6 +799,7 @@ export function createWorkArtifactsDock({
     const idx = webTabs.findIndex(t => t.id === tabId);
     if (idx < 0) return;
     webTabs.splice(idx, 1);
+    if (lastActivatedNativeTabId === tabId) lastActivatedNativeTabId = '';
     if (nativeBrowserReady) postNativeBrowser({ action: 'close', id: tabId });
     if (shellTab === tabId) {
       const next = webTabs[idx] || webTabs[idx - 1];
@@ -723,11 +809,67 @@ export function createWorkArtifactsDock({
     }
   }
 
+  function syncAgentBrowser(urlOrPayload, title = '', opts = {}) {
+    let rawUrl = '';
+    let rawTitle = '';
+    let options = opts || {};
+    if (urlOrPayload && typeof urlOrPayload === 'object') {
+      rawUrl = urlOrPayload.url || '';
+      rawTitle = urlOrPayload.title || '';
+      options = urlOrPayload;
+    } else {
+      rawUrl = urlOrPayload || '';
+      rawTitle = title || '';
+    }
+    const cleanUrl = normalizeBrowserInput(rawUrl);
+    if (!cleanUrl) return '';
+    const autoReveal = Boolean(options.autoReveal || options.open);
+
+    let tab = webTabs.find(t => t.isAgentSync) || webTabs.find(t => t.url === cleanUrl);
+    if (!tab) {
+      const id = `web-${++webTabSeq}`;
+      tab = {
+        id,
+        url: cleanUrl,
+        title: String(rawTitle || '').trim() || extractPortLabel(cleanUrl),
+        loading: Boolean(nativeBrowserReady),
+        canGoBack: false,
+        canGoForward: false,
+        error: '',
+        isAgentSync: true,
+      };
+      webTabs.push(tab);
+      if (nativeBrowserReady) {
+        postNativeBrowser({ action: 'create', id, url: cleanUrl, activate: autoReveal });
+      }
+    } else {
+      const urlChanged = tab.url !== cleanUrl;
+      tab.url = cleanUrl;
+      tab.error = '';
+      tab.isAgentSync = true;
+      if (String(rawTitle || '').trim()) {
+        tab.title = String(rawTitle).trim();
+      } else if (urlChanged) {
+        tab.title = extractPortLabel(cleanUrl);
+      }
+      if (urlChanged && nativeBrowserReady) {
+        tab.loading = true;
+        postNativeBrowser({ action: 'navigate', id: tab.id, url: cleanUrl });
+      }
+    }
+
+    renderBrowserTabBar();
+    if (autoReveal) {
+      openShellTab(tab.id);
+    } else if (!host.hidden && shellTab === tab.id) {
+      renderActiveWebPane({ keepUrlFocus: true });
+    }
+    return tab.id;
+  }
+
   function setShellTab(nextShellTab) {
     const prev = shellTab;
-    if (nextShellTab === 'desktop') {
-      shellTab = 'desktop';
-    } else if (nextShellTab === 'canvas') {
+    if (nextShellTab === 'canvas') {
       shellTab = 'canvas';
     } else if (nextShellTab === 'home') {
       shellTab = 'home';
@@ -737,9 +879,6 @@ export function createWorkArtifactsDock({
       shellTab = 'home';
     }
 
-    if (prev === 'desktop' && shellTab !== 'desktop') {
-      onDetachDesktopEmbed?.();
-    }
     if (prev === 'canvas' && shellTab !== 'canvas') {
       modelCanvasCtrl.deactivate();
     }
@@ -749,26 +888,22 @@ export function createWorkArtifactsDock({
 
     homeShellPane.hidden = shellTab !== 'home';
     canvasShellPane.hidden = shellTab !== 'canvas';
-    desktopShellPane.hidden = shellTab !== 'desktop';
-    webShellPane.hidden = shellTab === 'home' || shellTab === 'canvas' || shellTab === 'desktop';
+    webShellPane.hidden = shellTab === 'home' || shellTab === 'canvas';
     navBar.hidden = webShellPane.hidden;
 
     renderBrowserTabBar();
     syncWidthVar();
 
     if (shellTab === 'home') {
+      lastActivatedNativeTabId = '';
       if (activeTab === 'overview') renderOverviewPane();
       else if (activeTab === 'artifacts') renderArtifactsPane();
       else renderInspectorPane();
       scheduleNativeBoundsSync();
     } else if (shellTab === 'canvas') {
+      lastActivatedNativeTabId = '';
       scheduleNativeBoundsSync();
       void modelCanvasCtrl.activate();
-    } else if (shellTab === 'desktop') {
-      scheduleNativeBoundsSync();
-      const opts = desktopAttachPending || { library: false, targetBotId: '' };
-      desktopAttachPending = null;
-      void onOpenDesktopEmbed?.(desktopEmbedHost, opts);
     } else {
       renderActiveWebPane();
     }
@@ -786,8 +921,8 @@ export function createWorkArtifactsDock({
 
   homeShellBtn.onclick = () => setShellTab('home');
   canvasShellBtn.onclick = () => setShellTab('canvas');
-  desktopShellBtn.onclick = () => setShellTab('desktop');
   newTabBtn.onclick = () => openBrowserTabWithUrl('');
+  takeoverBtn.onclick = () => void takeoverBrowserEngine();
   navBackBtn.onclick = () => { const t = getActiveWebTab(); if (t) postNativeBrowser({ action: 'go-back', id: t.id }); };
   navFwdBtn.onclick = () => { const t = getActiveWebTab(); if (t) postNativeBrowser({ action: 'go-forward', id: t.id }); };
   navReloadBtn.onclick = () => {
@@ -890,8 +1025,8 @@ export function createWorkArtifactsDock({
   const close = ({ byUser = true } = {}) => {
     if (host.hidden) return;
     if (byUser) userDismissedRunId = currentRunId || autoRevealRunId || '__none__';
-    if (shellTab === 'desktop') onDetachDesktopEmbed?.();
     if (shellTab === 'canvas') modelCanvasCtrl.deactivate();
+    lastActivatedNativeTabId = '';
     cleanupPreviewHost();
     host.hidden = true;
     syncWidthVar();
@@ -899,7 +1034,6 @@ export function createWorkArtifactsDock({
   };
   closeBtnHome.onclick = () => close();
   closeBtnWeb.onclick = () => close();
-  closeBtnDesktop.onclick = () => close();
 
   const hasOpenPopover = () => !!document.querySelector(
     '.hcp-popover:not([hidden]), .work-cli-popover:not([hidden]), [data-cli-picker-open="true"]'
@@ -975,6 +1109,9 @@ export function createWorkArtifactsDock({
   }
 
   function renderOverviewPane() {
+    const keepIntermediateOpen = ovPane.dataset.runId === currentRunId
+      && ovPane.querySelector('.work-overview-intermediate')?.open;
+    ovPane.dataset.runId = currentRunId;
     ovPane.replaceChildren();
     const card = el('div', 'work-tri-card');
 
@@ -1040,9 +1177,10 @@ export function createWorkArtifactsDock({
     // Section 2: 产物 (Deliverables & Live Canvas Entry)
     const { det: prodSec, body: prodBody } = makeTriSection('产物', true);
     const primaryFiles = (files || []).filter(f => f.category !== 'byproduct');
+    const intermediateFiles = (files || []).filter(f => f.category === 'byproduct');
     const sbChanges = sandboxCheckouts.reduce((acc, s) => acc + ((s.diff?.changes || []).length), 0);
 
-    if (!primaryFiles.length && !devServerUrl && !fileChanges.length && !sbChanges) {
+    if (!primaryFiles.length && !devServerUrl && !fileChanges.length && !sbChanges && !intermediateFiles.length) {
       prodBody.append(el('div', 'work-tri-muted', '暂无产出文件'));
     } else {
       const list = el('div', 'work-tri-list');
@@ -1130,6 +1268,22 @@ export function createWorkArtifactsDock({
         prodBody.append(cpMini);
       }
     }
+    if (intermediateFiles.length) {
+      const details = el('details', 'work-overview-intermediate');
+      details.open = Boolean(keepIntermediateOpen);
+      details.append(el('summary', '', '过程文件（' + intermediateFiles.length + '）'));
+      for (const file of intermediateFiles) {
+        const open = el('button', 'work-tri-item', file.relativePath || file.name);
+        open.type = 'button';
+        open.onclick = () => {
+          showByproducts = true; selectedFileUrl = file.url; activeCheckpointId = '';
+          viewMode = 'preview'; setTab('artifacts');
+        };
+        details.append(open);
+      }
+      prodBody.append(details);
+    }
+    if (overviewActions && !overviewActions.hidden) prodBody.append(overviewActions);
     card.append(prodSec);
 
     // Divider 2
@@ -1224,7 +1378,7 @@ export function createWorkArtifactsDock({
     return OPAQUE_STORAGE_SHIM_TAG + html;
   }
 
-  function mountProtectedIframe(targetUrl, titleText, { allowCrossPortOrigin = false } = {}) {
+  function mountProtectedIframe(targetUrl, titleText, { allowCrossPortOrigin = false, previewKind = 'artifact' } = {}) {
     const frameWrap = el('div', `work-dock-canvas-shell${viewportMode === 'mobile' ? ' is-mobile' : ''}`);
     const frame = document.createElement('iframe');
     frame.className = 'work-dock-iframe';
@@ -1245,12 +1399,25 @@ export function createWorkArtifactsDock({
       webviewListener = event => {
         const val = event.data;
         if (val?.source === 'dimension-preview' && val.action === 'allowed' && val.id === pid) {
+          if (val.allowed === false) {
+            const box = el('div', 'wb-fallback-card');
+            box.append(
+              el('strong', '', '当前页面未通过隔离画布预览授权'),
+              el('p', '', targetUrl),
+            );
+            const openBtn = el('button', 'wb-start-go', '在内置浏览器中打开');
+            openBtn.type = 'button';
+            openBtn.onclick = () => openBrowserTabWithUrl(targetUrl);
+            box.append(openBtn);
+            frameWrap.replaceChildren(box);
+            return;
+          }
           frame.src = targetUrl;
         }
       };
       window.chrome.webview.addEventListener('message', webviewListener);
       try {
-        window.chrome.webview.postMessage({ source: 'dimension-preview', action: 'open', id: pid, url: targetUrl });
+        window.chrome.webview.postMessage({ source: 'dimension-preview', action: 'open', id: pid, url: targetUrl, kind: previewKind });
       } catch {
         frame.src = targetUrl;
       }
@@ -1270,7 +1437,7 @@ export function createWorkArtifactsDock({
       return;
     }
     const bustUrl = appendCacheBust(safeDev, manualRefreshTick);
-    mountProtectedIframe(bustUrl, `本地开发服务 ${safeDev}`, { allowCrossPortOrigin: true });
+    mountProtectedIframe(bustUrl, `本地开发服务 ${safeDev}`, { allowCrossPortOrigin: true, previewKind: 'devserver' });
   }
 
   function renderFileChangesStage() {
@@ -1566,10 +1733,32 @@ export function createWorkArtifactsDock({
     }
 
     if (viewMode === 'preview' && isHtml) {
-      const baseTarget = file.previewUrl || file.url;
-      const withShim = `${baseTarget}${baseTarget.includes('?') ? '&' : '?'}shim=1`;
-      const targetUrl = appendCacheBust(withShim, bustToken);
-      mountProtectedIframe(targetUrl, file.name);
+      if (file.previewUrl) {
+        const withShim = `${file.previewUrl}${file.previewUrl.includes('?') ? '&' : '?'}shim=1`;
+        const targetUrl = appendCacheBust(withShim, bustToken);
+        mountProtectedIframe(targetUrl, file.name, { previewKind: 'artifact' });
+        return;
+      }
+      // Fallback when isolated loopback preview URL is unavailable: render inline via sandboxed srcdoc
+      const loadingHtml = el('div', 'work-dock-empty', '正在加载网页预览…');
+      stage.append(loadingHtml);
+      try {
+        const rawHtml = await loadTextSource(file);
+        if (!current()) return;
+        stage.replaceChildren();
+        const frameWrap = el('div', `work-dock-canvas-shell${viewportMode === 'mobile' ? ' is-mobile' : ''}`);
+        const frame = document.createElement('iframe');
+        frame.className = 'work-dock-iframe';
+        frame.title = file.name || '实时画布预览';
+        frame.setAttribute('sandbox', 'allow-scripts allow-forms');
+        frame.srcdoc = injectOpaqueStorageShim(rawHtml);
+        frameWrap.append(frame);
+        stage.append(frameWrap);
+      } catch (err) {
+        if (current()) {
+          stage.replaceChildren(el('div', 'work-dock-empty', err.message || '无法加载网页内容'));
+        }
+      }
       return;
     }
 
@@ -1729,8 +1918,9 @@ export function createWorkArtifactsDock({
     }
 
     if (devServerUrl) {
-      const devBtn = el('button', `work-dock-pill is-dev-pill${viewMode === 'devserver' ? ' is-active' : ''}`, `🌐 本地服务 (${extractPortLabel(devServerUrl)})`);
+      const devBtn = el('button', `work-dock-pill is-dev-pill${viewMode === 'devserver' ? ' is-active' : ''}`);
       devBtn.type = 'button';
+      devBtn.innerHTML = `${dockSvgIcon('globe', 13)}<span>本地服务 (${extractPortLabel(devServerUrl)})</span>`;
       devBtn.title = `在右侧画布实时预览 ${devServerUrl}`;
       devBtn.onclick = () => {
         viewMode = viewMode === 'devserver' ? 'preview' : 'devserver';
@@ -1782,10 +1972,12 @@ export function createWorkArtifactsDock({
         b.onclick = () => { viewportMode = vp; renderArtifactsPane(); };
         vpSeg.append(b);
       }
-      const reloadBtn = el('button', 'work-action', '⟳ 刷新');
+      const reloadBtn = el('button', 'work-action');
       reloadBtn.type = 'button';
+      reloadBtn.innerHTML = `${dockSvgIcon('refresh', 12)}<span>刷新</span>`;
       reloadBtn.onclick = () => { manualRefreshTick++; renderDevServerStage(); };
-      const extLink = el('a', 'work-action', '↗ 浏览器打开');
+      const extLink = el('a', 'work-action');
+      extLink.innerHTML = `${dockSvgIcon('external', 12)}<span>浏览器打开</span>`;
       const safeExtUrl = safeHttpHref(devServerUrl);
       if (safeExtUrl) {
         extLink.href = safeExtUrl;
@@ -1962,16 +2154,19 @@ export function createWorkArtifactsDock({
     refreshCanvasLibrary() {
       return modelCanvasCtrl.refreshLibrary();
     },
-    openDesktop({ library = false, targetBotId = '' } = {}) {
-      desktopAttachPending = { library: Boolean(library), targetBotId: targetBotId || '' };
-      if (!host.hidden && shellTab === 'desktop') {
-        const opts = desktopAttachPending;
-        desktopAttachPending = null;
-        void onOpenDesktopEmbed?.(desktopEmbedHost, opts);
-        return;
-      }
-      openShellTab('desktop');
+    openSideChat(runId = '') {
+      window.__dimensionOpenSideChat?.(runId || resolveActiveRunId());
     },
+    setActiveRunId(runId = '') {
+      currentRunId = String(runId || '').trim();
+    },
+    openDesktop() {
+      // 旧版 Linux 桌面已下线：直接打开内置浏览器
+      if (webTabs.length) openShellTab(webTabs[0].id);
+      else openBrowserTabWithUrl('');
+    },
+    syncAgentBrowser,
+    takeoverBrowserEngine,
     openBrowserUrl(url) {
       const clean = normalizeBrowserInput(url);
       if (!clean) return openBrowserTabWithUrl('');
@@ -2009,6 +2204,7 @@ export function createWorkArtifactsDock({
       }
     },
     updateArtifacts({
+      overviewActions: nextActions = null,
       runId = '',
       files: nextFiles = [],
       changes: nextChanges = [],
@@ -2017,6 +2213,7 @@ export function createWorkArtifactsDock({
       warning = '',
       autoReveal = false,
     } = {}) {
+      overviewActions = nextActions;
       refreshWarning = warning;
       const prevPrimary = files.filter(f => f.category !== 'byproduct').length + fileChanges.length + sandboxCheckouts.length;
       if (runId && runId !== currentRunId) {
@@ -2047,7 +2244,7 @@ export function createWorkArtifactsDock({
       const totalPrimary = primary.length + fileChanges.length + sbChanges;
       artTabBtn.textContent = totalPrimary ? `实时画布 (${primary.length || sbChanges || fileChanges.length})` : '实时画布';
 
-      if (primary.length && !primary.some(f => f.url === selectedFileUrl)) {
+      if (primary.length && !files.some(f => f.url === selectedFileUrl && (showByproducts || f.category !== 'byproduct'))) {
         const entryFile = primary.find(f => /\.html?$/i.test(f.name))
           || primary.find(f => /\.svg$/i.test(f.name))
           || primary.find(f => /\.md$/i.test(f.name))
@@ -2169,10 +2366,10 @@ export function createWorkArtifactsDock({
     },
     close,
     clear() {
-      if (shellTab === 'desktop') onDetachDesktopEmbed?.();
       if (shellTab === 'canvas') modelCanvasCtrl.deactivate();
       cleanupPreviewHost();
       currentRunId = '';
+      overviewActions = null;
       files = [];
       fileChanges = [];
       sandboxCheckouts = [];
@@ -2195,7 +2392,6 @@ export function createWorkArtifactsDock({
         shellTab = 'home';
         homeShellPane.hidden = false;
         canvasShellPane.hidden = true;
-        desktopShellPane.hidden = true;
         webShellPane.hidden = true;
         navBar.hidden = true;
         renderBrowserTabBar();

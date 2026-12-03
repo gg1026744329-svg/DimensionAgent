@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import {mkdir,mkdtemp,readFile,writeFile} from 'node:fs/promises';
+import {once} from 'node:events';
+import {startNative,until,delay} from './archive-export-api.mjs';
+
+const [executable,ui,root] = process.argv.slice(2);
+await mkdir(root,{recursive:true});
+const output=await mkdtemp(path.join(root,'gray-')), project=path.join(output,'project');
+process.env.APPDATA=path.join(output,'roaming');
+const bin=path.join(process.env.APPDATA,'npm'), worker=path.join(bin,'fixture.cjs');
+for(const dir of [project,bin,path.join(output,'temp')]) await mkdir(dir,{recursive:true});
+await writeFile(worker,`const fs=require('node:fs');
+fs.appendFileSync('invocations.txt',process.pid+'\\n');
+if(fs.existsSync('finish.ok')) console.log(JSON.stringify({type:'result',result:'recovered'}));
+else setTimeout(()=>process.exit(12),60000);`);
+await writeFile(path.join(bin,'qwen.cmd'),'@echo off\r\n"'+process.execPath+'" "%~dp0fixture.cjs"\r\nexit /b %errorlevel%\r\n');
+const open=()=>startNative({label:'gray',executable,ui,output,data:path.join(output,'data')});
+let app=await open();
+const api=(...args)=>app.api(...args);
+const ids=async()=>(await readFile(path.join(project,'invocations.txt'),'utf8')).trim().split(/\s+/).map(Number);
+const waitPid=async n=>until(async()=>{const list=await ids();return list.length===n && list.at(-1)},'CLI process '+n);
+const graph={id:'recovery',kind:'canvas',name:'Recovery',nodes:[{id:'worker',type:'agent',engineKind:'cli',cliEngineId:'qwen-code',cliModelSource:'native',cliNativeModel:'gray'}],edges:[]};
+const base='/api/dimension/canvas/runs';
+const start=async requestId=>(await api(base,{canvasId:graph.id,inputText:'gray',workspaceDir:project,requestId})).run.runId;
+const done=id=>until(async()=>{const {run}=await api(base+'/'+id);return run.status!=='running'&&run},'settled');
+try{
+    await api('/api/dimension/canvas/save',graph);
+    const first=await start('first');
+    process.kill(await waitPid(1));
+    assert.equal((await done(first)).status,'failed');
+    const second=await start('second');
+    await waitPid(2);
+    const exited=once(app.child,'exit');app.child.kill();await exited; app=await open();
+    const interrupted=await done(second);
+    assert.equal(interrupted.status,'cancelled');
+    assert.match(interrupted.error,/重启/);
+    assert(interrupted.finishedAt>0);
+    assert(!Object.values(interrupted.nodes).some(n=>['running','waiting_approval'].includes(n.status)));
+    assert.equal(await start('second'),second);
+    await delay(250);assert.equal((await ids()).length,2);
+    await writeFile(path.join(project,'finish.ok'),'yes');
+    const third=await start('explicit-retry'),complete=await done(third);
+    assert.equal(complete.status,'completed',complete.error);
+    assert.match(complete.nodes.worker.output,/recovered/);
+    await app.stop();app=await open();
+    const reopened=await done(third);
+    assert.equal(reopened.nodes.worker.output,complete.nodes.worker.output);
+    assert.deepEqual(reopened.logs,complete.logs);
+    assert.equal((await ids()).length,3);
+    console.log('PASS CLI process exit, service interruption, idempotent reopen, explicit retry and retained output');
+} finally {if(app.child.exitCode===null && !app.child.signalCode) await app.stop();}
+

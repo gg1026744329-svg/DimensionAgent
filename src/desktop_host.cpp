@@ -1,5 +1,4 @@
-// Original Win32/WebView2 client. UI content and third-party runtime notices
-// remain separate; no legacy application host or backend is loaded.
+// Original Win32/WebView2 desktop host for DimensionAgent (Windows native client).
 #define NOMINMAX
 #define UNICODE
 #define _UNICODE
@@ -35,7 +34,7 @@ namespace fs=std::filesystem;
 using dimension::Json;
 using Microsoft::WRL::ComPtr;
 using Microsoft::WRL::Callback;
-constexpr UINT ready_message=WM_APP+21,failed_message=WM_APP+22,tray_message=WM_APP+23,notification_message=WM_APP+24,shell_pick_message=WM_APP+25,splash_frame_message=WM_APP+26;
+constexpr UINT ready_message=WM_APP+21,failed_message=WM_APP+22,tray_message=WM_APP+23,notification_message=WM_APP+24,shell_pick_message=WM_APP+25;
 constexpr UINT show_command=4001,hide_command=4002,exit_command=4003;
 constexpr UINT system_exit_command=0x1400;
 constexpr wchar_t title[]=L"维度 Agent";
@@ -143,20 +142,19 @@ struct Client {
     };
     ComPtr<ICoreWebView2Environment> browser_environment;
     bool browser_env_creating=false;
+    HWND browser_host_hwnd=nullptr;
+    std::wstring browser_host_class;
     std::map<std::string,std::unique_ptr<BrowserTab>> browser_tabs;
     std::string active_browser_tab;
     RECT browser_bounds{0,0,0,0};
     bool browser_visible=false;
     static constexpr std::size_t max_browser_tabs=12;
     HMODULE loader=nullptr;
-    std::unique_ptr<Gdiplus::Image> splash;
     std::unique_ptr<Gdiplus::Image> wordmark;
+    std::unique_ptr<Gdiplus::Image> splash;
     HDC splash_mem_dc=nullptr;
     HBITMAP splash_dib=nullptr,splash_old_bmp=nullptr;
     int splash_dib_w=0,splash_dib_h=0;
-    LARGE_INTEGER splash_qpc_start{},splash_qpc_freq{};
-    std::jthread splash_vsync;
-    std::atomic_bool splash_frame_pending{false};
     std::wstring class_name,origin;
     std::atomic_bool quitting=false;
     std::atomic<unsigned> port=0;
@@ -165,14 +163,17 @@ struct Client {
     std::mutex log_mutex;
     std::set<std::string> previews;
     std::map<std::string,std::wstring> preview_scopes;
-    bool frame_resources_protected=false,placement_ready=false;
-    std::string pref_language="zh-CN",pref_theme="paperlight";
+    bool frame_resources_protected=false,placement_ready=false,placement_dirty=false;
+    std::string pref_language="zh-CN",pref_theme="paperlight",pref_pet_quality="pixel";
     bool pref_close_to_tray=true,pref_remember_window=true;
+    // Native host strings follow the interface language (zh-CN / en) chosen in client settings.
+    bool english_ui() const { return pref_language=="en"; }
+    std::wstring tr(const wchar_t* zh,const wchar_t* en) const { return english_ui()?en:zh; }
     bool pref_notifications=true,pref_notification_merge=true;
     UINT taskbar_created=0,show_message=0,quit_message=0;
     int exit_code=0;
     NOTIFYICONDATAW tray{};
-    static constexpr UINT merge_timer_first=2,merge_timer_last=7,display_timer=20,splash_timer=31;
+    static constexpr UINT merge_timer_first=2,merge_timer_last=7,display_timer=20;
     static constexpr std::size_t notification_queue_limit=128,display_queue_limit=32,seen_notification_limit=1024;
     static constexpr UINT proactive_merge_timer=7;
     struct TrayNotice {
@@ -220,17 +221,18 @@ struct Client {
         taskbar_created=RegisterWindowMessageW(L"TaskbarCreated");
         if(!config.icon.empty())icon=static_cast<HICON>(LoadImageW(nullptr,config.icon.c_str(),IMAGE_ICON,0,0,LR_LOADFROMFILE|LR_DEFAULTSIZE));
         if(!icon)icon=LoadIconW(nullptr,IDI_APPLICATION);
+        std::error_code ec;
         const auto wm_path=config.ui/L"startup-wordmark.png";
-        if(fs::is_regular_file(wm_path)){
+        if(fs::is_regular_file(wm_path,ec)){
             wordmark=std::make_unique<Gdiplus::Image>(wm_path.c_str());
             if(wordmark->GetLastStatus()!=Gdiplus::Ok)wordmark.reset();
         }
-        if(!wordmark&&!config.splash.empty()&&fs::is_regular_file(config.splash)){
+        ec.clear();
+        if(!wordmark&&!config.splash.empty()&&fs::is_regular_file(config.splash,ec)){
             splash=std::make_unique<Gdiplus::Image>(config.splash.c_str());
             if(splash->GetLastStatus()!=Gdiplus::Ok)splash.reset();
         }
         load_prefs();
-        if(resolved_theme()=="nightink"||resolved_theme()=="codex")splash.reset();
     }
     void release_splash_surface(){
         if(splash_mem_dc){
@@ -241,43 +243,17 @@ struct Client {
         if(splash_dib){DeleteObject(splash_dib);splash_dib=nullptr;}
         splash_old_bmp=nullptr;splash_dib_w=0;splash_dib_h=0;
     }
-    void stop_splash_anim(){
-        if(splash_vsync.joinable()){
-            splash_vsync.request_stop();
-            splash_vsync.join();
-        }
-        splash_frame_pending.store(false,std::memory_order_relaxed);
-    }
+    void stop_splash_anim(){}
     void start_splash_anim(HWND hwnd){
-        QueryPerformanceFrequency(&splash_qpc_freq);
-        QueryPerformanceCounter(&splash_qpc_start);
-        stop_splash_anim();
-        splash_vsync=std::jthread([this,hwnd](std::stop_token st){
-            while(!st.stop_requested()&&!loaded.load(std::memory_order_acquire)&&!quitting.load(std::memory_order_acquire)){
-                const HRESULT hr=DwmFlush();
-                if(FAILED(hr)){
-                    DWORD hz=60;
-                    MONITORINFOEXW mi{};mi.cbSize=sizeof(mi);
-                    if(GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&mi)){
-                        DEVMODEW dm{};dm.dmSize=sizeof(dm);
-                        if(EnumDisplaySettingsW(mi.szDevice,ENUM_CURRENT_SETTINGS,&dm)&&dm.dmDisplayFrequency>=30&&dm.dmDisplayFrequency<=480)
-                            hz=dm.dmDisplayFrequency;
-                    }
-                    Sleep(std::max<DWORD>(2,1000/hz));
-                }
-                if(st.stop_requested()||loaded.load(std::memory_order_acquire)||quitting.load(std::memory_order_acquire))break;
-                bool expected=false;
-                if(splash_frame_pending.compare_exchange_strong(expected,true,std::memory_order_acq_rel)){
-                    if(!PostMessageW(hwnd,splash_frame_message,0,0)){
-                        splash_frame_pending.store(false,std::memory_order_relaxed);
-                        break;
-                    }
-                }
-            }
-        });
+        if(hwnd&&!loaded.load(std::memory_order_acquire)){
+            InvalidateRect(hwnd,nullptr,FALSE);
+            UpdateWindow(hwnd);
+        }
     }
     ~Client(){
         stop_splash_anim();
+        wordmark.reset();
+        splash.reset();
         release_splash_surface();
         stop();if(tray_added)Shell_NotifyIconW(NIM_DELETE,&tray);
         if(controller)controller->Close();
@@ -315,6 +291,14 @@ struct Client {
         if(t=="codexlight")return RGB(255,255,255);
         return t=="nightink"?RGB(25,23,21):(t=="warmamber"?RGB(246,243,237):RGB(250,249,245));
     }
+    COLORREF splash_ink_color() const {
+        const auto t=resolved_theme();
+        if(t=="codex")return RGB(243,244,246);
+        if(t=="codexlight")return RGB(13,14,17);
+        if(t=="nightink")return RGB(243,238,230);
+        if(t=="warmamber")return RGB(38,34,30);
+        return RGB(36,34,32);
+    }
     void load_prefs(){
         try{
             const auto path=config.data/L"client-settings.json";
@@ -330,6 +314,8 @@ struct Client {
             if(language=="en"||language=="zh-CN")pref_language=language;
             const auto theme=field(value,"theme");
             if(theme=="paperlight"||theme=="warmamber"||theme=="nightink"||theme=="codex"||theme=="codexlight"||theme=="system")pref_theme=theme;
+            const auto quality=field(value,"petQuality");
+            if(quality=="pixel"||quality=="medium"||quality=="original")pref_pet_quality=quality;
             if(auto found=value.find("closeToTray");found&&found->is_bool())pref_close_to_tray=found->as_bool();
             if(auto found=value.find("rememberWindowPosition");found&&found->is_bool())pref_remember_window=found->as_bool();
             if(auto found=value.find("notificationsEnabled");found&&found->is_bool())pref_notifications=found->as_bool();
@@ -343,6 +329,7 @@ struct Client {
             std::ofstream file(temporary,std::ios::binary|std::ios::trunc);
             if(!file)return;
             file<<"{\n  \"language\":\""<<pref_language<<"\",\n  \"theme\":\""<<pref_theme<<"\",\n"
+                <<"  \"petQuality\":\""<<pref_pet_quality<<"\",\n"
                 <<"  \"closeToTray\":"<<(pref_close_to_tray?"true":"false")<<",\n"
                 <<"  \"rememberWindowPosition\":"<<(pref_remember_window?"true":"false")<<",\n"
                 <<"  \"notificationsEnabled\":"<<(pref_notifications?"true":"false")<<",\n"
@@ -379,8 +366,27 @@ struct Client {
         MARGINS margins=zoomed?MARGINS{0,0,0,0}:MARGINS{0,0,0,1};
         DwmExtendFrameIntoClientArea(window,&margins);
     }
+    RECT default_window_rect() const {
+        POINT pt{};
+        HMONITOR mon=nullptr;
+        if(GetCursorPos(&pt))mon=MonitorFromPoint(pt,MONITOR_DEFAULTTONEAREST);
+        if(!mon)mon=MonitorFromPoint(POINT{0,0},MONITOR_DEFAULTTOPRIMARY);
+        MONITORINFO monitor{sizeof(monitor)};
+        RECT work{0,0,1920,1040};
+        if(mon&&GetMonitorInfoW(mon,&monitor))work=monitor.rcWork;
+        const int work_w=std::max(320,static_cast<int>(work.right-work.left));
+        const int work_h=std::max(240,static_cast<int>(work.bottom-work.top));
+        constexpr double kAreaScale=0.6324555320336759; // std::sqrt(0.40) -> 40% of monitor work area
+        const int min_w=std::min(860,work_w);
+        const int min_h=std::min(540,work_h);
+        const int w=std::clamp(static_cast<int>(std::lround(static_cast<double>(work_w)*kAreaScale)),min_w,work_w);
+        const int h=std::clamp(static_cast<int>(std::lround(static_cast<double>(work_h)*kAreaScale)),min_h,work_h);
+        const int x=work.left+(work_w-w)/2;
+        const int y=work.top+(work_h-h)/2;
+        return RECT{x,y,x+w,y+h};
+    }
     void save_placement(){
-        if(!placement_ready||!window)return;
+        if(!placement_ready||!window||!placement_dirty)return;
         WINDOWPLACEMENT placement{sizeof(placement)};
         if(!GetWindowPlacement(window,&placement))return;
         bool maximized=IsZoomed(window)!=FALSE;
@@ -395,7 +401,7 @@ struct Client {
             const auto temporary=config.data/L"window-placement.json.tmp";
             std::ofstream file(temporary,std::ios::binary|std::ios::trunc);
             if(!file)return;
-            file<<"{\n  \"show\":\""<<(maximized?"maximized":"normal")<<"\",\n"
+            file<<"{\n  \"layoutVersion\":2,\n  \"show\":\""<<(maximized?"maximized":"normal")<<"\",\n"
                 <<"  \"left\":"<<area.left<<",\n  \"top\":"<<area.top<<",\n"
                 <<"  \"right\":"<<area.right<<",\n  \"bottom\":"<<area.bottom<<"\n}\n";
             file.close();
@@ -423,23 +429,33 @@ struct Client {
                 out=static_cast<int>(found->as_number());
                 return true;
             };
+            // Ignore legacy pre-v2 persisted placements (e.g. old maximized / oversized bounds)
+            // and never restore a maximized state on startup; always open cleanly at 40% area default otherwise.
+            int layout_version=0;
+            if(!number("layoutVersion",layout_version)||layout_version!=2)return false;
+            if(field(value,"show")!="normal")return false;
             int left=0,top=0,right=0,bottom=0;
             if(!number("left",left)||!number("top",top)||!number("right",right)||!number("bottom",bottom))return false;
             RECT area{left,top,right,bottom};
             if((area.right-area.left)<820)area.right=area.left+820;
             if((area.bottom-area.top)<540)area.bottom=area.top+540;
+            MONITORINFO monitor{sizeof(monitor)};
+            HMONITOR mon=MonitorFromRect(&area,MONITOR_DEFAULTTONEAREST);
+            if(!mon||!GetMonitorInfoW(mon,&monitor))return false;
+            const int work_w=std::max(320,static_cast<int>(monitor.rcWork.right-monitor.rcWork.left));
+            const int work_h=std::max(240,static_cast<int>(monitor.rcWork.bottom-monitor.rcWork.top));
+            if((area.right-area.left)>work_w)area.right=area.left+work_w;
+            if((area.bottom-area.top)>work_h)area.bottom=area.top+work_h;
             if(!MonitorFromRect(&area,MONITOR_DEFAULTTONULL)){
-                MONITORINFO monitor{sizeof(monitor)};
-                if(!GetMonitorInfoW(MonitorFromRect(&area,MONITOR_DEFAULTTONEAREST),&monitor))return false;
                 const int width=area.right-area.left,height=area.bottom-area.top;
-                area.left=monitor.rcWork.left;
-                area.top=monitor.rcWork.top;
+                area.left=monitor.rcWork.left+(work_w-width)/2;
+                area.top=monitor.rcWork.top+(work_h-height)/2;
                 area.right=area.left+width;
                 area.bottom=area.top+height;
             }
             WINDOWPLACEMENT placement{};
             placement.length=sizeof(placement);
-            placement.showCmd=field(value,"show")=="maximized"?SW_SHOWMAXIMIZED:SW_SHOWNORMAL;
+            placement.showCmd=SW_SHOWNORMAL;
             placement.rcNormalPosition=area;
             if(!SetWindowPlacement(window,&placement))return false;
             apply_frame();
@@ -452,6 +468,7 @@ struct Client {
     void reveal(){
         log("Window revealed");
         ShowWindow(window,IsIconic(window)?SW_RESTORE:SW_SHOW);SetForegroundWindow(window);
+        sync_browser_layout();
         if(controller)controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
     }
     void tray_icon(){
@@ -484,13 +501,13 @@ struct Client {
         const auto names=tray_bot_names(notice);
         std::wstring heading=widen(notice.title),body;
         if(notice.overflow){
-            body=count?std::to_wstring(count)+L" 项任务的通知已合并；打开客户端查看全部任务记录":
-                L"部分通知已合并；打开客户端查看全部任务记录";
+            body=count?std::to_wstring(count)+tr(L" 项任务的通知已合并；打开客户端查看全部任务记录",L" task notifications merged; open the client to see all task records"):
+                tr(L"部分通知已合并；打开客户端查看全部任务记录",L"Some notifications were merged; open the client to see all task records");
         }else{
-            if(count>1)heading=std::to_wstring(count)+L" 项"+heading;
+            if(count>1)heading=std::to_wstring(count)+tr(L" 项",L" × ")+heading;
             else if(!names.empty())heading+=L" · "+names;
-            body=count>1?std::to_wstring(count)+L" 项任务"+(names.empty()?L"":L" · "+names)+L"；打开客户端查看记录":
-                notice.detail.empty()?L"打开客户端查看任务记录":widen(notice.detail);
+            body=count>1?std::to_wstring(count)+tr(L" 项任务",L" tasks")+(names.empty()?L"":L" · "+names)+tr(L"；打开客户端查看记录",L"; open the client to see the records"):
+                notice.detail.empty()?tr(L"打开客户端查看任务记录",L"Open the client to see task records"):widen(notice.detail);
         }
         tray.uFlags=NIF_INFO;tray.dwInfoFlags=NIIF_INFO|NIIF_NOSOUND;
         wcsncpy_s(tray.szInfoTitle,heading.c_str(),_TRUNCATE);wcsncpy_s(tray.szInfo,body.c_str(),_TRUNCATE);
@@ -599,9 +616,9 @@ struct Client {
         {std::lock_guard lock(notification_mutex);notification_queue.clear();notification_queue_overflow=0;}
     }
     void tray_menu(){
-        HMENU menu=CreatePopupMenu();AppendMenuW(menu,MF_STRING,show_command,L"打开维度 Agent");
-        AppendMenuW(menu,MF_STRING,hide_command,L"收起到后台");AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
-        AppendMenuW(menu,MF_STRING,exit_command,L"退出客户端并停止后台");
+        HMENU menu=CreatePopupMenu();AppendMenuW(menu,MF_STRING,show_command,tr(L"打开维度 Agent",L"Open Dimension Agent").c_str());
+        AppendMenuW(menu,MF_STRING,hide_command,tr(L"收起到后台",L"Hide to background").c_str());AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+        AppendMenuW(menu,MF_STRING,exit_command,tr(L"退出客户端并停止后台",L"Quit and stop background services").c_str());
         POINT point;GetCursorPos(&point);SetForegroundWindow(window);
         const auto action=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTBUTTON,point.x,point.y,0,window,nullptr);
         DestroyMenu(menu);PostMessageW(window,WM_NULL,0,0);
@@ -621,9 +638,8 @@ struct Client {
         if(!SetInformationJobObject(job.value,JobObjectExtendedLimitInformation,&limits,sizeof(limits)))throw std::runtime_error("Cannot configure backend supervision");
         std::vector<std::wstring> arguments{config.backend.wstring(),L"--data",config.data.wstring(),L"--ui",config.ui.wstring(),L"--port",L"0"};
         auto add=[&](const wchar_t*key,const fs::path&value){if(!value.empty()){arguments.emplace_back(key);arguments.push_back(value.wstring());}};
-        add(L"--node",config.node);add(L"--plugin-host",config.plugin_host);add(L"--desktop-helper",config.helper);
-        if(!config.distro.empty()){arguments.emplace_back(L"--sandbox-distro");arguments.push_back(widen(config.distro));}
-        if(!config.home.empty()){arguments.emplace_back(L"--desktop-home-root");arguments.push_back(widen(config.home));}
+        // Pure Windows native startup: legacy WSL/Linux desktop flags are intentionally not forwarded.
+        add(L"--node",config.node);add(L"--plugin-host",config.plugin_host);
         std::wstring command;for(const auto&arg:arguments){if(!command.empty())command+=L' ';command+=quote(arg);}
         SIZE_T size=0;InitializeProcThreadAttributeList(nullptr,1,0,&size);
         std::vector<unsigned char> storage(size);auto attributes=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
@@ -688,11 +704,21 @@ struct Client {
         return lower==L"about:blank"||lower.starts_with(L"http://")||lower.starts_with(L"https://");
     }
     bool is_main_backend_api_url(const std::wstring& raw)const{
-        if(origin.empty())return false;
-        if(raw==origin)return true;
-        if(!raw.starts_with(origin+L"/"))return false;
-        // Allow authorized local artifact preview routes (/v/<token>/), block control APIs/UI origin from untrusted browser tabs.
-        return !raw.starts_with(origin+L"/v/");
+        const unsigned p=port.load();
+        if(!p||raw.empty())return false;
+        std::wstring lower=raw;
+        std::transform(lower.begin(),lower.end(),lower.begin(),[](wchar_t c){return std::towlower(c);});
+        const std::wstring port_str=std::to_wstring(p);
+        // Allow authorized local artifact preview routes (http://127.0.0.1:<port>/v/<token>/).
+        if(lower.starts_with(L"http://127.0.0.1:"+port_str+L"/v/"))return false;
+        // Block all loopback hosts & schemes targeting the main backend control API/UI origin.
+        for(const wchar_t* host:{L"127.0.0.1",L"localhost",L"[::1]"}){
+            for(const wchar_t* scheme:{L"http://",L"https://",L"ws://",L"wss://"}){
+                const std::wstring prefix=std::wstring(scheme)+host+L":"+port_str;
+                if(lower==prefix||lower.starts_with(prefix+L"/")||lower.starts_with(prefix+L"?"))return true;
+            }
+        }
+        return false;
     }
     void post_browser_msg(const Json& payload){
         if(!webview||quitting)return;
@@ -725,6 +751,30 @@ struct Client {
         if(!error_msg.empty())obj["error"]=error_msg;
         post_browser_msg(Json(std::move(obj)));
     }
+    static LRESULT CALLBACK browser_host_proc(HWND hwnd,UINT message,WPARAM wparam,LPARAM lparam){
+        if(message==WM_ERASEBKGND)return 1;
+        return DefWindowProcW(hwnd,message,wparam,lparam);
+    }
+    HWND ensure_browser_host_window(){
+        if(browser_host_hwnd&&IsWindow(browser_host_hwnd))return browser_host_hwnd;
+        if(!window)return nullptr;
+        browser_host_class=class_name+L".BrowserHost";
+        WNDCLASSEXW wc{sizeof(wc)};
+        wc.lpfnWndProc=browser_host_proc;
+        wc.hInstance=GetModuleHandleW(nullptr);
+        wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+        wc.style=CS_DBLCLKS;
+        wc.lpszClassName=browser_host_class.c_str();
+        RegisterClassExW(&wc);
+        browser_host_hwnd=CreateWindowExW(
+            0,browser_host_class.c_str(),L"",
+            WS_CHILD|WS_CLIPCHILDREN|WS_CLIPSIBLINGS,
+            0,0,0,0,window,nullptr,wc.hInstance,nullptr);
+        if(browser_host_hwnd){
+            SetWindowPos(browser_host_hwnd,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        }
+        return browser_host_hwnd;
+    }
     void sync_browser_layout(){
         RECT client{};
         if(!window||!GetClientRect(window,&client))return;
@@ -733,12 +783,28 @@ struct Client {
         r.right=std::clamp(r.right,r.left,client.right);
         r.top=std::clamp(r.top,client.top,client.bottom);
         r.bottom=std::clamp(r.bottom,r.top,client.bottom);
-        const bool show_any=loaded&&browser_visible&&!IsIconic(window)&&(r.right-r.left>=16)&&(r.bottom-r.top>=16);
+        const LONG w=r.right-r.left,h=r.bottom-r.top;
+        const bool has_active=!active_browser_tab.empty()&&browser_tabs.contains(active_browser_tab);
+        const bool show_any=loaded&&browser_visible&&has_active&&!IsIconic(window)&&(w>=16)&&(h>=16);
+        if(browser_host_hwnd&&IsWindow(browser_host_hwnd)){
+            if(show_any){
+                // Keep embedded browser container strictly above the main UI WebView2 child HWND.
+                SetWindowPos(browser_host_hwnd,HWND_TOP,r.left,r.top,w,h,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+            }else{
+                ShowWindow(browser_host_hwnd,SW_HIDE);
+            }
+        }
+        const RECT local_bounds{0,0,std::max<LONG>(0,w),std::max<LONG>(0,h)};
         for(auto& [id,tab]:browser_tabs){
             if(!tab||!tab->controller)continue;
             const bool active=show_any&&(id==active_browser_tab);
-            if(active)tab->controller->put_Bounds(r);
-            tab->controller->put_IsVisible(active?TRUE:FALSE);
+            if(active){
+                tab->controller->put_Bounds(browser_host_hwnd?local_bounds:r);
+                tab->controller->put_IsVisible(TRUE);
+                tab->controller->NotifyParentWindowPositionChanged();
+            }else{
+                tab->controller->put_IsVisible(FALSE);
+            }
         }
     }
     void close_browser_tab(const std::string& tab_id){
@@ -763,6 +829,11 @@ struct Client {
         browser_tabs.clear();
         active_browser_tab.clear();
         browser_visible=false;
+        if(browser_host_hwnd&&IsWindow(browser_host_hwnd)){
+            ShowWindow(browser_host_hwnd,SW_HIDE);
+            DestroyWindow(browser_host_hwnd);
+        }
+        browser_host_hwnd=nullptr;
         browser_environment.Reset();
     }
     void ensure_browser_env(){
@@ -925,14 +996,16 @@ struct Client {
                 return S_OK;
             });
         const auto language=pref_language=="en"?L"en":L"zh-CN";
+        HWND parent_hwnd=ensure_browser_host_window();
+        if(!parent_hwnd)parent_hwnd=window;
         ComPtr<ICoreWebView2Environment10> env10;
         ComPtr<ICoreWebView2ControllerOptions> ctrl_opts;
         if(SUCCEEDED(browser_environment.As(&env10))&&SUCCEEDED(env10->CreateCoreWebView2ControllerOptions(&ctrl_opts))){
             ComPtr<ICoreWebView2ControllerOptions2> loc_opts;
             if(SUCCEEDED(ctrl_opts.As(&loc_opts)))loc_opts->put_ScriptLocale(language);
-            env10->CreateCoreWebView2ControllerWithOptions(window,ctrl_opts.Get(),on_ctrl.Get());
+            env10->CreateCoreWebView2ControllerWithOptions(parent_hwnd,ctrl_opts.Get(),on_ctrl.Get());
         }else{
-            browser_environment->CreateCoreWebView2Controller(window,on_ctrl.Get());
+            browser_environment->CreateCoreWebView2Controller(parent_hwnd,on_ctrl.Get());
         }
     }
     void capture_browser_context(const std::string& tab_id,const std::string& req_id){
@@ -1003,9 +1076,9 @@ struct Client {
                 tab->id=id;
                 tab->pending_url=wurl;
                 browser_tabs.emplace(id,std::move(tab));
-                if(action=="create"&&data.find("activate")&&data.at("activate").is_bool()&&data.at("activate").as_bool()){
-                    active_browser_tab=id;
-                }
+                const auto act=data.find("activate");
+                const bool want_activate=(act&&act->is_bool())?act->as_bool():(action=="navigate"||active_browser_tab.empty());
+                if(want_activate)active_browser_tab=id;
                 create_browser_tab_controller(id);
             }else if(it->second){
                 it->second->pending_url=wurl;
@@ -1021,9 +1094,10 @@ struct Client {
             return;
         }
         if(action=="activate"){
+            const bool changed=(active_browser_tab!=id);
             active_browser_tab=id;
             sync_browser_layout();
-            push_browser_tab_state(id);
+            if(changed)push_browser_tab_state(id);
             return;
         }
         if(action=="close"){
@@ -1052,8 +1126,52 @@ struct Client {
     }
     bool local(const std::wstring&url)const{return url==origin||url.starts_with(origin+L"/");}
     bool frame_local(const std::wstring& url) const {
-        if(url==L"about:blank"||local(url))return true;
-        for(const auto& [id,scope]:preview_scopes){(void)id;if(url.starts_with(scope))return true;}
+        if(url==L"about:blank"||url==L"about:srcdoc"||local(url))return true;
+        for(const auto& [id,scope]:preview_scopes){
+            (void)id;
+            if(url.starts_with(scope)||(url+L"/")==scope)return true;
+        }
+        return false;
+    }
+    bool parse_preview_scope(const std::string& url,const std::string& kind,std::wstring& out_scope)const{
+        if(!frame_resources_protected||url.empty())return false;
+        // 1. Token-scoped static artifact preview: http://127.0.0.1:<port>/v/<64-hex>/<relpath>[?query]
+        if(url.starts_with("http://127.0.0.1:")){
+            const auto marker=url.find("/v/");
+            if(marker!=url.npos&&url.size()>marker+68&&url[marker+67]=='/'){
+                const auto port_part=url.substr(17,marker-17);
+                const bool port_ok=!port_part.empty()&&port_part.size()<=5&&std::all_of(port_part.begin(),port_part.end(),[](char c){return c>='0'&&c<='9';});
+                unsigned preview_port=0;
+                if(port_ok){try{preview_port=static_cast<unsigned>(std::stoul(port_part));}catch(...){preview_port=0;}}
+                const auto token=url.substr(marker+3,64);
+                const bool tok_ok=std::all_of(token.begin(),token.end(),[](char c){return(c>='0'&&c<='9')||(c>='a'&&c<='f');});
+                const auto qpos=url.find_first_of("?#",marker+68);
+                const auto rel=url.substr(marker+68,qpos==url.npos?url.npos:(qpos-(marker+68)));
+                const bool rel_ok=!rel.empty()&&rel.find('\\')==rel.npos&&rel.find("..") == rel.npos;
+                if(port_ok&&preview_port>=1&&preview_port<=65535&&tok_ok&&rel_ok){
+                    out_scope=widen(url.substr(0,marker+68));
+                    return true;
+                }
+            }
+        }
+        // 2. Trusted local DevServer preview (never grants the main backend control port)
+        if(kind=="devserver"){
+            std::string lower_u=url;
+            for(char& c:lower_u)if(c>='A'&&c<='Z')c=static_cast<char>(c-'A'+'a');
+            const char* prefixes[]={"http://127.0.0.1:","http://localhost:","https://localhost:"};
+            for(const char* pfx:prefixes){
+                const std::size_t plen=std::char_traits<char>::length(pfx);
+                if(!lower_u.starts_with(pfx))continue;
+                const auto end_port=lower_u.find_first_of("/?#",plen);
+                const auto port_part=lower_u.substr(plen,end_port==std::string::npos?std::string::npos:(end_port-plen));
+                if(port_part.empty()||port_part.size()>5||!std::all_of(port_part.begin(),port_part.end(),[](char c){return c>='0'&&c<='9';}))return false;
+                unsigned dev_port=0;
+                try{dev_port=static_cast<unsigned>(std::stoul(port_part));}catch(...){return false;}
+                if(dev_port<1||dev_port>65535||dev_port==port.load())return false;
+                out_scope=widen(lower_u.substr(0,plen)+port_part+"/");
+                return true;
+            }
+        }
         return false;
     }
     void on_message(ICoreWebView2WebMessageReceivedEventArgs*args){
@@ -1073,16 +1191,11 @@ struct Client {
                 if(action=="open"){
                     previews.insert(id);
                     const auto url=field(data,"url");
+                    const auto kind=field(data,"kind");
                     // Only the trusted top-level UI can grant a local preview.
-                    const auto marker=url.find("/v/"),slash=url.find_last_of('/');
-                    bool valid=frame_resources_protected&&url.starts_with("http://127.0.0.1:")&&marker!=url.npos&&slash==marker+67&&url.size()>slash+1;
-                    if(valid){
-                        const auto port_part=url.substr(17,marker-17);
-                        valid=!port_part.empty()&&port_part.size()<=5&&std::all_of(port_part.begin(),port_part.end(),[](char c){return c>='0'&&c<='9';});
-                        const auto token=url.substr(marker+3,64);
-                        valid=valid&&std::all_of(token.begin(),token.end(),[](char c){return(c>='0'&&c<='9')||(c>='a'&&c<='f');});
-                    }
-                    if(valid)preview_scopes[id]=widen(url.substr(0,slash+1));
+                    std::wstring scope;
+                    const bool valid=parse_preview_scope(url,kind,scope);
+                    if(valid)preview_scopes[id]=std::move(scope);
                     const auto reply=Json(Json::Object{{"source","dimension-preview"},{"action","allowed"},{"id",id},{"allowed",valid}}).dump();
                     webview->PostWebMessageAsJson(widen(reply).c_str());
                 }else if(action=="close"){previews.erase(id);preview_scopes.erase(id);}
@@ -1097,6 +1210,8 @@ struct Client {
                     if(language=="en"||language=="zh-CN")pref_language=language;
                     const auto theme=field(row,"theme");
                     if(theme=="paperlight"||theme=="warmamber"||theme=="nightink"||theme=="codex"||theme=="codexlight"||theme=="system")pref_theme=theme;
+                    const auto quality=field(row,"petQuality");
+                    if(quality=="pixel"||quality=="medium"||quality=="original")pref_pet_quality=quality;
                     if(auto found=row.find("closeToTray");found&&found->is_bool())pref_close_to_tray=found->as_bool();
                     if(auto found=row.find("rememberWindowPosition");found&&found->is_bool())pref_remember_window=found->as_bool();
                     if(auto found=row.find("notificationsEnabled");found&&found->is_bool())pref_notifications=found->as_bool();
@@ -1104,7 +1219,17 @@ struct Client {
                     if(auto found=row.find("notificationMerge");found&&found->is_bool())pref_notification_merge=found->as_bool();
                     if(!pref_notifications)clear_notifications();
                     else if(merge_was_enabled&&!pref_notification_merge)flush_notifications();
-                    save_prefs();apply_frame();InvalidateRect(window,nullptr,TRUE);
+                    save_prefs();apply_frame();
+                    {
+                        const auto bg=app_color();
+                        const COREWEBVIEW2_COLOR wv_bg{255,GetRValue(bg),GetGValue(bg),GetBValue(bg)};
+                        if(controller){ComPtr<ICoreWebView2Controller2> c2;if(SUCCEEDED(controller.As(&c2))&&c2)c2->put_DefaultBackgroundColor(wv_bg);}
+                        for(auto& [tid,tab]:browser_tabs){
+                            (void)tid;
+                            if(tab&&tab->controller){ComPtr<ICoreWebView2Controller2> c2;if(SUCCEEDED(tab->controller.As(&c2))&&c2)c2->put_DefaultBackgroundColor(wv_bg);}
+                        }
+                    }
+                    InvalidateRect(window,nullptr,TRUE);
                 }
                 return;
             }
@@ -1159,7 +1284,7 @@ struct Client {
                     if(SUCCEEDED(dlg->GetOptions(&opts))){
                         dlg->SetOptions(opts|FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_NOCHANGEDIR|FOS_PATHMUSTEXIST);
                     }
-                    const std::wstring wtitle=req.dialog_title.empty()?L"选择保存文件夹":widen(req.dialog_title);
+                    const std::wstring wtitle=req.dialog_title.empty()?tr(L"选择保存文件夹",L"Choose a save folder"):widen(req.dialog_title);
                     dlg->SetTitle(wtitle.c_str());
                     if(SUCCEEDED(dlg->Show(window))){
                         ComPtr<IShellItem> item;
@@ -1221,7 +1346,9 @@ struct Client {
                                 ComPtr<ICoreWebView2WebResourceRequest> request;args->get_Request(&request);
                                 LPWSTR uri=nullptr;if(!request||FAILED(request->get_Uri(&uri)))return S_OK;
                                 const std::wstring url=uri?uri:L"";CoTaskMemFree(uri);
-                                const bool local_socket=url.starts_with(L"ws://")&&local(L"http"+url.substr(2));
+                                const bool local_socket=
+                                    (url.starts_with(L"ws://")&&frame_local(L"http"+url.substr(2)))||
+                                    (url.starts_with(L"wss://")&&frame_local(L"https"+url.substr(3)));
                                 if(!frame_local(url)&&!local_socket){
                                     ComPtr<ICoreWebView2WebResourceResponse> denied;
                                     if(SUCCEEDED(environment->CreateWebResourceResponse(nullptr,403,L"Preview resource blocked",L"Content-Type: text/plain\r\nCache-Control: no-store", &denied)))
@@ -1246,13 +1373,15 @@ struct Client {
                                 return S_OK;}).Get(),&token);
                         webview->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
                             [this](ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs*args)->HRESULT{
-                                BOOL success=FALSE;args->get_IsSuccess(&success);if(success){loaded=true;KillTimer(window,1);KillTimer(window,splash_timer);
+                                BOOL success=FALSE;args->get_IsSuccess(&success);if(success){loaded=true;KillTimer(window,1);
                                     stop_splash_anim();
-                                    wordmark.reset();splash.reset();release_splash_surface();
+                                    wordmark.reset();
+                                    splash.reset();
+                                    release_splash_surface();
                                     if(controller)controller->put_IsVisible(!IsIconic(window));
                                     InvalidateRect(window,nullptr,TRUE);notify_state();
                                     const auto injected=Json(Json::Object{{"source","dimension-settings"},{"action","hello"},
-                                        {"language",pref_language},{"theme",pref_theme},
+                                        {"language",pref_language},{"theme",pref_theme},{"petQuality",pref_pet_quality},
                                         {"closeToTray",pref_close_to_tray},{"rememberWindowPosition",pref_remember_window},
                                         {"notificationsEnabled",pref_notifications},{"notificationMerge",pref_notification_merge}}).dump();
                                     webview->PostWebMessageAsJson(widen(injected).c_str());
@@ -1272,7 +1401,7 @@ struct Client {
                             }
                         }
                         controller->put_IsVisible(FALSE);
-                        const auto boot=Json(Json::Object{{"language",pref_language},{"theme",pref_theme},{"closeToTray",pref_close_to_tray},{"rememberWindowPosition",pref_remember_window},
+                        const auto boot=Json(Json::Object{{"language",pref_language},{"theme",pref_theme},{"petQuality",pref_pet_quality},{"closeToTray",pref_close_to_tray},{"rememberWindowPosition",pref_remember_window},
                                         {"notificationsEnabled",pref_notifications},{"notificationMerge",pref_notification_merge}}).dump();
                         webview->AddScriptToExecuteOnDocumentCreated((L"window.__dimensionClientSettings="+widen(boot)+L";").c_str(),nullptr);
                         webview->Navigate((origin+L"/dimension-ui/").c_str());return S_OK;
@@ -1288,15 +1417,8 @@ struct Client {
             }).Get());
         if(FAILED(hr))throw std::runtime_error("WebView2 initialization failed");
     }
-    void paint(){
-        PAINTSTRUCT ps{};HDC dc=BeginPaint(window,&ps);RECT area{};GetClientRect(window,&area);
+    void paint_splash(HDC dc,const RECT& area,COLORREF fill){
         const int w=area.right-area.left,h=area.bottom-area.top;
-        const auto fill=app_color();
-        if(loaded||w<=10||h<=10){
-            HBRUSH brush=CreateSolidBrush(fill);FillRect(dc,&area,brush);DeleteObject(brush);
-            EndPaint(window,&ps);
-            return;
-        }
         if(!splash_mem_dc||!splash_dib||splash_dib_w!=w||splash_dib_h!=h){
             release_splash_surface();
             BITMAPINFO bmi{};
@@ -1316,129 +1438,48 @@ struct Client {
         }
         if(!splash_mem_dc){
             HBRUSH brush=CreateSolidBrush(fill);FillRect(dc,&area,brush);DeleteObject(brush);
-            EndPaint(window,&ps);
             return;
         }
+        const COLORREF ink=splash_ink_color();
         const auto theme=resolved_theme();
-        const bool is_codex=(theme=="codex");
-        const bool is_codex_light=(theme=="codexlight");
-        const bool dark=(theme=="nightink"||is_codex);
-        const bool warm=(theme=="warmamber");
-        const BYTE ac_r=is_codex?96:(is_codex_light?37:(dark?224:(warm?198:217)));
-        const BYTE ac_g=is_codex?165:(is_codex_light?99:(dark?131:(warm?122:119)));
-        const BYTE ac_b=is_codex?250:(is_codex_light?235:(dark?100:(warm?60:87)));
-        const BYTE ink_r=is_codex?243:(is_codex_light?13:(dark?243:44)),ink_g=is_codex?244:(is_codex_light?14:(dark?238:41)),ink_b=is_codex?246:(is_codex_light?17:(dark?230:37));
-        const BYTE sub_r=is_codex?156:(is_codex_light?82:(dark?166:124)),sub_g=is_codex?163:(is_codex_light?88:(dark?158:117)),sub_b=is_codex?175:(is_codex_light?102:(dark?147:107));
-
+        const bool dark=(theme=="nightink"||theme=="codex");
         const UINT raw_dpi=GetDpiForWindow(window);
         const float dpi=raw_dpi>=72?static_cast<float>(raw_dpi)/96.0f:1.0f;
 
-        LARGE_INTEGER now_qpc{};
-        QueryPerformanceCounter(&now_qpc);
-        if(splash_qpc_freq.QuadPart==0)QueryPerformanceFrequency(&splash_qpc_freq);
-        if(splash_qpc_start.QuadPart==0)splash_qpc_start=now_qpc;
-        const float t=splash_qpc_freq.QuadPart>0
-            ?static_cast<float>(static_cast<double>(now_qpc.QuadPart-splash_qpc_start.QuadPart)/static_cast<double>(splash_qpc_freq.QuadPart))
-            :0.0f;
-        const float raw_intro=std::min(1.0f,t/0.34f);
-        const float intro=1.0f-(1.0f-raw_intro)*(1.0f-raw_intro)*(1.0f-raw_intro);
-        const float breath=0.86f+0.14f*std::sin(t*2.2f);
-        const float levitate=std::sin(t*2.1f)*3.5f*dpi;
-
         {
             Gdiplus::Graphics g(splash_mem_dc);
-            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
             g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+            g.SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
             g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
-            g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
             g.Clear(Gdiplus::Color(255,GetRValue(fill),GetGValue(fill),GetBValue(fill)));
 
-            const float cx=w*0.5f;
-            const float cy=h*0.48f;
+            const float wf=static_cast<float>(w);
+            const float hf=static_cast<float>(h);
+            const float pad_x=std::min(wf*0.08f,32.0f*dpi);
+            const float pad_y=std::min(hf*0.12f,32.0f*dpi);
+            const float avail_w=std::max(1.0f,wf-pad_x*2.0f);
+            const float avail_h=std::max(1.0f,hf-pad_y*2.0f);
 
-            // 1. Seamless zero-edge central breathing halo (exact Alpha=0 boundary)
-            {
-                const float rx=std::min(w*0.44f,400.0f*dpi)*(0.96f+0.06f*breath);
-                const float ry=std::min(h*0.28f,200.0f*dpi)*(0.96f+0.06f*breath);
-                Gdiplus::GraphicsPath halo_path;
-                halo_path.AddEllipse(cx-rx,cy-ry+levitate*0.5f,rx*2.0f,ry*2.0f);
-                Gdiplus::PathGradientBrush halo_brush(&halo_path);
-                const BYTE center_a=static_cast<BYTE>((dark?52.0f:40.0f)*breath*intro);
-                halo_brush.SetCenterColor(Gdiplus::Color(center_a,ac_r,ac_g,ac_b));
-                halo_brush.SetCenterPoint(Gdiplus::PointF(cx,cy+levitate*0.5f));
-                Gdiplus::Color edge_colors[1]{Gdiplus::Color(0,ac_r,ac_g,ac_b)};
-                INT edge_count=1;
-                halo_brush.SetSurroundColors(edge_colors,&edge_count);
-                halo_brush.SetFocusScales(0.18f,0.18f);
-                g.FillPath(&halo_brush,&halo_path);
-            }
-
-            // 2. Dual astrolabe orbit rings + sweeping comet arcs + floating motes
-            {
-                const float r_outer=std::clamp(std::min(w,h)*0.21f,136.0f*dpi,184.0f*dpi);
-                const float r_inner=r_outer*0.76f;
-                Gdiplus::Pen outer_ring(Gdiplus::Color(static_cast<BYTE>((dark?34:28)*intro),ac_r,ac_g,ac_b),1.15f*dpi);
-                const Gdiplus::REAL dash_pat[2]{5.0f,6.0f};
-                outer_ring.SetDashPattern(dash_pat,2);
-                outer_ring.SetDashOffset(-t*18.0f);
-                g.DrawEllipse(&outer_ring,cx-r_outer,cy-r_outer,r_outer*2.0f,r_outer*2.0f);
-
-                Gdiplus::Pen inner_ring(Gdiplus::Color(static_cast<BYTE>((dark?24:20)*intro),ink_r,ink_g,ink_b),1.0f*dpi);
-                g.DrawEllipse(&inner_ring,cx-r_inner,cy-r_inner,r_inner*2.0f,r_inner*2.0f);
-
-                // Sweeping comet arc on outer orbit
-                const float head_deg=std::fmod(t*108.0f-45.0f,360.0f);
-                for(int seg=0;seg<6;++seg){
-                    const float frac=static_cast<float>(seg+1)/6.0f;
-                    const BYTE a=static_cast<BYTE>(frac*frac*(dark?175.0f:155.0f)*intro);
-                    Gdiplus::Pen seg_pen(Gdiplus::Color(a,ac_r,ac_g,ac_b),(1.0f+frac*1.35f)*dpi);
-                    seg_pen.SetStartCap(Gdiplus::LineCapRound);
-                    seg_pen.SetEndCap(Gdiplus::LineCapRound);
-                    const float start_a=head_deg-(6-seg)*10.5f;
-                    g.DrawArc(&seg_pen,cx-r_outer,cy-r_outer,r_outer*2.0f,r_outer*2.0f,start_a,11.5f);
-                }
-                const float head_rad=head_deg*3.14159265f/180.0f;
-                const float orb_x=cx+std::cos(head_rad)*r_outer;
-                const float orb_y=cy+std::sin(head_rad)*r_outer;
-                Gdiplus::SolidBrush orb_glow(Gdiplus::Color(static_cast<BYTE>(75*intro),ac_r,ac_g,ac_b));
-                Gdiplus::SolidBrush orb_core(Gdiplus::Color(static_cast<BYTE>(235*intro),ac_r,ac_g,ac_b));
-                const float gr=6.0f*dpi,cr=2.6f*dpi;
-                g.FillEllipse(&orb_glow,orb_x-gr,orb_y-gr,gr*2.0f,gr*2.0f);
-                g.FillEllipse(&orb_core,orb_x-cr,orb_y-cr,cr*2.0f,cr*2.0f);
-
-                // Counter-rotating whisper arc on inner orbit
-                const float sub_deg=std::fmod(160.0f-t*72.0f,360.0f);
-                Gdiplus::Pen sub_arc(Gdiplus::Color(static_cast<BYTE>(92*intro),234,182,118),1.5f*dpi);
-                sub_arc.SetStartCap(Gdiplus::LineCapRound);
-                sub_arc.SetEndCap(Gdiplus::LineCapRound);
-                g.DrawArc(&sub_arc,cx-r_inner,cy-r_inner,r_inner*2.0f,r_inner*2.0f,sub_deg,44.0f);
-
-                // Ambient firefly motes
-                for(int i=0;i<6;++i){
-                    const float phase=t*1.4f+i*1.047f;
-                    const float dist=r_outer*(1.12f+0.28f*static_cast<float>(i%3));
-                    const float mx=cx+std::cos(phase*0.55f+i*1.1f)*dist*1.35f;
-                    const float my=cy+std::sin(phase*0.7f+i*0.9f)*dist*0.72f-std::fmod(t*10.0f+i*9.0f,18.0f)*dpi;
-                    const float pulse=0.5f+0.5f*std::sin(phase*1.8f);
-                    const BYTE ma=static_cast<BYTE>((28.0f+75.0f*pulse)*intro);
-                    Gdiplus::SolidBrush mote_b(Gdiplus::Color(ma,ac_r,ac_g,ac_b));
-                    const float mr=(1.6f+(i%2)*0.8f)*dpi;
-                    g.FillEllipse(&mote_b,mx-mr,my-mr,mr*2.0f,mr*2.0f);
-                }
-            }
-
-            // 3. Crisp levitating DimensionAgent wordmark (full original scale, DPI-aware) + Ciallo signature
-            if(wordmark){
+            // 静态居中大尺寸绘制软件原图片 startup-wordmark.png（按当前主题 ColorMatrix 着色，无扫光/星盘/副标）
+            if(wordmark&&wordmark->GetWidth()>0&&wordmark->GetHeight()>0){
                 const float src_w=static_cast<float>(wordmark->GetWidth());
                 const float src_h=static_cast<float>(wordmark->GetHeight());
-                const float max_w=std::max(320.0f*dpi,std::min(w*0.80f,620.0f*dpi));
-                const float min_w=std::min(420.0f*dpi,max_w);
-                const float target_w=std::clamp(w*0.56f,min_w,max_w)*(0.985f+0.015f*intro);
-                const float target_h=src_w>0?(target_w*src_h/src_w):160.0f*dpi;
-                const Gdiplus::RectF dest(cx-target_w*0.5f,cy-target_h*0.5f+levitate,target_w,target_h);
+                const float max_w=std::min(avail_w,720.0f*dpi);
+                const float min_w=std::min(260.0f*dpi,max_w);
+                float target_w=std::clamp(wf*0.66f,min_w,max_w);
+                float target_h=target_w*(src_h/src_w);
+                const float max_h=std::min(avail_h,hf*0.46f);
+                if(target_h>max_h&&max_h>0.0f){
+                    target_h=max_h;
+                    target_w=target_h*(src_w/src_h);
+                }
+                const Gdiplus::RectF dest((wf-target_w)*0.5f,(hf-target_h)*0.5f,target_w,target_h);
 
-                const float tr=ink_r/255.0f,tg=ink_g/255.0f,tb=ink_b/255.0f;
-                const float ta=(dark?0.94f:0.90f)*intro;
+                const float tr=static_cast<float>(GetRValue(ink))/255.0f;
+                const float tg=static_cast<float>(GetGValue(ink))/255.0f;
+                const float tb=static_cast<float>(GetBValue(ink))/255.0f;
+                const float ta=dark?0.94f:0.96f;
                 Gdiplus::ColorMatrix cm={{
                     {0.0f,0.0f,0.0f,0.0f,0.0f},
                     {0.0f,0.0f,0.0f,0.0f,0.0f},
@@ -1447,63 +1488,70 @@ struct Client {
                     {tr,  tg,  tb,  0.0f,1.0f}
                 }};
                 Gdiplus::ImageAttributes attr;
+                attr.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
                 attr.SetColorMatrix(&cm,Gdiplus::ColorMatrixFlagsDefault,Gdiplus::ColorAdjustTypeBitmap);
                 g.DrawImage(wordmark.get(),dest,0.0f,0.0f,src_w,src_h,Gdiplus::UnitPixel,&attr);
+            }else if(splash&&!dark&&splash->GetWidth()>0&&splash->GetHeight()>0){
+                const float src_w=static_cast<float>(splash->GetWidth());
+                const float src_h=static_cast<float>(splash->GetHeight());
+                const float scale=std::min(1.0f,std::min(avail_w/src_w,avail_h/src_h));
+                const float target_w=src_w*scale;
+                const float target_h=src_h*scale;
+                const Gdiplus::RectF dest((wf-target_w)*0.5f,(hf-target_h)*0.5f,target_w,target_h);
+                Gdiplus::ImageAttributes attr;
+                attr.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
+                g.DrawImage(splash.get(),dest,0.0f,0.0f,src_w,src_h,Gdiplus::UnitPixel,&attr);
+            }else{
+                static constexpr wchar_t kFallbackWordmark[]=L"DimensionAgent";
+                Gdiplus::FontFamily fam_var(L"Segoe UI Variable Display");
+                Gdiplus::FontFamily fam_ui(L"Segoe UI");
+                const Gdiplus::FontFamily* fam=fam_var.IsAvailable()
+                    ?&fam_var
+                    :(fam_ui.IsAvailable()?&fam_ui:Gdiplus::FontFamily::GenericSansSerif());
+                Gdiplus::StringFormat fmt(Gdiplus::StringFormat::GenericTypographic());
+                Gdiplus::GraphicsPath measure_path;
+                measure_path.AddString(kFallbackWordmark,-1,fam,Gdiplus::FontStyleBold,100.0f,Gdiplus::PointF(0.0f,0.0f),&fmt);
+                Gdiplus::RectF ref_rc{};
+                measure_path.GetBounds(&ref_rc);
 
-                Gdiplus::FontFamily sig_fam(L"Segoe UI");
-                Gdiplus::Font sig_font(&sig_fam,13.5f*dpi,Gdiplus::FontStyleRegular,Gdiplus::UnitPixel);
-                Gdiplus::SolidBrush sig_brush(Gdiplus::Color(static_cast<BYTE>(178*intro),sub_r,sub_g,sub_b));
-                Gdiplus::StringFormat rfmt;
-                rfmt.SetAlignment(Gdiplus::StringAlignmentFar);
-                const Gdiplus::RectF sig_rc(cx-target_w*0.5f,cy+target_h*0.42f+levitate,target_w-8.0f*dpi,24.0f*dpi);
-                g.DrawString(L"Ciallo \xFF5E(\x2220\x30FB\x03C9< )\x2312\x2605",-1,&sig_font,sig_rc,&rfmt,&sig_brush);
-            }else if(splash&&!dark){
-                const INT src_w=static_cast<INT>(splash->GetWidth()),src_h=static_cast<INT>(splash->GetHeight());
-                g.DrawImage(splash.get(),(w-src_w)/2,(h-src_h)/2,src_w,src_h);
-            }
+                float em_size=72.0f*dpi;
+                if(ref_rc.Width>1.0f&&ref_rc.Height>1.0f){
+                    const float max_w=std::min(avail_w,720.0f*dpi);
+                    const float min_w=std::min(260.0f*dpi,max_w);
+                    const float target_w=std::clamp(wf*0.66f,min_w,max_w);
+                    const float max_h=std::min(avail_h,hf*0.46f);
+                    const float by_w=100.0f*(target_w/ref_rc.Width);
+                    const float by_h=100.0f*(max_h/ref_rc.Height);
+                    em_size=std::clamp(std::min(by_w,by_h),28.0f*dpi,220.0f*dpi);
+                }
 
-            // 4. Feathered indeterminate shimmer hairline + crisp Chinese status caption
-            {
-                const float bar_w=240.0f*dpi,bar_h=3.0f*dpi;
-                const float bar_x=cx-bar_w*0.5f;
-                const float bar_y=cy+std::clamp(h*0.165f,126.0f*dpi,162.0f*dpi);
-                Gdiplus::LinearGradientBrush track_b(
-                    Gdiplus::PointF(bar_x,bar_y),Gdiplus::PointF(bar_x+bar_w,bar_y),
-                    Gdiplus::Color(0,ink_r,ink_g,ink_b),Gdiplus::Color(0,ink_r,ink_g,ink_b));
-                const Gdiplus::Color track_cols[4]{
-                    Gdiplus::Color(0,ink_r,ink_g,ink_b),
-                    Gdiplus::Color(static_cast<BYTE>(32*intro),ink_r,ink_g,ink_b),
-                    Gdiplus::Color(static_cast<BYTE>(32*intro),ink_r,ink_g,ink_b),
-                    Gdiplus::Color(0,ink_r,ink_g,ink_b)};
-                const Gdiplus::REAL track_pos[4]{0.0f,0.18f,0.82f,1.0f};
-                track_b.SetInterpolationColors(track_cols,track_pos,4);
-                g.FillRectangle(&track_b,bar_x,bar_y,bar_w,bar_h);
+                Gdiplus::GraphicsPath text_path;
+                text_path.AddString(kFallbackWordmark,-1,fam,Gdiplus::FontStyleBold,em_size,Gdiplus::PointF(0.0f,0.0f),&fmt);
+                Gdiplus::RectF tb{};
+                text_path.GetBounds(&tb);
+                Gdiplus::Matrix center_mtx;
+                center_mtx.Translate(
+                    wf*0.5f-(tb.X+tb.Width*0.5f),
+                    hf*0.5f-(tb.Y+tb.Height*0.5f));
+                text_path.Transform(&center_mtx);
 
-                const float shuttle_w=96.0f*dpi;
-                const float travel=0.5f+0.5f*std::sin(t*2.8f-1.2f);
-                const float sx=bar_x+(bar_w-shuttle_w)*travel;
-                Gdiplus::LinearGradientBrush shuttle_b(
-                    Gdiplus::PointF(sx,bar_y),Gdiplus::PointF(sx+shuttle_w,bar_y),
-                    Gdiplus::Color(0,ac_r,ac_g,ac_b),Gdiplus::Color(0,ac_r,ac_g,ac_b));
-                const Gdiplus::Color sh_cols[3]{
-                    Gdiplus::Color(0,ac_r,ac_g,ac_b),
-                    Gdiplus::Color(static_cast<BYTE>(225*intro),ac_r,ac_g,ac_b),
-                    Gdiplus::Color(0,ac_r,ac_g,ac_b)};
-                const Gdiplus::REAL sh_pos[3]{0.0f,0.5f,1.0f};
-                shuttle_b.SetInterpolationColors(sh_cols,sh_pos,3);
-                g.FillRectangle(&shuttle_b,sx,bar_y-0.25f*dpi,shuttle_w,bar_h+0.5f*dpi);
-
-                Gdiplus::FontFamily zh_fam(L"Microsoft YaHei UI");
-                Gdiplus::Font zh_font(&zh_fam,14.5f*dpi,Gdiplus::FontStyleRegular,Gdiplus::UnitPixel);
-                Gdiplus::SolidBrush cap_brush(Gdiplus::Color(static_cast<BYTE>(178*intro),sub_r,sub_g,sub_b));
-                Gdiplus::StringFormat cfmt;
-                cfmt.SetAlignment(Gdiplus::StringAlignmentCenter);
-                const Gdiplus::RectF cap_rc(cx-260.0f*dpi,bar_y+14.0f*dpi,520.0f*dpi,28.0f*dpi);
-                g.DrawString(L"\x2726 \x6B63\x5728\x5524\x9192\x6B21\x5143\x5DE5\x574A\x4E0E\x4F19\x4F34\x8BB0\x5FC6\x2026",-1,&zh_font,cap_rc,&cfmt,&cap_brush);
+                Gdiplus::SolidBrush ink_brush(Gdiplus::Color(255,GetRValue(ink),GetGValue(ink),GetBValue(ink)));
+                g.FillPath(&ink_brush,&text_path);
             }
         }
 
         BitBlt(dc,0,0,w,h,splash_mem_dc,0,0,SRCCOPY);
+    }
+    void paint(){
+        PAINTSTRUCT ps{};HDC dc=BeginPaint(window,&ps);RECT area{};GetClientRect(window,&area);
+        const int w=area.right-area.left,h=area.bottom-area.top;
+        const auto fill=app_color();
+        if(loaded||w<=10||h<=10){
+            HBRUSH brush=CreateSolidBrush(fill);FillRect(dc,&area,brush);DeleteObject(brush);
+            EndPaint(window,&ps);
+            return;
+        }
+        paint_splash(dc,area,fill);
         EndPaint(window,&ps);
     }
     static LRESULT CALLBACK procedure(HWND hwnd,UINT message,WPARAM wparam,LPARAM lparam){
@@ -1521,14 +1569,16 @@ struct Client {
             if(self->controller){RECT r{};GetClientRect(hwnd,&r);self->controller->put_Bounds(r);self->controller->put_IsVisible(self->loaded&&wparam!=SIZE_MINIMIZED);}
             self->sync_browser_layout();
             self->apply_frame();self->notify_state();
-            if(wparam==SIZE_MAXIMIZED||wparam==SIZE_RESTORED)self->save_placement();
+            if(!self->loaded&&wparam!=SIZE_MINIMIZED)InvalidateRect(hwnd,nullptr,FALSE);
+            if(self->placement_ready&&wparam==SIZE_MAXIMIZED){self->placement_dirty=true;self->save_placement();}
+            else if(self->placement_ready&&wparam==SIZE_RESTORED&&self->placement_dirty)self->save_placement();
             return 0;}
-        case WM_EXITSIZEMOVE:self->save_placement();return 0;
+        case WM_EXITSIZEMOVE:self->placement_dirty=true;self->save_placement();return 0;
         case WM_MOVE:{
             if(self->controller)self->controller->NotifyParentWindowPositionChanged();
             for(auto& [id,tab]:self->browser_tabs){(void)id;if(tab&&tab->controller)tab->controller->NotifyParentWindowPositionChanged();}
             return 0;}
-        case WM_DPICHANGED:{auto r=reinterpret_cast<RECT*>(lparam);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);return 0;}
+        case WM_DPICHANGED:{auto r=reinterpret_cast<RECT*>(lparam);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);if(!self->loaded)InvalidateRect(hwnd,nullptr,FALSE);return 0;}
         case WM_GETMINMAXINFO:{
             auto info=reinterpret_cast<MINMAXINFO*>(lparam);info->ptMinTrackSize={820,540};
             MONITORINFO monitor{sizeof(monitor)};if(GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&monitor)){
@@ -1556,13 +1606,8 @@ struct Client {
             try{self->browser();}catch(...){PostMessageW(hwnd,failed_message,0,0);}return 0;
         case notification_message:self->drain_notifications();return 0;
         case shell_pick_message:self->drain_folder_picks();return 0;
-        case splash_frame_message:
-            self->splash_frame_pending.store(false,std::memory_order_release);
-            if(!self->loaded){InvalidateRect(hwnd,nullptr,FALSE);UpdateWindow(hwnd);}
-            return 0;
         case WM_TIMER:
-            if(wparam==self->splash_timer){if(!self->loaded)InvalidateRect(hwnd,nullptr,FALSE);else KillTimer(hwnd,self->splash_timer);}
-            else if(wparam==1&&!self->loaded)PostMessageW(hwnd,failed_message,0,0);
+            if(wparam==1&&!self->loaded)PostMessageW(hwnd,failed_message,0,0);
             else if(wparam>=self->merge_timer_first&&wparam<=self->merge_timer_last)self->flush_notifications(static_cast<UINT>(wparam));
             else if(wparam==self->display_timer)self->advance_notifications();
             return 0;
@@ -1570,8 +1615,8 @@ struct Client {
             if(self->failed||self->quitting)return 0;
             self->failed=true;self->exit_code=1;
             self->stop_splash_anim();
-            KillTimer(hwnd,1);KillTimer(hwnd,self->splash_timer);self->log("Client startup or backend connection failed");
-            if(!self->config.background)MessageBoxW(hwnd,L"客户端未能连接到原生服务。详细记录位于数据目录 native-client.log。\n关闭后重新启动可重试；原有安装与数据仍保留。",title,MB_OK|MB_ICONERROR);
+            KillTimer(hwnd,1);self->log("Client startup or backend connection failed");
+            if(!self->config.background)MessageBoxW(hwnd,self->tr(L"客户端未能连接到原生服务。详细记录位于数据目录 native-client.log。\n关闭后重新启动可重试；原有安装与数据仍保留。",L"The client couldn't connect to the native service. Details are in native-client.log in the data folder.\nClose and start again to retry; your installation and data are kept.").c_str(),title,MB_OK|MB_ICONERROR);
             self->stop();DestroyWindow(hwnd);return 0;
         case WM_DESTROY:PostQuitMessage(self->exit_code);return 0;
         }
@@ -1583,19 +1628,19 @@ struct Client {
         klass.style=CS_DBLCLKS;klass.hbrBackground=static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH));
         klass.hIcon=icon;klass.hIconSm=icon;klass.lpszClassName=class_name.c_str();
         if(!RegisterClassExW(&klass))throw std::runtime_error("Cannot register client window");
-        auto hwnd=CreateWindowExW(WS_EX_APPWINDOW,class_name.c_str(),title,WS_POPUP|WS_THICKFRAME|WS_MINIMIZEBOX|WS_MAXIMIZEBOX|WS_SYSMENU,
-            CW_USEDEFAULT,CW_USEDEFAULT,1200,820,nullptr,nullptr,module,this);
+        const RECT initial_rect=default_window_rect();
+        auto hwnd=CreateWindowExW(WS_EX_APPWINDOW,class_name.c_str(),title,WS_POPUP|WS_THICKFRAME|WS_MINIMIZEBOX|WS_MAXIMIZEBOX|WS_SYSMENU|WS_CLIPCHILDREN,
+            initial_rect.left,initial_rect.top,initial_rect.right-initial_rect.left,initial_rect.bottom-initial_rect.top,nullptr,nullptr,module,this);
         if(!hwnd)throw std::runtime_error("Cannot create client window");
         if(auto menu=GetSystemMenu(hwnd,FALSE)){
             AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
-            AppendMenuW(menu,MF_STRING,system_exit_command,L"退出客户端并停止后台(&Q)");
+            AppendMenuW(menu,MF_STRING,system_exit_command,tr(L"退出客户端并停止后台(&Q)",L"&Quit and stop background services").c_str());
         }
         apply_frame();
         tray_icon();
         if(!config.background){
             if(!restore_placement())ShowWindow(hwnd,SW_SHOWNORMAL);
             placement_ready=true;
-            UpdateWindow(hwnd);
             start_splash_anim(hwnd);
         }else placement_ready=true;
         try{start_backend();}catch(...){PostMessageW(hwnd,failed_message,0,0);}

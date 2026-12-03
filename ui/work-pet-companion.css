@@ -1,0 +1,1670 @@
+/*
+ * Work 输入框上沿单只「趴框探头 / 拉出 64×80 完整全身」Q 版豆豆眼像素桌宠
+ * 与 5 主题自然融合的极简黑白双侧对话浮窗（含主会话同款 A/B/C/D 选项卡片与一键书写提示词箭头）
+ *
+ * 视觉规格：
+ *   - 平时收起趴框态（.wpet-pullup）：同画风 640×80 Q 版精灵表精准露出圆润大头与肩颈，并可随机切换 10 种表情
+ *   - 悬停时轻盈上拉探头，叠单色像素 SVG 迷你状态气泡（彻底零廉价彩色 Emoji）
+ *   - 拉出展开态（.is-pulled-out）：平滑撑起展示 64×80 完整全身像素小人（10 帧基线对齐，零画风割裂）
+ *   - .wpet-popover 位于全身小人头顶上方 0 遮挡，保留「你黑右 / 它白左」双侧消息并自然融合 5 套主题
+ */
+
+/* 非 Work 模式下兜底隐藏（独立测试页面无 .app 容器时不受影响） */
+.app:not(.is-work-shell) .wpet-perch,
+.app:not(.is-work-shell) .wpet-popover {
+  display: none !important;
+}
+
+/* 兜底确保桌宠承载层完全透明穿透，除桌宠本体与浮窗外绝不拦截正常聊天区点击/滚动/划词 */
+.composer-pet-layer {
+  background: transparent;
+  pointer-events: none;
+  overflow: visible;
+}
+
+/* ── 1. 可自由拖拽与智能吸附停靠的单只 Q 版像素桌宠 ── */
+.wpet-perch {
+  position: absolute;
+  bottom: calc(100% - 1px);
+  right: 26px;
+  z-index: 40;
+  width: auto;
+  height: auto;
+  background: transparent;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
+  line-height: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.wpet-perch.is-free {
+  position: fixed;
+  right: auto;
+  bottom: auto;
+  z-index: 55;
+}
+
+.wpet-perch.is-dragging {
+  position: fixed;
+  right: auto;
+  bottom: auto;
+  z-index: 72;
+  transition: none !important;
+}
+
+.wpet-perch.is-settling {
+  transition: left 0.34s cubic-bezier(0.22, 1.38, 0.36, 1),
+              top 0.34s cubic-bezier(0.22, 1.38, 0.36, 1);
+}
+
+.wpet-item {
+  position: relative;
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
+  width: 64px;
+  height: 48px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 14px 14px 4px 4px;
+  background: transparent;
+  color: inherit;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
+  outline: none;
+  overflow: visible;
+  appearance: none;
+  -webkit-appearance: none;
+  transition: width 0.28s cubic-bezier(0.34, 1.42, 0.64, 1),
+              height 0.28s cubic-bezier(0.34, 1.42, 0.64, 1);
+}
+
+.wpet-item.is-pulled-out,
+.wpet-item.is-free-standing,
+.wpet-item.is-dragging {
+  width: 68px;
+  height: 84px;
+}
+
+.wpet-item.is-dragging {
+  cursor: grabbing;
+}
+
+.wpet-item:focus-visible {
+  outline: 2px solid var(--color-focus, #18181B);
+  outline-offset: 2px;
+}
+
+/* 第一层：精灵裁剪视窗（平时露出 Q 版豆豆眼大头探框；拉出/拖拽/自由停靠展示 64×80 完整像素全身 + 8px 跳跃顶空） */
+.wpet-sprite-stage {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 64px;
+  height: 48px;
+  overflow: hidden;
+  pointer-events: none;
+  transform-origin: center 18%;
+  transition: width 0.3s cubic-bezier(0.34, 1.44, 0.64, 1),
+              height 0.3s cubic-bezier(0.34, 1.44, 0.64, 1),
+              transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wpet-sprite-motion {
+  position: absolute;
+  left: 0;
+  bottom: -34px;
+  display: block;
+  width: 64px;
+  height: 80px;
+  pointer-events: none;
+  transform-origin: center bottom;
+  will-change: transform, bottom, width, height;
+  transition: width 0.3s cubic-bezier(0.34, 1.44, 0.64, 1),
+              height 0.3s cubic-bezier(0.34, 1.44, 0.64, 1),
+              bottom 0.3s cubic-bezier(0.34, 1.44, 0.64, 1);
+}
+
+/* 同一套 640×80（10 帧 × 64×80）Q 版豆豆眼基线对齐像素精灵表，平时趴框与拉出全身零画风割裂 */
+.wpet-sprite-sheet {
+  position: absolute;
+  inset: 0;
+  display: block;
+  background-repeat: no-repeat;
+  background-size: 1000% 100%;
+  background-position: calc(var(--wpet-frame, 0) * 100% / 9) 0;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  pointer-events: none;
+  user-select: none;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.14));
+  transition: filter 0.18s ease;
+}
+
+.wpet-sprite-sheet.is-single-fallback {
+  background-size: contain;
+  background-position: center bottom;
+}
+.wpet-detail-canvas { display: none; position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: auto; }
+.wpet-sprite-sheet.has-detail-atlas { background-image: none !important; }
+.wpet-sprite-sheet.has-detail-atlas .wpet-detail-canvas { display: block; }
+
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-sprite-sheet {
+  filter: drop-shadow(0 0 1px rgba(255, 255, 255, 0.24))
+          drop-shadow(0 2px 4px rgba(0, 0, 0, 0.54));
+}
+
+/* 收起态悬停：小人轻盈上拉多探出 8px 露出胸口与微笑挥手 */
+.wpet-item:not(.is-pulled-out):not(.is-dragging):not(.is-free-standing):hover .wpet-sprite-stage {
+  height: 56px;
+}
+
+.wpet-item:not(.is-pulled-out):not(.is-dragging):not(.is-free-standing):hover .wpet-sprite-motion {
+  bottom: -26px;
+}
+
+.wpet-item:not(.is-pulled-out):not(.is-dragging):not(.is-free-standing):hover .wpet-sprite-sheet {
+  filter: brightness(1.03)
+          drop-shadow(0 3px 5px rgba(0, 0, 0, 0.17));
+}
+
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-item:not(.is-pulled-out):not(.is-dragging):not(.is-free-standing):hover .wpet-sprite-sheet {
+  filter: brightness(1.06)
+          drop-shadow(0 0 2px rgba(255, 255, 255, 0.28))
+          drop-shadow(0 4px 7px rgba(0, 0, 0, 0.58));
+}
+
+.wpet-item:not(.is-pulled-out):not(.is-dragging):not(.is-free-standing):active .wpet-sprite-motion {
+  bottom: -31px;
+}
+
+/* 完整全身态（拉出浮窗 / 自由悬浮停靠 / 拎起拖拽）：展示 64×80 完整像素 Q 版全身（1:1 整数像素渲染） */
+.wpet-item.is-pulled-out .wpet-sprite-stage,
+.wpet-item.is-free-standing .wpet-sprite-stage,
+.wpet-item.is-dragging .wpet-sprite-stage {
+  width: 64px;
+  height: 88px;
+}
+
+.wpet-item.is-pulled-out .wpet-sprite-motion,
+.wpet-item.is-free-standing .wpet-sprite-motion,
+.wpet-item.is-dragging .wpet-sprite-motion {
+  width: 64px;
+  height: 80px;
+  bottom: 0;
+}
+
+/* 被拎起拖拽实时物理钟摆微倾斜 + 柔和悬空投影（overflow: visible 杜绝阴影框裁切） */
+.wpet-item.is-dragging .wpet-sprite-stage {
+  overflow: visible;
+  transform: rotate(var(--wpet-drag-tilt, 0deg)) scale(1.06);
+  transition: width 0.2s cubic-bezier(0.34, 1.44, 0.64, 1),
+              height 0.2s cubic-bezier(0.34, 1.44, 0.64, 1),
+              transform 0.08s linear;
+}
+
+.wpet-item.is-dragging .wpet-sprite-sheet {
+  filter: brightness(1.04)
+          drop-shadow(0 8px 10px rgba(0, 0, 0, 0.20));
+}
+
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-item.is-dragging .wpet-sprite-sheet {
+  filter: brightness(1.08)
+          drop-shadow(0 0 2px rgba(255, 255, 255, 0.28))
+          drop-shadow(0 12px 16px rgba(0, 0, 0, 0.62));
+}
+
+.wpet-item.is-dragging.is-snap-ready .wpet-sprite-sheet {
+  filter: brightness(1.06)
+          drop-shadow(0 6px 10px color-mix(in srgb, var(--color-accent, #18181B) 34%, rgba(0, 0, 0, 0.20)));
+}
+
+/* 自由停靠轻盈着陆弹跳动画 */
+.wpet-item.is-landing .wpet-sprite-stage {
+  transform-origin: center bottom;
+  animation: wpetLandBounce 0.36s cubic-bezier(0.22, 1.38, 0.36, 1);
+}
+
+.wpet-item.is-pulled-out:hover .wpet-sprite-sheet,
+.wpet-item.is-free-standing:hover .wpet-sprite-sheet {
+  filter: brightness(1.04)
+          drop-shadow(0 3px 6px rgba(0, 0, 0, 0.18));
+}
+
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-item.is-pulled-out:hover .wpet-sprite-sheet,
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-item.is-free-standing:hover .wpet-sprite-sheet {
+  filter: brightness(1.07)
+          drop-shadow(0 0 2px rgba(255, 255, 255, 0.30))
+          drop-shadow(0 4px 8px rgba(0, 0, 0, 0.62));
+}
+
+/* 第三层：头侧单色像素风 SVG 迷你情绪状态气泡（绝无系统彩色 Emoji，轻盈飘出 2.6 秒后淡出） */
+.wpet-mood-bubble {
+  position: absolute;
+  top: -3px;
+  left: -13px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: var(--color-raised, #FFFFFF);
+  color: var(--color-ink, #18181B);
+  border: 1.5px solid color-mix(in srgb, var(--color-ink, #18181B) 76%, transparent);
+  box-shadow: 2px 2px 0 color-mix(in srgb, var(--color-ink, #18181B) 14%, transparent);
+  line-height: 0;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(3px, 5px) scale(0.76);
+  transition: opacity 0.22s ease,
+              transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1),
+              top 0.28s ease;
+}
+
+.wpet-mood-bubble::after {
+  content: "";
+  position: absolute;
+  right: 3px;
+  bottom: -4px;
+  width: 5px;
+  height: 5px;
+  background: var(--color-raised, #FFFFFF);
+  border-right: 1.5px solid color-mix(in srgb, var(--color-ink, #18181B) 76%, transparent);
+  border-bottom: 1.5px solid color-mix(in srgb, var(--color-ink, #18181B) 76%, transparent);
+  transform: rotate(45deg);
+}
+
+.wpet-item.is-pulled-out .wpet-mood-bubble,
+.wpet-item.is-free-standing .wpet-mood-bubble,
+.wpet-item.is-dragging .wpet-mood-bubble {
+  top: 2px;
+  left: -14px;
+}
+
+.wpet-mood-bubble.is-visible {
+  opacity: 1;
+  transform: translate(0, 0) scale(1);
+  animation: wpetBadgeFloat 2.4s ease-in-out infinite;
+}
+
+.wpet-px-icon {
+  display: block;
+  width: 11px;
+  height: 10px;
+  color: inherit;
+  image-rendering: pixelated;
+  shape-rendering: crispEdges;
+}
+
+.wpet-ui-icon {
+  display: inline-block;
+  flex: none;
+  color: inherit;
+}
+
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-mood-bubble {
+  border-color: color-mix(in srgb, var(--color-ink, #F4F4F5) 62%, transparent);
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.48);
+}
+
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-mood-bubble::after {
+  border-right-color: color-mix(in srgb, var(--color-ink, #F4F4F5) 62%, transparent);
+  border-bottom-color: color-mix(in srgb, var(--color-ink, #F4F4F5) 62%, transparent);
+}
+
+/* 切换角色时的轻盈探头入场 */
+.wpet-item.is-swapping .wpet-sprite-stage {
+  animation: wpetHeadPop 0.26s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* ── 10 种表情/心情专属微动画 ── */
+.wpet-item.mood-idle .wpet-sprite-motion {
+  animation: wpetMoodBreath 3.4s ease-in-out infinite;
+}
+
+.wpet-item.mood-joy .wpet-sprite-motion {
+  animation: wpetMoodJoy 1.3s ease-in-out infinite;
+}
+
+.wpet-item.mood-wink .wpet-sprite-motion {
+  animation: wpetMoodWink 1.8s ease-in-out infinite;
+}
+
+.wpet-item.mood-ponder .wpet-sprite-motion {
+  animation: wpetMoodPonder 2.1s ease-in-out infinite;
+}
+
+.wpet-item.mood-sleepy .wpet-sprite-motion {
+  animation: wpetMoodSleepy 2.9s ease-in-out infinite;
+}
+
+.wpet-item.mood-shy .wpet-sprite-motion {
+  animation: wpetMoodShy 1.55s ease-in-out infinite;
+}
+
+.wpet-item.mood-star .wpet-sprite-motion {
+  animation: wpetMoodStar 1.1s ease-in-out infinite;
+}
+
+.wpet-item.mood-proud .wpet-sprite-motion {
+  animation: wpetMoodProud 1.8s ease-in-out infinite;
+}
+
+.wpet-item.mood-wave .wpet-sprite-motion {
+  animation: wpetMoodWave 1.15s ease-in-out infinite;
+}
+
+.wpet-item.mood-jump .wpet-sprite-motion {
+  animation: wpetMoodJump 0.86s cubic-bezier(0.34, 1.42, 0.64, 1) 2,
+             wpetMoodBreath 3.4s ease-in-out 1.72s infinite;
+}
+
+.wpet-item.is-thinking .wpet-sprite-motion {
+  animation: wpetPullupThink 1.05s cubic-bezier(0.34, 1.32, 0.64, 1) infinite;
+}
+
+@keyframes wpetMoodBreath {
+  0%, 100% {
+    transform: translateY(0) scaleY(1);
+  }
+  50% {
+    transform: translateY(-1.5px) scaleY(1.015);
+  }
+}
+
+@keyframes wpetMoodJoy {
+  0%, 100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  25% {
+    transform: translateY(-2.5px) rotate(-2.4deg);
+  }
+  50% {
+    transform: translateY(-0.5px) rotate(0deg);
+  }
+  75% {
+    transform: translateY(-2.5px) rotate(2.4deg);
+  }
+}
+
+@keyframes wpetMoodWink {
+  0%, 100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  30% {
+    transform: translateY(-2px) rotate(-3deg);
+  }
+  65% {
+    transform: translateY(-1px) rotate(1.5deg);
+  }
+}
+
+@keyframes wpetMoodPonder {
+  0%, 100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-1.5px) rotate(-1.8deg);
+  }
+}
+
+@keyframes wpetMoodSleepy {
+  0%, 100% {
+    transform: translateY(0) scaleY(1) rotate(0deg);
+  }
+  55% {
+    transform: translateY(1.5px) scaleY(0.965) rotate(-2.5deg);
+  }
+  72% {
+    transform: translateY(-1px) scaleY(1.01) rotate(0.8deg);
+  }
+}
+
+@keyframes wpetMoodShy {
+  0%, 100% {
+    transform: translateX(0) rotate(0deg);
+  }
+  20% {
+    transform: translateX(-1.5px) rotate(-2deg);
+  }
+  40% {
+    transform: translateX(1.5px) rotate(2deg);
+  }
+  60% {
+    transform: translateX(-1px) rotate(-1.2deg);
+  }
+  80% {
+    transform: translateX(1px) rotate(1.2deg);
+  }
+}
+
+@keyframes wpetMoodStar {
+  0%, 100% {
+    transform: translateY(0) scale(1);
+  }
+  30% {
+    transform: translateY(-3.5px) scale(1.03);
+  }
+  60% {
+    transform: translateY(-1px) scale(0.99);
+  }
+  80% {
+    transform: translateY(-2.5px) scale(1.02);
+  }
+}
+
+@keyframes wpetMoodProud {
+  0%, 100% {
+    transform: translateY(0) scale(1, 1);
+  }
+  45% {
+    transform: translateY(-2.5px) scale(1.025, 1.035);
+  }
+}
+
+@keyframes wpetMoodWave {
+  0%, 100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  25% {
+    transform: translateY(-2px) rotate(3deg);
+  }
+  55% {
+    transform: translateY(-1px) rotate(-2deg);
+  }
+  80% {
+    transform: translateY(-2px) rotate(2.2deg);
+  }
+}
+
+@keyframes wpetMoodJump {
+  0% {
+    transform: translateY(0) scale(1, 1);
+  }
+  18% {
+    transform: translateY(1px) scale(1.05, 0.94);
+  }
+  52% {
+    transform: translateY(-6.5px) scale(0.97, 1.04);
+  }
+  82% {
+    transform: translateY(0.8px) scale(1.04, 0.96);
+  }
+  100% {
+    transform: translateY(0) scale(1, 1);
+  }
+}
+
+@keyframes wpetPullupThink {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  42% {
+    transform: translateY(-3.5px);
+  }
+  72% {
+    transform: translateY(-0.5px);
+  }
+}
+
+@keyframes wpetBadgeFloat {
+  0%, 100% {
+    transform: translate(0, 0) scale(1);
+  }
+  50% {
+    transform: translate(0, -2.5px) scale(1.02);
+  }
+}
+
+@keyframes wpetHeadPop {
+  0% {
+    opacity: 0.35;
+    transform: translateY(6px) scale(0.94);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes wpetLandBounce {
+  0% {
+    transform: translateY(-7px) scale(1.03, 0.98);
+  }
+  42% {
+    transform: translateY(2px) scale(1.07, 0.91);
+  }
+  72% {
+    transform: translateY(-2.5px) scale(0.97, 1.04);
+  }
+  100% {
+    transform: translateY(0) scale(1, 1);
+  }
+}
+
+/* ── 2. 桌宠智能自适应对话浮窗（自动上下左右避障、0 遮挡小人、自然融合 5 套主题） ── */
+.wpet-popover {
+  position: fixed;
+  bottom: 120px;
+  left: 16px;
+  z-index: 66;
+  box-sizing: border-box;
+  width: min(408px, calc(100vw - 24px), var(--wpet-safe-max-w, 100vw));
+  height: clamp(300px, 60vh, 620px);
+  min-height: min(270px, var(--wpet-safe-max-h, 100vh));
+  max-height: min(64vh, calc(100vh - 140px), var(--wpet-safe-max-h, 100vh));
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--color-panel, #f7f7f5) 94%, transparent);
+  backdrop-filter: blur(18px) saturate(1.14);
+  -webkit-backdrop-filter: blur(18px) saturate(1.14);
+  border: 1px solid var(--color-composer-ring, rgba(0, 0, 0, 0.09));
+  box-shadow: var(--shadow-xl, 0 14px 36px -8px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06));
+  color: var(--color-ink, #18181B);
+  pointer-events: auto;
+  opacity: 0;
+  transform: translateY(6px) scale(0.985);
+  transform-origin: var(--wpet-arrow-left, 50%) bottom;
+  transition: opacity 0.16s ease,
+              transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wpet-popover.is-below-pet {
+  transform: translateY(-6px) scale(0.985);
+  transform-origin: var(--wpet-arrow-left, 50%) top;
+}
+
+.wpet-popover *,
+.wpet-popover *::before,
+.wpet-popover *::after {
+  box-sizing: border-box;
+}
+
+.wpet-popover[hidden] {
+  display: none !important;
+}
+
+.wpet-popover.is-open,
+.wpet-popover.is-below-pet.is-open {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-popover {
+  background: color-mix(in srgb, var(--color-panel, #211e1b) 95%, transparent);
+  border-color: var(--color-composer-ring, rgba(255, 255, 255, 0.11));
+  box-shadow: var(--shadow-xl, 0 18px 42px -8px rgba(0, 0, 0, 0.54), 0 2px 10px rgba(0, 0, 0, 0.36));
+}
+
+/* 细腻指向小三角：默认在底边朝下指向桌宠，上半屏展开（.is-below-pet）自动翻到顶边朝上 */
+.wpet-popover::after {
+  content: "";
+  position: absolute;
+  bottom: -6px;
+  left: calc(var(--wpet-arrow-left, 50%) - 5px);
+  width: 10px;
+  height: 10px;
+  background: var(--color-panel, #f7f7f5);
+  border-right: 1px solid var(--color-composer-ring, rgba(0, 0, 0, 0.09));
+  border-bottom: 1px solid var(--color-composer-ring, rgba(0, 0, 0, 0.09));
+  border-bottom-right-radius: 2px;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+.wpet-popover.is-below-pet::after {
+  top: -6px;
+  bottom: auto;
+  border-right: 0;
+  border-bottom: 0;
+  border-left: 1px solid var(--color-composer-ring, rgba(0, 0, 0, 0.09));
+  border-top: 1px solid var(--color-composer-ring, rgba(0, 0, 0, 0.09));
+  border-bottom-right-radius: 0;
+  border-top-left-radius: 2px;
+}
+
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-popover::after {
+  background: var(--color-panel, #211e1b);
+  border-right-color: var(--color-composer-ring, rgba(255, 255, 255, 0.11));
+  border-bottom-color: var(--color-composer-ring, rgba(255, 255, 255, 0.11));
+}
+
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-popover.is-below-pet::after {
+  border-left-color: var(--color-composer-ring, rgba(255, 255, 255, 0.11));
+  border-top-color: var(--color-composer-ring, rgba(255, 255, 255, 0.11));
+}
+
+/* ── 3. 双侧极简黑白消息区（严格保留你的黑底靠右 / 它的白底靠左） ── */
+.wpet-messages {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 16px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-scrollbar, rgba(0, 0, 0, 0.16)) transparent;
+}
+
+.wpet-messages::-webkit-scrollbar {
+  width: 5px;
+}
+
+.wpet-messages::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.wpet-messages::-webkit-scrollbar-thumb {
+  background: var(--color-scrollbar, rgba(0, 0, 0, 0.15));
+  border-radius: 999px;
+}
+
+.wpet-msg-group {
+  display: flex;
+  flex-direction: column;
+  max-width: 84%;
+  min-width: 0;
+  gap: 6px;
+}
+
+.wpet-msg-group.is-assistant {
+  align-self: flex-start;
+  align-items: flex-start;
+  max-width: 94%;
+}
+
+.wpet-msg-group.has-choice {
+  max-width: 100%;
+  width: 100%;
+}
+
+.wpet-msg-group.is-user {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.wpet-msg-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.wpet-msg-group.has-choice > .wpet-msg-row {
+  width: 100%;
+}
+
+.wpet-msg-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: calc(100% - 28px);
+}
+
+.wpet-msg-group.has-choice .wpet-msg-main {
+  flex: 1 1 auto;
+}
+
+/* 消息右侧垂直居中极小向下箭头：根据对话内容书写提示词填入主输入框 */
+.wpet-draft-arrow-btn {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-ink-secondary, rgba(24, 24, 27, 0.72));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  outline: none;
+  opacity: 0.56;
+  transition: opacity 0.15s ease,
+              background-color 0.15s ease,
+              border-color 0.15s ease,
+              color 0.15s ease,
+              transform 0.12s ease;
+}
+
+.wpet-draft-arrow-btn:hover:not(:disabled) {
+  opacity: 1;
+  background: var(--color-raised-hover, rgba(0, 0, 0, 0.06));
+  border-color: var(--color-edge, rgba(0, 0, 0, 0.09));
+  color: var(--color-ink, #18181B);
+}
+
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-draft-arrow-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.wpet-draft-arrow-btn:active:not(:disabled) {
+  transform: translateY(0.5px) scale(0.94);
+}
+
+.wpet-draft-arrow-btn:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--color-focus, #18181B);
+  outline-offset: 1px;
+}
+
+.wpet-draft-arrow-btn:disabled {
+  cursor: default;
+}
+
+.wpet-draft-arrow-btn.is-loading {
+  opacity: 1;
+  cursor: wait;
+  background: var(--color-raised-hover, rgba(0, 0, 0, 0.05));
+  color: var(--color-ink, #18181B);
+}
+
+.wpet-draft-arrow-btn.is-done {
+  opacity: 1;
+  color: var(--color-accent, #10B981);
+  background: var(--color-accent-soft, rgba(16, 185, 129, 0.10));
+  border-color: color-mix(in srgb, var(--color-accent, #10B981) 28%, transparent);
+}
+
+.wpet-draft-spinner {
+  animation: wpetDraftSpin 0.8s linear infinite;
+}
+
+@keyframes wpetDraftSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.wpet-bubble {
+  max-width: 100%;
+  min-width: 0;
+  padding: 8px 12px;
+  font-size: 13px;
+  line-height: 1.54;
+  letter-spacing: 0.005em;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* 我的消息（严格保持右侧：纯黑底 + 纯白字） */
+.wpet-bubble.is-user {
+  align-self: flex-end;
+  background: #111111;
+  color: #FFFFFF;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 16px 16px 4px 16px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-bubble.is-user {
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+/* 它的消息（严格保持左侧：纯白底 + 深炭字） */
+.wpet-bubble.is-assistant {
+  align-self: flex-start;
+  background: #FFFFFF;
+  color: #18181B;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 16px 16px 16px 4px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+}
+
+.wpet-bubble strong {
+  font-weight: 600;
+}
+
+.wpet-inline-code {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 0.88em;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.06);
+  color: inherit;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.wpet-bubble.is-user .wpet-inline-code {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.wpet-link {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  opacity: 0.88;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.wpet-link:hover {
+  opacity: 1;
+}
+
+/* 发送中：左侧极简白底三点呼吸气泡 */
+.wpet-bubble.is-typing {
+  padding: 10px 14px;
+  min-width: 48px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wpet-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 10px;
+}
+
+.wpet-dots i {
+  display: block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #18181B;
+  opacity: 0.28;
+  animation: wpetDotPulse 1.2s ease-in-out infinite;
+}
+
+.wpet-dots i:nth-child(2) {
+  animation-delay: 0.18s;
+}
+
+.wpet-dots i:nth-child(3) {
+  animation-delay: 0.36s;
+}
+
+@keyframes wpetDotPulse {
+  0%, 80%, 100% {
+    opacity: 0.24;
+    transform: scale(0.85);
+  }
+  40% {
+    opacity: 0.88;
+    transform: scale(1.1);
+  }
+}
+
+/* ── 4. 主会话同款 A/B/C/D 圆角字母徽标选项卡片（.wpet-choice-card） ── */
+.wpet-choice-card {
+  width: 100%;
+  padding: 12px 13px;
+  border-radius: 14px;
+  border: 1px solid var(--color-composer-ring, rgba(0, 0, 0, 0.10));
+  background: var(--color-raised, #FFFFFF);
+  box-shadow: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.04));
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.wpet-choice-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wpet-choice-title {
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.45;
+  color: var(--color-ink, #18181B);
+  word-break: break-word;
+}
+
+.wpet-choice-subtitle {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--color-ink-tertiary, rgba(24, 24, 27, 0.54));
+}
+
+.wpet-choice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.wpet-choice-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin: 0;
+  padding: 7px 9px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-ink-secondary, rgba(24, 24, 27, 0.72));
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.42;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 0.14s ease,
+              border-color 0.14s ease,
+              color 0.14s ease;
+}
+
+.wpet-choice-row:hover:not(:disabled) {
+  background: var(--color-raised-hover, rgba(0, 0, 0, 0.035));
+  border-color: var(--color-edge, rgba(0, 0, 0, 0.08));
+  color: var(--color-ink, #18181B);
+}
+
+.wpet-choice-row:focus-visible {
+  outline: 2px solid var(--color-focus, #18181B);
+  outline-offset: 1px;
+}
+
+.wpet-choice-row.is-picked {
+  background: var(--color-accent-soft, rgba(24, 24, 27, 0.07));
+  border-color: color-mix(in srgb, var(--color-accent, #18181B) 38%, transparent);
+  color: var(--color-ink, #18181B);
+  font-weight: 550;
+}
+
+.wpet-choice-row:disabled {
+  cursor: default;
+}
+
+.wpet-choice-card.is-resolved .wpet-choice-row:not(.is-picked) {
+  opacity: 0.52;
+}
+
+/* 左侧 26×26px 圆角方形浅底轻边框字母徽标（A / B / C / D …） */
+.wpet-choice-letter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid var(--color-edge, rgba(0, 0, 0, 0.10));
+  background: var(--color-inset, #F3F2EE);
+  color: var(--color-ink-secondary, rgba(24, 24, 27, 0.68));
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1;
+  transition: background-color 0.14s ease,
+              border-color 0.14s ease,
+              color 0.14s ease;
+}
+
+.wpet-choice-row:hover:not(:disabled) .wpet-choice-letter {
+  border-color: color-mix(in srgb, var(--color-ink, #18181B) 22%, var(--color-edge, transparent));
+  color: var(--color-ink, #18181B);
+}
+
+.wpet-choice-row.is-picked .wpet-choice-letter {
+  background: var(--color-accent, #18181B);
+  border-color: var(--color-accent, #18181B);
+  color: var(--color-accent-ink, #FFFFFF);
+}
+
+.wpet-choice-text-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wpet-choice-label {
+  color: inherit;
+  word-break: break-word;
+}
+
+.wpet-choice-desc {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--color-ink-tertiary, rgba(24, 24, 27, 0.54));
+  word-break: break-word;
+}
+
+/* 多选行右侧单色勾选指示器 */
+.wpet-choice-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1px solid var(--color-edge, rgba(0, 0, 0, 0.14));
+  background: var(--color-inset, #F3F2EE);
+  color: transparent;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.wpet-choice-row.is-picked .wpet-choice-check {
+  background: var(--color-accent, #18181B);
+  border-color: var(--color-accent, #18181B);
+  color: var(--color-accent-ink, #FFFFFF);
+}
+
+.wpet-choice-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+  border-top: 1px solid var(--color-hairline, rgba(0, 0, 0, 0.06));
+}
+
+.wpet-choice-confirm {
+  margin: 0;
+  padding: 5px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--color-ink, #18181B);
+  background: var(--color-ink, #18181B);
+  color: var(--color-raised, #FFFFFF);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: opacity 0.14s ease, transform 0.12s ease;
+}
+
+.wpet-choice-confirm:hover:not(:disabled) {
+  opacity: 0.88;
+  transform: translateY(-0.5px);
+}
+
+.wpet-choice-confirm:disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+
+/* ── 5. 填入主输入框极简胶囊按钮 & 低调已填入小字（单色 SVG，零 Emoji） ── */
+.wpet-intervene-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  margin: 0;
+  padding: 4px 10px;
+  border: 1px solid var(--color-composer-ring, rgba(0, 0, 0, 0.14));
+  border-radius: 999px;
+  background: var(--color-raised, #FFFFFF);
+  color: var(--color-ink, #18181B);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.05));
+  transition: background-color 0.14s ease,
+              color 0.14s ease,
+              border-color 0.14s ease,
+              transform 0.12s ease;
+}
+
+.wpet-intervene-pill:hover:not(:disabled) {
+  background: var(--color-ink, #111111);
+  color: var(--color-raised, #FFFFFF);
+  border-color: var(--color-ink, #111111);
+  transform: translateY(-0.5px);
+}
+
+.wpet-intervene-pill:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.wpet-intervene-pill:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.wpet-sync-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--color-ink-tertiary, rgba(24, 24, 27, 0.52));
+  padding: 0 4px;
+  user-select: none;
+}
+
+/* ── 6. 底部极简小输入条（自然跟随 5 套主题语义变量） ── */
+.wpet-input-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  margin: 0 10px 10px;
+  padding: 5px 5px 5px 12px;
+  border-radius: 20px;
+  background: var(--color-composer, #FFFFFF);
+  border: 1px solid var(--color-composer-ring, rgba(0, 0, 0, 0.09));
+  box-shadow: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.04));
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.wpet-input-bar:focus-within {
+  border-color: color-mix(in srgb, var(--color-ink, #18181B) 26%, var(--color-composer-ring, transparent));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-ink, #18181B) 6%, transparent);
+}
+
+.wpet-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 28px;
+  max-height: 82px;
+  margin: 0;
+  padding: 4px 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--color-ink, #18181B);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  resize: none;
+  overflow-y: auto;
+  box-shadow: none;
+}
+
+.wpet-input::placeholder {
+  color: var(--color-ink-tertiary, rgba(24, 24, 27, 0.44));
+}
+
+/* 28×28 圆底箭头发送键（随明暗主题自动保持清晰对比度） */
+.wpet-send-btn {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--codex-cta-bg, var(--color-ink, #111111));
+  color: var(--codex-cta-ink, var(--color-raised, #FFFFFF));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  outline: none;
+  transition: transform 0.14s ease, opacity 0.14s ease, background-color 0.14s ease;
+}
+
+.wpet-send-btn:hover:not(:disabled) {
+  background: var(--codex-cta-bg-hover, color-mix(in srgb, var(--color-ink, #111111) 86%, var(--color-raised, #FFFFFF)));
+  transform: scale(1.05);
+}
+
+.wpet-send-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.wpet-send-btn:disabled {
+  opacity: 0.30;
+  cursor: default;
+}
+
+.wpet-send-btn:focus-visible {
+  outline: 2px solid var(--color-focus, #18181B);
+  outline-offset: 2px;
+}
+
+.wpet-send-btn svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
+/* ── 7. 减少动效无障碍适配 ── */
+@media (prefers-reduced-motion: reduce) {
+  .wpet-item .wpet-sprite-motion,
+  .wpet-item.is-thinking .wpet-sprite-motion,
+  .wpet-item.is-swapping .wpet-sprite-stage,
+  .wpet-item.is-landing .wpet-sprite-stage,
+  .wpet-mood-bubble.is-visible,
+  .wpet-dots i,
+  .wpet-toaster,
+  .wpet-toaster-steam rect,
+  .wpet-px-spark {
+    animation: none !important;
+  }
+  .wpet-perch,
+  .wpet-item,
+  .wpet-sprite-stage,
+  .wpet-sprite-motion,
+  .wpet-sprite-sheet,
+  .wpet-mood-bubble,
+  .wpet-draft-arrow-btn,
+  .wpet-popover,
+  .wpet-toaster,
+  .wpet-toaster-lever {
+    transition: none !important;
+  }
+}
+
+html[data-motion="off"] .wpet-item .wpet-sprite-motion,
+html[data-motion="off"] .wpet-item.is-thinking .wpet-sprite-motion,
+html[data-motion="off"] .wpet-item.is-swapping .wpet-sprite-stage,
+html[data-motion="off"] .wpet-item.is-landing .wpet-sprite-stage,
+html[data-motion="off"] .wpet-mood-bubble.is-visible,
+html[data-motion="off"] .wpet-toaster,
+html[data-motion="off"] .wpet-toaster-steam rect {
+  animation: none !important;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * 8. 8 位像素小人「背身贴纸书写 → 转身有力投纸入烤面包机 → 叮弹出逐字输入」
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+/* 演出中自动站起完整 64×80 全身，并开放裁剪视窗确保举纸与速度风线 0 裁切 */
+.wpet-item.is-prompt-acting {
+  width: 68px;
+  height: 84px;
+}
+
+.wpet-item.is-prompt-acting .wpet-sprite-stage {
+  width: 64px;
+  height: 88px;
+  overflow: visible;
+}
+
+.wpet-item.is-prompt-acting .wpet-sprite-motion {
+  width: 64px;
+  height: 80px;
+  bottom: 0;
+}
+
+/* 6 帧 384×80 专属提示词动作精灵表精准步进 */
+.wpet-sprite-sheet.is-prompt-sheet {
+  background-size: 600% 100%;
+  background-position: calc(var(--wpet-prompt-frame, 0) * 100% / 5) 0;
+}
+
+/* 当烤面包机在小人右侧时，蓄力与投掷帧自动水平镜像瞄准右侧 */
+.wpet-item.is-prompt-face-right.is-prompt-windup .wpet-sprite-stage,
+.wpet-item.is-prompt-face-right.is-prompt-throwing .wpet-sprite-stage {
+  transform: scaleX(-1);
+}
+
+/* 各阶段张力微动画 */
+.wpet-item.is-prompt-turning .wpet-sprite-motion {
+  animation: wpetPromptTurn 0.16s cubic-bezier(0.22, 1.35, 0.36, 1) forwards !important;
+}
+
+.wpet-item.is-prompt-writing .wpet-sprite-motion {
+  animation: wpetPromptWriteBob 0.35s ease-in-out infinite !important;
+}
+
+.wpet-item.is-prompt-lifting .wpet-sprite-motion {
+  animation: wpetPromptLiftHop 0.17s cubic-bezier(0.22, 1.45, 0.36, 1) forwards !important;
+}
+
+.wpet-item.is-prompt-windup .wpet-sprite-motion {
+  animation: wpetPromptWindup 0.19s cubic-bezier(0.32, 0.9, 0.4, 1.25) forwards !important;
+}
+
+.wpet-item.is-prompt-throwing .wpet-sprite-motion {
+  animation: wpetPromptThrowBurst 0.28s cubic-bezier(0.18, 1.38, 0.32, 1) forwards !important;
+}
+
+@keyframes wpetPromptTurn {
+  0%   { transform: scaleX(1) translateY(0); }
+  45%  { transform: scaleX(0.16) translateY(-5px); }
+  100% { transform: scaleX(1) translateY(0); }
+}
+
+@keyframes wpetPromptWriteBob {
+  0%, 100% { transform: translateY(0) rotate(-1.4deg); }
+  50%      { transform: translateY(-1.5px) rotate(1.4deg); }
+}
+
+@keyframes wpetPromptLiftHop {
+  0%   { transform: translateY(1px) scale(0.98, 1.02); }
+  60%  { transform: translateY(-4px) scale(1.03, 0.98); }
+  100% { transform: translateY(-1px) scale(1); }
+}
+
+@keyframes wpetPromptWindup {
+  0%   { transform: translate(0, 0) scale(1); }
+  70%  { transform: translate(4px, 2px) scale(1.05, 0.93) rotate(5deg); }
+  100% { transform: translate(3px, 1px) scale(1.03, 0.95) rotate(4deg); }
+}
+
+@keyframes wpetPromptThrowBurst {
+  0%   { transform: translate(3px, 1px) scale(1.04, 0.94) rotate(5deg); }
+  38%  { transform: translate(-7px, -4px) scale(0.96, 1.05) rotate(-7deg); }
+  72%  { transform: translate(-3px, 1px) scale(1.02, 0.98) rotate(-2deg); }
+  100% { transform: translate(0, 0) scale(1) rotate(0deg); }
+}
+
+/* ── 复古 8-bit 像素烤面包机（稳坐 #composerCard 正上沿，深浅 5 主题完美适配） ── */
+.wpet-toaster {
+  position: absolute;
+  bottom: calc(100% - 2px);
+  z-index: 41;
+  width: 54px;
+  height: 45px;
+  pointer-events: none;
+  user-select: none;
+  transform-origin: center bottom;
+  opacity: 0;
+  transform: translateY(10px) scale(0.62);
+  transition: opacity 0.2s ease,
+              transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1),
+              left 0.22s ease;
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.14));
+}
+
+.wpet-toaster.is-visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.wpet-toaster.is-leaving {
+  opacity: 0;
+  transform: translateY(8px) scale(0.68);
+  transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.4, 0, 0.8, 0.6);
+}
+
+.wpet-toaster-svg {
+  display: block;
+  width: 54px;
+  height: 45px;
+  overflow: visible;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* 浅色主题烤面包机：奶油白烤漆 + 暖褐描边 + 琥珀压杆 */
+.wpet-toaster .ts-out      { fill: #3f3530; }
+.wpet-toaster .ts-slot     { fill: #241e1c; }
+.wpet-toaster .ts-rim      { fill: #c6b8aa; }
+.wpet-toaster .ts-body     { fill: #fdfaf3; }
+.wpet-toaster .ts-top-hi   { fill: #ffffff; }
+.wpet-toaster .ts-side-sh  { fill: #e6dcd0; }
+.wpet-toaster .ts-bot-sh   { fill: #dcd0c1; }
+.wpet-toaster .ts-gloss    { fill: #ffffff; }
+.wpet-toaster .ts-panel    { fill: #d5c8b8; }
+.wpet-toaster .ts-panel-in { fill: #f5efe4; }
+.wpet-toaster .ts-badge-dot { fill: #a69584; }
+.wpet-toaster .ts-foot     { fill: #3f3530; }
+.wpet-toaster .ts-track    { fill: #8b7b6f; }
+.wpet-toaster .ts-lever    { fill: #d97706; }
+.wpet-toaster .ts-lever-hi { fill: #fbbf24; }
+.wpet-toaster .wpet-toaster-led { fill: #a8a29e; transition: fill 0.14s ease; }
+
+/* 暗色主题烤面包机（nightink / codex）：暖炭银复古烤漆 + 柔和轮廓光 */
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-toaster {
+  filter: drop-shadow(0 0 1px rgba(255, 255, 255, 0.24))
+          drop-shadow(0 3px 6px rgba(0, 0, 0, 0.52));
+}
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-toaster .ts-out      { fill: #18181f; }
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-toaster .ts-slot     { fill: #0a0a0e; }
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-toaster .ts-rim      { fill: #69687a; }
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-toaster .ts-body     { fill: #44424f; }
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-toaster .ts-top-hi   { fill: #6c697d; }
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-toaster .ts-side-sh  { fill: #302e3a; }
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-toaster .ts-bot-sh   { fill: #282630; }
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-toaster .ts-gloss    { fill: #87849c; }
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-toaster .ts-panel    { fill: #2e2c38; }
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-toaster .ts-panel-in { fill: #3b3947; }
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-toaster .ts-badge-dot { fill: #8d8aa0; }
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-toaster .ts-foot     { fill: #14141a; }
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-toaster .ts-track    { fill: #25242e; }
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-toaster .ts-lever    { fill: #f59e0b; }
+html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-toaster .ts-lever-hi { fill: #fde68a; }
+
+/* 压杆机械行程 */
+.wpet-toaster-lever {
+  transition: transform 0.16s cubic-bezier(0.32, 0.9, 0.4, 1.18);
+  transform: translateY(0);
+}
+.wpet-toaster.is-toasting .wpet-toaster-lever {
+  transform: translateY(9px);
+}
+.wpet-toaster.is-popping .wpet-toaster-lever {
+  transform: translateY(-1px);
+  transition: transform 0.11s cubic-bezier(0.22, 1.75, 0.36, 1);
+}
+
+/* 槽内纸卡动画：接纸滑入 -> 烘烤隐藏 -> 叮！金光跃出 */
+.wpet-toaster-slot-paper {
+  opacity: 0;
+  transform: translateY(7px);
+}
+.wpet-toaster-slot-paper .sp-out  { fill: #3f3530; }
+.wpet-toaster-slot-paper .sp-fill { fill: #fffdf7; }
+.wpet-toaster-slot-paper .sp-line { fill: #574f4b; }
+
+.wpet-toaster.is-catching .wpet-toaster-slot-paper {
+  animation: wpetPaperDropInSlot 0.21s ease-in forwards;
+}
+.wpet-toaster.is-popping .wpet-toaster-slot-paper {
+  animation: wpetPaperPopOutSlot 0.24s cubic-bezier(0.22, 1.5, 0.36, 1) forwards;
+}
+.wpet-toaster.is-popping .wpet-toaster-slot-paper .sp-fill {
+  fill: #fef3c7;
+}
+.wpet-toaster.is-popping .wpet-toaster-slot-paper .sp-out {
+  fill: #d97706;
+}
+
+@keyframes wpetPaperDropInSlot {
+  0%   { opacity: 1; transform: translateY(-4px); }
+  100% { opacity: 0; transform: translateY(7px); }
+}
+
+@keyframes wpetPaperPopOutSlot {
+  0%   { opacity: 0; transform: translateY(6px); }
+  45%  { opacity: 1; transform: translateY(-6px); }
+  100% { opacity: 0; transform: translateY(-11px); }
+}
+
+/* 烤面包机接纸微压 + 烘烤高频嗡嗡轻颤 + 叮！弹出跳跃 */
+.wpet-toaster.is-catching .wpet-toaster-svg {
+  animation: wpetToasterCatch 0.22s cubic-bezier(0.22, 1.45, 0.36, 1);
+}
+.wpet-toaster.is-toasting .wpet-toaster-svg {
+  animation: wpetToasterBuzz 0.13s steps(2, end) infinite;
+}
+.wpet-toaster.is-toasting .wpet-toaster-led {
+  fill: #f59e0b;
+}
+.wpet-toaster.is-toasting .ts-slot {
+  fill: #9a3412;
+}
+.wpet-toaster.is-popping .wpet-toaster-svg {
+  animation: wpetToasterPopJump 0.28s cubic-bezier(0.22, 1.55, 0.36, 1);
+}
+.wpet-toaster.is-popping .wpet-toaster-led {
+  fill: #fef08a;
+}
+
+@keyframes wpetToasterCatch {
+  0%   { transform: scale(1, 1); }
+  42%  { transform: translateY(2px) scale(1.07, 0.90); }
+  100% { transform: scale(1, 1); }
+}
+
+@keyframes wpetToasterBuzz {
+  0%   { transform: translate(-0.8px, 0.5px); }
+  50%  { transform: translate(0.8px, -0.5px); }
+  100% { transform: translate(-0.8px, 0.5px); }
+}
+
+@keyframes wpetToasterPopJump {
+  0%   { transform: translateY(2px) scale(1.08, 0.88); }
+  38%  { transform: translateY(-6px) scale(0.94, 1.09); }
+  72%  { transform: translateY(1px) scale(1.03, 0.97); }
+  100% { transform: translateY(0) scale(1); }
+}
+
+/* 烘烤像素热气与金色星芒 */
+.wpet-toaster-steam {
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+.wpet-toaster.is-toasting .wpet-toaster-steam {
+  opacity: 1;
+}
+.wpet-toaster-steam .st-1,
+.wpet-toaster-steam .st-2,
+.wpet-toaster-steam .st-3 {
+  fill: color-mix(in srgb, var(--color-ink, #52525b) 35%, #fff7ed);
+}
+.wpet-toaster-steam .st-star-1,
+.wpet-toaster-steam .st-star-2 {
+  fill: #f59e0b;
+}
+.wpet-toaster.is-toasting .wpet-toaster-steam .st-1 { animation: wpetSteamRise 0.52s linear infinite; }
+.wpet-toaster.is-toasting .wpet-toaster-steam .st-2 { animation: wpetSteamRise 0.48s linear 0.14s infinite; }
+.wpet-toaster.is-toasting .wpet-toaster-steam .st-3 { animation: wpetSteamRise 0.55s linear 0.28s infinite; }
+.wpet-toaster.is-toasting .wpet-toaster-steam .st-star-1 { animation: wpetSteamRise 0.46s linear 0.08s infinite; }
+.wpet-toaster.is-toasting .wpet-toaster-steam .st-star-2 { animation: wpetSteamRise 0.50s linear 0.24s infinite; }
+
+@keyframes wpetSteamRise {
+  0%   { opacity: 0; transform: translateY(5px); }
+  28%  { opacity: 0.95; }
+  100% { opacity: 0; transform: translateY(-7px); }
+}
+
+/* ── 空中抛物线飞纸与出炉金光纸卡 ── */
+.wpet-flying-paper {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 9999;
+  width: 24px;
+  height: 24px;
+  pointer-events: none;
+  will-change: transform, opacity;
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.18));
+}
+.wpet-flying-paper.is-toasted {
+  filter: drop-shadow(0 0 6px rgba(245, 158, 11, 0.72))
+          drop-shadow(0 2px 3px rgba(0, 0, 0, 0.18));
+}
+.wpet-fly-paper-svg {
+  display: block;
+  width: 24px;
+  height: 24px;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+.wpet-fly-paper-svg .fp-out  { fill: #3f3530; }
+.wpet-fly-paper-svg .fp-body { fill: #fffdf7; }
+.wpet-fly-paper-svg .fp-sh   { fill: #e8deca; }
+.wpet-fly-paper-svg .fp-fold { fill: #dcd0b8; }
+.wpet-fly-paper-svg .fp-ink  { fill: #433d3a; }
+.wpet-fly-paper-svg.is-toasted .fp-out  { fill: #d97706; }
+.wpet-fly-paper-svg.is-toasted .fp-body { fill: #fef9c3; }
+.wpet-fly-paper-svg.is-toasted .fp-sh   { fill: #fde68a; }
+.wpet-fly-paper-svg.is-toasted .fp-fold { fill: #fcd34d; }
+.wpet-fly-paper-svg.is-toasted .fp-ink  { fill: #92400e; }
+
+/* ── 8-bit 像素星芒粒子爆发 ── */
+.wpet-px-burst {
+  position: fixed;
+  z-index: 9998;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.wpet-px-spark {
+  position: absolute;
+  left: -2px;
+  top: -2px;
+  width: 4px;
+  height: 4px;
+  background: var(--color-accent, #2563eb);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.75);
+  animation: wpetPxSparkPop 0.42s cubic-bezier(0.16, 1, 0.3, 1) var(--sd, 0ms) forwards;
+}
+.wpet-px-spark.is-gold {
+  background: #f59e0b;
+  box-shadow: 0 0 5px rgba(251, 191, 36, 0.85), 0 0 0 1px #fef3c7;
+}
+@keyframes wpetPxSparkPop {
+  0%   { opacity: 1; transform: translate3d(0, 0, 0) scale(1.1); }
+  70%  { opacity: 0.95; }
+  100% { opacity: 0; transform: translate3d(var(--sx, 0px), var(--sy, -18px), 0) scale(0.35); }
+}
+
+/* ── 主输入框承接出炉提示词的暖金弹性波纹 ── */
+#composerCard.is-toast-infused {
+  animation: wpetComposerInfuse 0.56s cubic-bezier(0.22, 1.28, 0.36, 1);
+}
+@keyframes wpetComposerInfuse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.0);
+    transform: translateY(0);
+  }
+  26% {
+    box-shadow: 0 0 0 3px color-mix(in srgb, #f59e0b 48%, var(--color-accent, #2563eb)),
+                0 6px 20px -4px rgba(245, 158, 11, 0.24);
+    transform: translateY(1.5px);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.0);
+    transform: translateY(0);
+  }
+}
+
+.wpet-review-bar, .wpet-draft-tray, .wpet-translation-bubble {
+  position: absolute; pointer-events: auto; right: calc(100% + 4px);
+  color: var(--text, #312e2c); background: var(--panel, Canvas); line-height: 1.45;
+  border: 1px solid currentColor; box-shadow: 2px 2px 0 currentColor;
+}
+.wpet-review-bar { bottom: 5px; display: flex; align-items: flex-start; }
+.wpet-review-bar.is-placed { animation: wpet-place-key .35s steps(5,end) both; }
+@keyframes wpet-place-key { from { transform: translate(15px,-8px); } to { transform: translate(0,0); } }
+.wpet-review-bar button, .wpet-draft-tray button, .wpet-pin-action, .wpet-pin-remove {
+  cursor: pointer; font: inherit; color: inherit; background: transparent; border: 0;
+}
+.wpet-translate { padding: 3px 4px 3px 7px; white-space: nowrap; font-weight: 700 !important; }
+.wpet-translate-close { padding: 0 3px; font-size: 11px !important; }
+.wpet-translation-bubble { bottom: calc(100% + 6px); right: 0; width: max-content; max-width: min(260px,65vw); padding: 6px 9px; border-radius: 7px; white-space: pre-wrap; }
+.wpet-draft-tray { bottom: 35px; display: grid; grid-template-columns: max-content auto; padding: 3px; }
+.wpet-pins { padding: 3px 8px; max-height: 7em; overflow-y: auto; }
+.wpet-pin-row { display: flex; align-items: center; gap: .4em; }
+.wpet-pin-text { font: inherit; flex: 1; min-width: 0; color: inherit; background: transparent; }
+.wpet-pin-action, .wpet-pin-remove { font-size: 11px; text-decoration: underline; }
+.wpet-review-bar[hidden], .wpet-translation-bubble[hidden], .wpet-draft-tray[hidden], .wpet-pins[hidden] { display: none; }
+.wpet-item.is-presenting-translation { overflow: visible; }
+.work-cli-original { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+@media (prefers-reduced-motion: reduce) { .wpet-review-bar.is-placed { animation: none; } }
+:root[data-motion="off"] .wpet-review-bar.is-placed { animation: none; }
+
+.wpet-profile { display: flex; align-items: center; gap: 5px; padding: 3px 8px; font-size: 11px; }

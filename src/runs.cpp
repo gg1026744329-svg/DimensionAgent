@@ -309,6 +309,24 @@ std::vector<ModelMessage> bounded_context(const std::vector<ModelMessage>& sourc
     return result;
 }
 
+bool is_progress_tool(std::string_view name) {
+    return name == "work_save_progress" || name == "work_read_progress";
+}
+
+ModelTool save_progress_tool() {
+    const Json text = Json::Object{{"type", "string"}, {"minLength", 1}, {"maxLength", 2048}};
+    const Json ids = Json::Object{{"type", "array"}, {"maxItems", 16},
+        {"items", Json::Object{{"type", "string"}, {"maxLength", 256}}}};
+    return {"work_save_progress", "Replace this run's handoff note with completed work and next steps (up to 2048 UTF-8 bytes each). Optionally cite successful tool call IDs from this run. A note is not proof of delivery.",
+        Json::Object{{"type", "object"}, {"additionalProperties", false}, {"required", Json::Array{"completed", "next"}},
+            {"properties", Json::Object{{"completed", text}, {"next", text}, {"evidenceCallIds", ids}}}}};
+}
+
+ModelTool read_progress_tool() {
+    return {"work_read_progress", "Read this run's latest saved handoff and its receipt IDs after a restart or context compaction.",
+        Json::Object{{"type", "object"}, {"properties", Json::Object{}}, {"additionalProperties", false}}};
+}
+
 ModelTool finish_tool() {
     Json::Object properties{
         {"summary", Json::Object{{"type", "string"}}},
@@ -600,7 +618,7 @@ public:
         ensure_hydrated_locked(run);
         const auto input_bytes = options_.max_snapshot_bytes > legacy_snapshot_bytes ? Json(text).dump().size() : text.size();
         check_saved_budget(run, input_bytes * 2 + input_context.dump().size() * 2 + request.size() + 1024);
-        const bool approves = run.plan_phase == "ready" && run.status == "completed" &&
+        const bool approves = plan_attempt && run.plan_phase == "ready" && run.status == "completed" &&
             input_context.is_null() && confirms_plan(text);
         if (approves && callbacks_.propose_routes && !run.route_plan.is_object())
             throw std::invalid_argument("这份旧方案没有模型分配，请先发送“更新计划”再确认。");
@@ -611,7 +629,7 @@ public:
             if (!canvas.empty() && callbacks_.has_locked_assignment(canvas)) run.route_plan["executionMode"]="blueprint";
         }
         if (user_work || !run.plan_phase.empty())
-            run.plan_phase = approves || skips_plan(text) ? "approved" : "discussion";
+            run.plan_phase = approves ? "approved" : "";
         if (approves) lock_preflight(run);
         else {
             const auto workstation = string_field(run.route_plan, "workspaceOverride");
@@ -722,11 +740,12 @@ public:
         return run.context_usage;
     }
 
-    std::string cli_input(const std::string& id, std::size_t count) {
+    std::string cli_input(const std::string& id, std::size_t count, bool latest_only) {
         std::unique_lock guard(mutex_);
         auto& run = require(id);
         ensure_hydrated_locked(run);
         if (count == 0 || count > run.inputs.size()) throw std::invalid_argument("Invalid CLI input revision");
+        if (latest_only) return run.inputs[count-1].text;
         std::string task;
         for (std::size_t i = 0; i < count; ++i) {
             const auto& input = run.inputs[i];
@@ -1363,6 +1382,10 @@ private:
     void emit(Run& run, const std::string& type, Json data = Json::Object{}) {
         if(type=="model_route_selected" || type=="model_upgraded"){
             if(const auto* route=data.find(type=="model_upgraded"?"to":"route"))run.actual_route=*route;
+        }else if(type=="cli_usage" && number_field(data,"inputTokens") > 0){
+            const auto* cache = data.find("cachedInputTokens");
+            record_context_usage(run, number_field(data,"inputTokens"), number_field(data,"contextWindow"), false, true,
+                cache && cache->is_number() ? std::optional<int>(static_cast<int>(cache->as_number())) : std::nullopt);
         }else if(type=="broker_enriched"){
             run.cli_route=Json::Object{{"engine",string_field(data,"engineId")},{"model",string_field(data,"modelLabel")},{"source",string_field(data,"modelSource")}};
         }
@@ -1392,10 +1415,10 @@ private:
         }
         changed_.notify_all();
     }
-    void record_context_usage(Run& run, std::size_t input, std::size_t window, bool compacting, bool reported = false) {
+    void record_context_usage(Run& run, std::size_t input, std::size_t window, bool compacting, bool reported = false, std::optional<int> cache = {}) {
         run.context_usage = Json::Object{{"inputTokens", static_cast<double>(input)},
             {"contextWindow", static_cast<double>(window)}, {"compacting", compacting},
-            {"providerReported", reported}, {"updatedAt", stamp()}, {"seq", static_cast<double>(run.sequence)}};
+            {"providerReported", reported}, {"cachedInputTokens", cache ? Json(*cache) : Json()}, {"updatedAt", stamp()}, {"seq", static_cast<double>(run.sequence)}};
     }
     void set_compacting(Run& run, bool compacting) {
         if (!run.context_usage.is_object()) return;
@@ -1436,8 +1459,9 @@ private:
     RunSubmission add_input(Run& run, const std::string& text, const std::string& request, const Json& input_context, bool plan_first = false) {
         const auto input_bytes = options_.max_snapshot_bytes > legacy_snapshot_bytes ? Json(text).dump().size() : text.size();
         check_saved_budget(run, input_bytes * 2 + input_context.dump().size() * 2 + request.size() * 2 + 512);
-        run.route_plan = {};
-        if (plan_first || !run.plan_phase.empty()) run.plan_phase = skips_plan(text) ? "approved" : "discussion";
+        const auto workstation = string_field(run.route_plan, "workspaceOverride");
+        run.route_plan = workstation.empty() ? Json{} : Json(Json::Object{{"workspaceOverride", workstation}});
+        run.plan_phase = plan_first && !skips_plan(text) ? "discussion" : "";
         run.inputs.push_back({text, request, stamp(), input_context}); run.requests.push_back(request); ++run.revision;
         bind_context_request(run, request, text, input_context);
         run.screenshot = {};
@@ -1493,6 +1517,7 @@ private:
     void execute(Run& run);
     void execute_phase(Run& run, bool& restart);
     void repair_context(Run& run);
+    static ToolExecution progress_tool(const Run& run, const ToolCall& call);
     ToolExecution resolve_finish(const Run& run, const ToolCall& call) const;
     ToolExecution validate_finish(const Run& run, const ToolCall& call, std::size_t input_begin = 0) const;
     static bool has_action_receipt(const Run& run);
@@ -1634,6 +1659,7 @@ void RunService::Impl::load() {
                 if (input && (window || reported)) run->context_usage = Json::Object{
                     {"inputTokens", static_cast<double>(input)}, {"contextWindow", static_cast<double>(window)},
                     {"compacting", false}, {"providerReported", reported},
+                    {"cachedInputTokens", usage->find("cachedInputTokens") ? usage->at("cachedInputTokens") : Json()},
                     {"updatedAt", short_text(string_field(*usage, "updatedAt"), 64)},
                     {"seq", static_cast<double>(std::min(number_field(*usage, "seq"), run->sequence))}};
             } catch (...) { run->context_usage = {}; }
@@ -1829,8 +1855,48 @@ bool RunService::Impl::has_action_receipt(const Run& run) {
 
 bool RunService::Impl::has_readonly_receipt(const Run& run) {
     return std::any_of(run.receipts.begin(), run.receipts.end(), [](const Receipt& receipt) {
-        return receipt.read_only && receipt.call.name != "task_finish" && receipt.state == "finished" && !receipt.execution.error;
+        return receipt.read_only && receipt.call.name != "task_finish" && !is_progress_tool(receipt.call.name) &&
+            receipt.state == "finished" && !receipt.execution.error;
     });
+}
+
+ToolExecution RunService::Impl::progress_tool(const Run& run, const ToolCall& call) {
+    const auto args = Json::parse(call.arguments);
+    if (!args.is_object()) return {"Progress tool arguments must be an object.", true};
+    if (call.name == "work_read_progress") {
+        if (!args.as_object().empty()) return {"work_read_progress takes no arguments.", true};
+        // A retry of an earlier save reuses its receipt. It must never make that
+        // older note current again. The run snapshot already persists this log.
+        const Receipt* latest = nullptr;
+        std::set<std::string> seen;
+        for (const auto& receipt : run.receipts) {
+            if (receipt.call.name == "work_save_progress" && receipt.state == "finished" && !receipt.execution.error &&
+                bool_field(receipt.execution.metadata, "progressSaved") && seen.insert(receipt.call.id).second)
+                latest = &receipt;
+        }
+        if (!latest) return {"This run has no saved progress.", false, Json::Object{{"progress", Json{}}}};
+        return {"Saved run progress (model-authored).", false, Json::Object{{"progress", Json::parse(latest->call.arguments)},
+            {"attempt", static_cast<double>(latest->attempt)}, {"savedCallId", latest->call.id}}};
+    }
+    for (const auto& [key, value] : args.as_object()) {
+        if (key != "completed" && key != "next" && key != "evidenceCallIds") return {"Unknown progress field.", true};
+    }
+    for (const auto key : {"completed", "next"}) {
+        const auto text = string_field(args, key);
+        if (text.size() > 2048 || text.find_first_not_of(" \t\r\n") == std::string::npos)
+            return {"completed and next each need 1 to 2048 UTF-8 bytes of nonblank text.", true};
+    }
+    if (const auto* ids = args.find("evidenceCallIds")) {
+        if (!ids->is_array() || ids->as_array().size() > 16) return {"Provide at most 16 receipt IDs.", true};
+        for (const auto& id : ids->as_array()) {
+            if (!id.is_string() || id.as_string().empty() || id.as_string().size() > 256 ||
+                std::none_of(run.receipts.begin(), run.receipts.end(), [&](const Receipt& receipt) {
+                    return receipt.call.id == id.as_string() && receipt.state == "finished" && !receipt.execution.error &&
+                        receipt.call.name != "task_finish" && !is_progress_tool(receipt.call.name);
+                })) return {"Progress can only cite successful tool receipts from this run.", true};
+        }
+    }
+    return {"Run progress saved.", false, Json::Object{{"progressSaved", true}}};
 }
 
 static bool requires_action(std::string text) {
@@ -2104,6 +2170,11 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
         repair_context(run);
         if (!active(run)) return;
     }
+    const bool passthrough = callbacks_.passthrough_cli && callbacks_.passthrough_cli(execution_context);
+    if (passthrough) {
+        discussion = false;
+        initialize = false;
+    }
     if (!discussion && callbacks_.pre_execute_validate) {
         Json locked_plan;
         {
@@ -2191,7 +2262,7 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
         }
         return;
     }
-    auto plan = callbacks_.model_routes ? callbacks_.model_routes(execution_context) :
+    auto plan = passthrough ? std::vector<ModelRoute>{{"member", "", ModelConfig{"", "", "CLI"}}} : callbacks_.model_routes ? callbacks_.model_routes(execution_context) :
         std::vector<ModelRoute>{{"member", "", callbacks_.configuration ?
             callbacks_.configuration(execution_context) : ModelConfig{"", "", "Flash"}}};
     ModelRoutePolicy routing(std::move(plan));
@@ -2221,20 +2292,29 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
         finish(run, "blocked", unavailable.what());
         return;
     }
-    if (tools.size() > 64) throw std::runtime_error("Too many tools in run catalog");
+    const bool offer_progress = options_.enable_progress_tools && !discussion && !options_.conversational_mode;
+    if (tools.size() > (offer_progress ? work_callback_tool_limit : run_callback_tool_limit))
+        throw std::runtime_error("Too many tools in run catalog");
     std::set<std::string> tool_names;
     for (const auto& tool : tools) {
-        if (tool.name.empty() || tool.name == "task_finish" || !tool_names.insert(tool.name).second) {
+        if (tool.name.empty() || tool.name == "task_finish" ||
+            (options_.enable_progress_tools && is_progress_tool(tool.name)) || !tool_names.insert(tool.name).second) {
             throw std::runtime_error("Tool catalog contains a duplicate or reserved tool name");
         }
     }
     if (!discussion && !options_.conversational_mode) {
         tools.push_back(finish_tool()); tool_names.insert("task_finish");
+        if (offer_progress) {
+            for (auto tool : {save_progress_tool(), read_progress_tool()}) {
+                tool_names.insert(tool.name);
+                tools.push_back(std::move(tool));
+            }
+        }
     }
     const bool pinned_cli = !execution_context.group_id.empty() && run.assigned_route.find("cli");
     const bool direct_cli = !discussion && !options_.conversational_mode && (execution_context.group_id.empty() || pinned_cli) &&
-        tool_names.contains("dispatch_native_cli") && callbacks_.direct_cli && callbacks_.direct_cli(execution_context);
-    if (pinned_cli && !direct_cli) {
+        tool_names.contains("dispatch_native_cli") && (passthrough || (callbacks_.direct_cli && callbacks_.direct_cli(execution_context)));
+    if ((passthrough || pinned_cli) && !direct_cli) {
         std::unique_lock guard(mutex_);
         if (!active(run)) return;
         run.plan_phase = "waiting_workspace_switch";
@@ -2274,7 +2354,7 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
     {
         std::unique_lock guard(mutex_);
         if (!active(run)) return;
-        if (callbacks_.model_routes)
+        if (!passthrough && callbacks_.model_routes)
             emit(run, "model_route_selected", Json::Object{{"route", routing.selection()},
                 {"hasConfiguredUpgrade", routing.can_upgrade()}});
         if (initialize) {
@@ -2308,16 +2388,26 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
         {
             std::unique_lock guard(mutex_);
             if (!active(run)) return;
-            if ((run.plan_phase == "discussion") != discussion) {
+            if (!passthrough && (run.plan_phase == "discussion") != discussion) {
                 restart = true;
                 return;
             }
             if (direct_cli) {
-                if (run.applied_inputs < run.inputs.size()) dispatch_count = run.inputs.size();
+                if (run.applied_inputs < run.inputs.size()) dispatch_count = passthrough ? run.applied_inputs + 1 : run.inputs.size();
                 else {
                     const auto receipt = std::find_if(run.receipts.rbegin(), run.receipts.rend(),
                         [](const Receipt& item) { return item.call.name == "dispatch_native_cli"; });
                     cli_failed = receipt != run.receipts.rend() && receipt->execution.error;
+                    if (passthrough && cli_failed) {
+                        auto message = receipt->execution.result;
+                        try {
+                            const auto body = Json::parse(message);
+                            message = string_field(body, "error");
+                            if (message.empty()) message = string_field(body, "response");
+                        } catch (...) {}
+                        finish(run, "failed", message.empty() ? receipt->execution.result : message);
+                        return;
+                    }
                     if (receipt != run.receipts.rend() && receipt->attempt == run.attempt &&
                         receipt->call.id == "cli-input-" + std::to_string(run.applied_inputs) &&
                         receipt->state == "finished" && !receipt->execution.error && !receipt->execution.verification.empty()) {
@@ -2330,7 +2420,7 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
                     }
                 }
             }
-            while (run.applied_inputs < run.inputs.size()) {
+            while (run.applied_inputs < (passthrough && dispatch_count ? dispatch_count : run.inputs.size())) {
                 const auto& input = run.inputs[run.applied_inputs];
                 run.messages.push_back({"user", input.context.is_null() ? input.text :
                     message_with_context(input.text, parse_message_context(input.context)), {}, {}});
@@ -2346,15 +2436,15 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
             }
             revision = run.revision;
             run.model_stop = std::stop_source{}; model_token = run.model_stop.get_token();
-            if (!dispatch_count && callbacks_.compaction_limits) {
+            if (!passthrough && !dispatch_count && callbacks_.compaction_limits) {
                 source_snapshot = run.messages;
                 prior_projection = run.compaction;
                 previous_route = run.last_successful_route;
-            } else if (!dispatch_count) {
+            } else if (!passthrough && !dispatch_count) {
                 request_messages = bounded_context(run.messages, options_.max_context_chars - image_reserve);
             }
         }
-        if (!dispatch_count && callbacks_.compaction_limits) {
+        if (!passthrough && !dispatch_count && callbacks_.compaction_limits) {
             WorkCompactionResult projected;
             bool started = false;
             std::size_t measured_window = 0;
@@ -2463,7 +2553,7 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
                 }
                 summary_fallback = "round_limit";
             }
-            if (!dispatch_count && summary_fallback.empty()) emit(run, "model_started", Json::Object{{"generation", static_cast<double>(revision)}, {"round", static_cast<double>(rounds)}});
+            if (!passthrough && !dispatch_count && summary_fallback.empty()) emit(run, "model_started", Json::Object{{"generation", static_cast<double>(revision)}, {"round", static_cast<double>(rounds)}});
         }
         std::map<std::string, std::string> buffers;
         auto last_flush = std::chrono::steady_clock::now();
@@ -2490,7 +2580,7 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
             if (dispatch_count) {
                 reply.tool_calls.push_back({"cli-input-" + std::to_string(dispatch_count), "dispatch_native_cli",
                     Json(Json::Object{{"inputCount", static_cast<double>(dispatch_count)}}).dump()});
-            } else if (summary_fallback.empty()) {
+            } else if (!passthrough && summary_fallback.empty()) {
                 try {
                     if (discussion) {
                         std::set<std::string> allowed_disc_call_ids;
@@ -2626,7 +2716,8 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
                 --rounds; continue;
             }
             if (!cli_evidence.empty()) {
-                if (summary_fallback.empty()) {
+                if (passthrough) delivery_text = cli_original;
+                else if (summary_fallback.empty()) {
                     if (reply.tool_calls.empty()) delivery_text = reply.text;
                     else if (reply.tool_calls.size() == 1 && reply.tool_calls.front().name == "task_finish") {
                         try {
@@ -2640,7 +2731,7 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
                     if (delivery_text.find_first_not_of(" \t\r\n") == std::string::npos ||
                         delivery_text.size() > options_.max_model_reply_chars) summary_fallback = "invalid_summary";
                 }
-                if (!summary_fallback.empty()) delivery_text = "Bot 解读未完成，以下为 CLI 执行结果。\n\n" + cli_original;
+                if (!passthrough && !summary_fallback.empty()) delivery_text = "Bot 解读未完成，以下为 CLI 执行结果。\n\n" + cli_original;
                 // Bind only the successful receipt for this input revision. The
                 // ordinary finish path still checks named outputs and acceptance checks.
                 Json::Object args{{"summary", short_text(delivery_text, 6000)},
@@ -2648,7 +2739,7 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
                 reply.text.clear();
                 reply.tool_calls = {{"cli-finish-" + std::to_string(revision) + "-" + std::to_string(run.attempt),
                     "task_finish", Json(std::move(args)).dump()}};
-                emit(run, "cli_summary", Json::Object{{"source", summary_fallback.empty() ? "bot" : "cli"},
+                emit(run, "cli_summary", Json::Object{{"source", passthrough || !summary_fallback.empty() ? "cli" : "bot"},
                     {"reason", summary_fallback}, {"evidenceCallId", cli_evidence}});
             }
             if (reply.text.size() > options_.max_model_reply_chars || reply.tool_calls.size() > 32) {
@@ -2683,13 +2774,18 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
                 : reply.text.size() + tool_batch_size + reply.reasoning_content.size();
             check_saved_budget(run, reply_storage + 256);
             run.messages.push_back(std::move(assistant));
-            if (!dispatch_count && callbacks_.compaction_limits && summary_fallback.empty()) run.last_successful_route = routing.selection();
-            else if (reply.input_tokens > 0)
-                record_context_usage(run, static_cast<std::size_t>(reply.input_tokens), routing.current().config.context_window_tokens, false, true);
-            else if (!dispatch_count) run.context_usage = {};
+            if (!passthrough && !dispatch_count && callbacks_.compaction_limits && summary_fallback.empty()) {
+                run.last_successful_route = routing.selection();
+                // Compaction uses the projected input, while cache hits belong to the actual model call.
+                if (run.context_usage.is_object())
+                    run.context_usage["cachedInputTokens"] = reply.cached_input_tokens ? Json(*reply.cached_input_tokens) : Json();
+            } else if (reply.input_tokens > 0) {
+                record_context_usage(run, static_cast<std::size_t>(reply.input_tokens), routing.current().config.context_window_tokens, false, true, reply.cached_input_tokens);
+            } else if (!passthrough && !dispatch_count && !callbacks_.compaction_limits) run.context_usage = {};
             if (!reply.text.empty()) run.response = reply.text;
-            if (!dispatch_count) emit(run, "model_reply", Json::Object{{"text", reply.text}, {"toolCount", static_cast<double>(reply.tool_calls.size())},
+            if (!passthrough && !dispatch_count) emit(run, "model_reply", Json::Object{{"text", reply.text}, {"toolCount", static_cast<double>(reply.tool_calls.size())},
                 {"inputTokens", reply.input_tokens}, {"outputTokens", reply.output_tokens},
+                {"cachedInputTokens", reply.cached_input_tokens ? Json(*reply.cached_input_tokens) : Json()},
                 {"generation", static_cast<double>(revision)}});
             if (cli_failed) {
                 finish(run, "failed", reply.text.empty() ? "CLI 执行失败，请查看执行收据。" : reply.text);
@@ -2760,7 +2856,8 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
                 std::vector<ParallelSlot> batch;
                 for (std::size_t k = call_index; k < reply.tool_calls.size() && batch.size() < 8; ++k) {
                     const auto& cand = reply.tool_calls[k];
-                    if (cand.name == "task_finish" || !tool_names.contains(cand.name)) break;
+                    if (cand.name == "task_finish" || (options_.enable_progress_tools && is_progress_tool(cand.name)) ||
+                        !tool_names.contains(cand.name)) break;
                     if (!callbacks_.is_read_only_tool || !callbacks_.is_read_only_tool(cand.name)) break;
                     std::string fp;
                     try { fp = cand.name + "\n" + Json::parse(cand.arguments).dump(); }
@@ -2888,19 +2985,21 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
             bool invoke = false, reused = false, should_stop = false;
             std::size_t receipt_index = 0;
             std::string fingerprint;
-            bool read_only = false;
-            if (callbacks_.is_read_only_tool && call.name != "task_finish") read_only = callbacks_.is_read_only_tool(call.name);
+            const bool progress = options_.enable_progress_tools && is_progress_tool(call.name);
+            const bool host_tool = !progress && call.name != "task_finish";
+            // Neither run-local operation has an external side effect to replay.
+            const bool read_only = progress || (host_tool && callbacks_.is_read_only_tool && callbacks_.is_read_only_tool(call.name));
             // A recovery response may request already completed actions with
             // new call IDs. Even normally repeatable build/actions reuse their
             // durable receipt for this one response instead of repeating effects.
             const bool repeat_completed = !output_recovery_response && !read_only && call.name != "task_finish" &&
                 callbacks_.repeat_completed_tool && callbacks_.repeat_completed_tool(call.name);
-            const bool interruptible = call.name != "task_finish" && callbacks_.interrupt_tool_on_steer &&
+            const bool interruptible = host_tool && callbacks_.interrupt_tool_on_steer &&
                 callbacks_.interrupt_tool_on_steer(call.name);
             if (tool_names.contains(call.name)) {
                 try { fingerprint = call.name + "\n" + Json::parse(call.arguments).dump(); }
                 catch (...) { result = {"Tool arguments are not valid JSON", true}; }
-                if (!fingerprint.empty() && callbacks_.tool_fingerprint && call.name != "task_finish") {
+                if (!fingerprint.empty() && callbacks_.tool_fingerprint && host_tool) {
                     // User callbacks must never run under mutex_: they may read
                     // service state. Recheck cancellation/revision after returning.
                     try {
@@ -2926,13 +3025,13 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
                 } else {
                     if (!fingerprint.empty()) {
                         const Receipt* previous = nullptr;
-                        if (repeat_completed) {
+                        if (repeat_completed || progress) {
                             // Preserve the first durable identity even when a
                             // later replay/conflict also produced a receipt.
                             for (const auto& item : run.receipts) if (item.call.id == call.id) {
                                 previous = &item; break;
                             }
-                            if (!previous) for (const auto& item : run.receipts)
+                            if (repeat_completed && !previous) for (const auto& item : run.receipts)
                                 if (item.fingerprint == fingerprint && item.state != "finished") {
                                     previous = &item; break;
                                 }
@@ -2957,6 +3056,8 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
                             catch (...) { result = {"completion_rejected: invalid task_finish arguments", true}; }
                             if (!result.error)
                                 accepted_finish = string_field(result.metadata, "deliveryMode") == "partial" ? "partial" : "completed";
+                        } else if (progress) {
+                            result = progress_tool(run, call);
                         } else if (!callbacks_.execute_tool && !callbacks_.authorize_and_execute_tool)
                             result = {"No tool executor is installed", true};
                         else invoke = true;
@@ -3004,8 +3105,18 @@ void RunService::Impl::execute_phase(Run& run, bool& restart) {
                 // No-image, failed and reused calls cannot present an earlier
                 // frame as current. A later valid image in this batch replaces it.
                 run.screenshot = {};
+                if (result.error) {
+                    auto meta = result.metadata.is_object() ? result.metadata.as_object() : Json::Object{};
+                    const bool known = read_only || bool_field(result.metadata,"no_side_effects") || bool_field(result.metadata,"execution_outcome_known");
+                    meta["callId"] = call.id;
+                    meta["outcome"] = known ? "known" : "uncertain";
+                    meta["recovery"] = known ? "检查错误字段并修正参数。" : "先用 work_call_status 查询同一 callId，并核对实际文件再决定是否重试。";
+                    result.metadata = std::move(meta);
+                }
                 auto encoded = execution_json(result).dump();
-                if (encoded.size() > options_.max_tool_result_chars) {
+                const auto result_limit = passthrough && call.name == "dispatch_native_cli"
+                    ? std::max(options_.max_tool_result_chars, options_.max_snapshot_bytes / 8) : options_.max_tool_result_chars;
+                if (encoded.size() > result_limit) {
                     // The action may already have happened: keep an uncertain
                     // receipt instead of allowing a retry of an oversized result.
                     run.receipts[receipt_index].state = invoke ? "uncertain" : "finished";
@@ -3115,7 +3226,7 @@ RunSubmission RunService::resume_blueprint(const std::string& id, const std::str
 bool RunService::wait_until_terminal(const std::string& id, std::chrono::milliseconds timeout, std::stop_token stop) const {
     return impl_->wait_until_terminal(id, timeout, stop);
 }
-std::string RunService::cli_input(const std::string& id, std::size_t count) const { return impl_->cli_input(id, count); }
+std::string RunService::cli_input(const std::string& id, std::size_t count, bool latest_only) const { return impl_->cli_input(id, count, latest_only); }
 std::vector<std::string> RunService::input_texts(const std::string& id) const { return impl_->input_texts(id); }
 Json RunService::verified_outputs(const std::string& id) const { return impl_->verified_outputs(id); }
 Json RunService::brief_json(const std::string& id) const { return impl_->get(id, false); }

@@ -78,7 +78,7 @@ try {
   await app.api('/api/dimension/work/settings', { botId: bot, approvalMode: 'auto', cliEngine: 'builtin' }, 'PATCH');
   for (const tag of ['auto', 'overflow']) {
     const window = tag === 'auto' ? 32768 : 1048576;
-    await app.api('/api/dimension/context-limits', { limits: { chat: 32768, group: 32768, work: window, complex: window } }, 'PUT');
+    await app.api('/api/providers', { name: provider, entry: { kind: 'openai-chat-compat', baseUrl: `http://127.0.0.1:${server.address().port}/v1`, spec: { model: 'synthetic', maxTokens: 8192, contextWindow: window } }, secretValue: 'synthetic-compaction-key' });
     const created = await app.api('/api/dimension/work/runs', { botId: bot, text: 'COMPACT_TEST:' + tag + ' Create and verify the synthetic artifact.', requestId: 'compaction-' + tag });
     const id = created.run.id;
     const run = await until(async () => {

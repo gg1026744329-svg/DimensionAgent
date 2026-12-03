@@ -68,7 +68,7 @@ bool should_skip_dir(std::string_view name) {
     return low == ".git" || low == "node_modules" || low == "build" || low == "dist-cache" ||
            low == ".venv" || low == "venv" || low == "__pycache__" || low == "target" ||
            low == ".next" || low == "scratch" || low == "sandbox-snapshots" ||
-           low == "plugin-adaptation" || low == ".dimension-cli-tmp";
+           low == "plugin-adaptation" || low == ".dimension-cli-tmp" || low == ".agent-tools";
 }
 
 std::string read_bytes_file(const fs::path& p) {

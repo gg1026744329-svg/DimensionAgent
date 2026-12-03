@@ -2440,7 +2440,7 @@ html[data-motion="off"] #galAutoBtn.is-active,
   overflow: visible;
   clip-path: inset(-44px -10px 0px -10px);
 }
-.gal-stage.is-group-mode:not(.is-pixel-theater) .gal-face-window { display: none; }
+.gal-stage.is-group-mode .gal-face-window { display: none; }
 body.galgame-active .dimension-toast-host { top: 76px; bottom: auto; }
 
 .gal-jump-latest {

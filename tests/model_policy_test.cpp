@@ -270,7 +270,7 @@ void round_budget_resume(const fs::path& root) {
     callbacks.execute_tool = [&](const auto&, const auto&, auto) { ++reads; return ToolExecution{"Observed", false, {}, {"artifact:fixture"}, "verified inspection"}; };
     callbacks.model = [&](const auto&, const auto&, const auto&, ModelChunk, auto) {
         ++calls;
-        if (resumed) return tool("finish", "task_finish", R"({"summary":"Verified delivery","artifacts":["artifact:fixture"],"verification":"verified inspection"})");
+        if (resumed) return tool("finish", "task_finish", R"({"summary":"Verified delivery","evidenceCallIds":["inspect-96"]})");
         return tool("inspect-" + std::to_string(calls), "inspect");
     };
     RunOptions options; options.max_tool_rounds = 96;

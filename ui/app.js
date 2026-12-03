@@ -1,4 +1,4 @@
-import { apiEffortLevels, arrangeModels, modelChoice } from './model-catalog-view.js';
+import { apiEffortLevels, arrangeModels, effortLevels, modelChoice } from './model-catalog-view.js';
 /*
  * DimensionAgent frontend. Copyright (c) 2026 Lzum1Guce.
  * Existing third-party source notices follow.
@@ -40,15 +40,26 @@ import { ensureRelaySvg, shootRelayArc } from './group-relay-fx.js';
 import { createConversationDrafts } from './experience-drafts.js';
 import { renderRichMessage } from './markdown-lite.js';
 import { createWorkArtifactsDock } from './work-artifacts-dock.js';
+import { createWorkPetCompanion } from './work-pet-companion.js';
 import { createWorkRosterTree } from './work-roster-tree.js';
-import { initAnimeFx } from './anime-fx.js';
+import { initAnimeFx, getWorkTimeSlotGreeting } from './anime-fx.js';
 import { initGalgameStage, syncGalgameContext, syncGalgameStoryState, onGalgameUserMessage, onGalgameStream, onGalgameMessage, onGalgameGroupMessage, onGalgameGroupTyping, notifyGalgameNotice, stripMoodTag, getGalgameCgSnapshot, setGalgameBackgroundUrl } from './galgame-stage.js';
 import { createStoryTheaterV3Controller, STORY_TEMPLATES, extractInnerVoice, rollFateDice, v3Icon } from './story-theater-v3.js';
-import { createPlaygroundController } from './playground-ui.js';
-import { openCliReceptionModal, isCliSelection, formatCliSelectionLabel, cliGearSvg, cliTerminalSvg } from './cli-reception-modal.js';
+import {
+  openCliReceptionModal,
+  isCliSelection,
+  formatCliSelectionLabel,
+  shortModelName,
+  getCachedCliHarnesses,
+  setCachedCliHarnesses,
+  fetchCliHarnesses,
+  cliGearSvg,
+  cliTerminalSvg,
+} from './cli-reception-modal.js';
 
 let syncChatImageDraftFn = () => {};
-let playgroundUi = null;
+let chatSidebarFilter = 'all'; // 'all' | 'bots' | 'groups'
+let workPetCompanion = null;
 
 const groupStreams = createGroupStreams();
 const remoteChatActive = new Set();
@@ -88,6 +99,7 @@ const state = {
   groupMode: 'discuss',
   approvalMode: 'auto',
   workSettings: { approvalMode: 'auto', projectCwd: null },
+  workPersonaBotId: '',
   pendingApprovals: [],
   activeWorkRun: null,
   activeWorkBotId: null,
@@ -217,8 +229,6 @@ window.__dimensionPrompt = opts => openTopLayerDialog(
 ).then(res => (res.confirmed ? res.value : null));
 
 let workRosterTree = null;
-let linuxDesktopApi = null;
-let ensureLinuxDesktopFn = null;
 
 const workDock = createWorkArtifactsDock({
   host: $('workDock'),
@@ -227,15 +237,7 @@ const workDock = createWorkArtifactsDock({
   onCheckpointRestored: runId => workSession?.reloadArtifacts?.(runId),
   onManualRefresh: runId => workSession?.reloadArtifacts?.(runId),
   onPickProjectCwd: () => pickWorkCwd(),
-  onOpenDesktopEmbed: async (container, opts = {}) => {
-    if (!ensureLinuxDesktopFn) return;
-    const mod = await ensureLinuxDesktopFn();
-    linuxDesktopApi = mod;
-    await mod?.attachEmbedded?.(container, opts);
-  },
-  onDetachDesktopEmbed: () => {
-    linuxDesktopApi?.detachEmbedded?.();
-  },
+  getCurrentRunId: () => workSession?.currentRunId?.() || '',
   onQuoteBrowserContext: ctx => {
     const input = $('composerInput');
     if (!input || !ctx?.url) return;
@@ -295,6 +297,7 @@ const sidebarActivity = createSidebarState({
   },
 });
 
+const newPetScope = () => 'new:' + (state.activeGroupId || state.botId || state.workPersonaBotId || 'work');
 const workSession = createWorkSessionUi({
   api,
   getTranscript: () => $('transcript'),
@@ -310,7 +313,10 @@ const workSession = createWorkSessionUi({
   onBusy: (busy, runId, botId) => {
     state.activeWorkRun = runId || null; state.activeWorkBotId = botId || null;
     if ($('workStopBtn')) $('workStopBtn').hidden = !busy;
-    if (isWorkShell()) setPending(busy);
+    if (isWorkShell()) {
+      setPending(busy);
+      syncWorkComposerControls();
+    }
   },
   onApproval: (botId) => { state.activeWorkBotId = botId; refreshWorkPending(); },
   onDiscuss: (text, quote) => { if (quote) setGroupQuote(quote); return sendGroup(text, { mode: 'discuss' }); },
@@ -318,10 +324,16 @@ const workSession = createWorkSessionUi({
   onChange: () => {
     void sidebarActivity.refresh();
     void workRosterTree?.refresh();
+    if (isWorkShell() && isDrawerVisiblyOpen()) void renderWorkDrawer({ loadKanban: true });
   },
-  onThreadChanged: () => {
+  onThreadChanged: (change) => {
+    const activeRunId = workSession.currentRunId();
+    if (change?.created && activeRunId) workPetCompanion?.migrateReview?.(newPetScope(), activeRunId);
+    workDock?.setActiveRunId?.(activeRunId);
+    workPetCompanion?.setRunId?.(activeRunId);
     workRosterTree?.render();
-    void workRosterTree?.refresh();
+    if (activeRunId) void workRosterTree?.refresh();
+    if (isWorkShell() && isDrawerVisiblyOpen()) void renderWorkDrawer({ loadKanban: true });
   },
 });
 
@@ -350,17 +362,8 @@ workRosterTree = createWorkRosterTree({
     void sidebarActivity.refresh();
   },
   onSelectThread: async ({ kind, id, runId }) => {
+    if (kind === 'group') return;
     if (!isWorkShell()) setShellMode('work', { restoreSelection: false });
-    if (kind === 'group') {
-      if (state.activeGroupId === id) {
-        await workSession.reveal(runId);
-        workRosterTree?.render();
-        return;
-      }
-      state.pendingGroupWorkFocus = { groupId: id, runId };
-      await openGroup(id, { keepNotice: true });
-      return;
-    }
     if (!state.activeGroupId && state.botId === id && state.soloWork) {
       await workSession.reveal(runId);
       workRosterTree?.render();
@@ -370,25 +373,19 @@ workRosterTree = createWorkRosterTree({
     await activateBot(id);
   },
   onNewThread: async ({ kind, id, projectCwd }) => {
+    if (kind === 'group') return;
     if (!isWorkShell()) setShellMode('work', { restoreSelection: false });
     if (kind === 'bot' && typeof projectCwd === 'string' && projectCwd && projectCwd !== (state.workSettings?.projectCwd || '')) {
       try {
         const res = await api('/api/dimension/work/pick-cwd', { method: 'POST', body: JSON.stringify({ botId: id, path: projectCwd }) });
-        if (res?.settings && state.botId === id) state.workSettings = res.settings;
+        if (res?.settings && state.botId === id) mergeWorkSettings(res.settings);
       } catch {}
-    }
-    if (kind === 'group') {
-      if (state.activeGroupId === id) {
-        workSession.startNewThread();
-        workRosterTree?.render();
-        return;
-      }
-      state.pendingGroupWorkFocus = { groupId: id, newThread: true };
-      await openGroup(id, { keepNotice: true });
-      return;
     }
     if (!state.activeGroupId && state.botId === id && state.soloWork) {
       workSession.startNewThread();
+      workDock?.setActiveRunId?.('');
+      workPetCompanion?.setRunId?.('');
+      workPetCompanion?.renderPets?.();
       workRosterTree?.render();
       return;
     }
@@ -429,8 +426,45 @@ function showConversationWelcome() {
   if (hasConversation()) return;
   state.soloWork = false;
   const transcript = $('transcript');
-  if (transcript) transcript.innerHTML = '<div class="conversation-welcome"><img src="/dimension-ui/startup-wordmark.png?v=673d8762a6" alt="DimensionAgent"><p>在左侧点亮一枚伙伴印章，或推开茶会圆桌的门扉 ✦</p></div>';
+  if (transcript) {
+    if (isWorkShell()) {
+      const greeting = getWorkTimeSlotGreeting(new Date());
+      transcript.innerHTML = `<div class="conversation-welcome is-work-solo"><h2 class="welcome-solo-greeting">${escapeHtml(greeting)}</h2></div>`;
+    } else {
+      transcript.innerHTML = '<div class="conversation-welcome"><img src="/dimension-ui/startup-wordmark.png?v=673d8762a6" alt="DimensionAgent"><p>在左侧点亮一枚伙伴印章，或推开茶会圆桌的门扉 ✦</p></div>';
+      if (!knownBots().length) {
+        transcript.querySelector('.conversation-welcome')?.insertAdjacentHTML('beforeend', welcomeOnboardingMarkup());
+        transcript.querySelector('.welcome-onboarding')?.addEventListener('click', onWelcomeAction);
+      }
+    }
+  }
   syncConversationChrome(); setPending(false);
+}
+
+// 首次启动（还没有任何伙伴）时的三步上手引导
+const WELCOME_STEPS = [
+  ['接入模型', '填写 API Key，或连接本机已登录的 Code CLI（Claude Code、Codex、Gemini CLI 等）。', [['models', '配置模型与 API'], ['cli', '连接本机 CLI']]],
+  ['创建第一个伙伴', '取个名字、选个头像，写几句人设就能开始聊天。', [['bot', '新建伙伴']]],
+  ['试一个任务', '切到 Work 模式，把一件具体的事交给伙伴，看 TA 规划、执行并交付成果。', [['work', '进入 Work 模式']]],
+];
+
+function welcomeOnboardingMarkup() {
+  const steps = WELCOME_STEPS.map(([title, desc, actions], index) => `
+    <li class="welcome-step">
+      <span class="welcome-step-num" aria-hidden="true">${index + 1}</span>
+      <div class="welcome-step-text"><strong>${escapeHtml(title)}</strong><span>${escapeHtml(desc)}</span></div>
+      <div class="welcome-step-actions">${actions.map(([act, label], i) => `<button type="button" class="${i === 0 ? 'is-primary' : ''}" data-welcome-act="${act}">${escapeHtml(label)}</button>`).join('')}</div>
+    </li>`).join('');
+  return `<section class="welcome-onboarding" aria-labelledby="welcomeOnboardingTitle"><h2 id="welcomeOnboardingTitle">三步开始</h2><ol>${steps}</ol></section>`;
+}
+
+function onWelcomeAction(event) {
+  const act = event.target.closest('[data-welcome-act]')?.dataset.welcomeAct;
+  if (!act) return;
+  if (act === 'models') $('sharedWorkModelsBtn')?.click();
+  else if (act === 'cli') $('sharedStudioWorkstationsBtn')?.click();
+  else if (act === 'bot') openCreateBot();
+  else if (act === 'work') setShellMode('work');
 }
 
 function workBadgeMarkup(id) {
@@ -889,12 +923,15 @@ function placeModelMenu() {
   const gap = 8;
   const rect = btn.getBoundingClientRect();
   const triggerWidth = Math.round(rect.width);
-  const width = Math.max(triggerWidth, 280);
-  menu.style.width = `${Math.min(Math.max(width, 280), Math.max(triggerWidth, 320))}px`;
-  menu.style.maxWidth = `${Math.max(triggerWidth, 320)}px`;
+  const availW = Math.max(220, window.innerWidth - 16);
+  const minW = Math.min(isWorkShell() ? 296 : 312, availW);
+  const maxW = isWorkShell() ? Math.min(344, availW) : Math.min(Math.max(triggerWidth, 312), availW);
+  const width = Math.min(Math.max(triggerWidth, minW), maxW);
+  menu.style.width = `${width}px`;
+  menu.style.maxWidth = `${maxW}px`;
   const menuHeight = menu.offsetHeight;
-  const menuWidth = menu.offsetWidth || 300;
-  let left = rect.left;
+  const menuWidth = menu.offsetWidth || width;
+  let left = isWorkShell() ? (rect.right - menuWidth) : rect.left;
   let top = rect.top - gap - menuHeight;
   if (top < 8) top = rect.bottom + gap;
   const maxLeft = Math.max(8, window.innerWidth - menuWidth - 8);
@@ -910,11 +947,15 @@ function openModelMenu() {
   const btn = $('modelTrigger');
   if (!menu || !btn) return;
   closeReviewMenu();
+  closeWorkPlusMenu();
+  closeWorkEngineBar();
+  closeWorkPersonaMenu();
   closeBotContextMenu();
   renderModels();
   menu.hidden = false;
   btn.setAttribute('aria-expanded', 'true');
   placeModelMenu();
+  requestAnimationFrame(placeModelMenu);
 }
 
 function toggleModelMenu() {
@@ -922,27 +963,761 @@ function toggleModelMenu() {
   else openModelMenu();
 }
 
+function formatReasoningEffortLabel(raw) {
+  const map = { low: 'Low', medium: 'Medium', high: 'High', max: 'Max', xhigh: 'Max' };
+  const key = String(raw || '').trim().toLowerCase();
+  return map[key] || '';
+}
+
+const WORK_EFFORT_4 = Object.freeze([
+  { id: 'low', label: 'Low' },
+  { id: 'medium', label: 'Medium' },
+  { id: 'high', label: 'High' },
+  { id: 'max', label: 'Max' },
+]);
+
+const WORK_EFFORT_3 = Object.freeze([
+  { id: 'low', label: 'Low' },
+  { id: 'medium', label: 'Medium' },
+  { id: 'high', label: 'High' },
+]);
+
+const WORK_EFFORT_RANK = Object.freeze({ low: 0, medium: 1, high: 2, max: 3 });
+const WORK_EFFORT_MEMORY_KEY = 'dimension.workEffortMemory.v1';
+
+function loadWorkEffortMemory() {
+  try {
+    const raw = localStorage.getItem(WORK_EFFORT_MEMORY_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' ? { ...parsed } : {};
+  } catch {
+    return {};
+  }
+}
+
+const workEffortMemory = loadWorkEffortMemory();
+
+function workEffortMemKey(engineId, modelId) {
+  const eng = String(engineId || 'builtin').trim().toLowerCase() || 'builtin';
+  const mod = String(modelId || '').trim().toLowerCase() || '__default__';
+  return `${eng}::${mod}`;
+}
+
+function readWorkEffortMemory(engineId, modelId) {
+  const key = workEffortMemKey(engineId, modelId);
+  return Object.prototype.hasOwnProperty.call(workEffortMemory, key)
+    ? String(workEffortMemory[key] || '')
+    : '';
+}
+
+function writeWorkEffortMemory(engineId, modelId, level) {
+  const key = workEffortMemKey(engineId, modelId);
+  const raw = String(level || '').trim().toLowerCase();
+  const clean = raw === 'xhigh' ? 'max' : raw;
+  if (!clean) delete workEffortMemory[key];
+  else workEffortMemory[key] = clean;
+  try { localStorage.setItem(WORK_EFFORT_MEMORY_KEY, JSON.stringify(workEffortMemory)); } catch {}
+}
+
+function makeUnsupportedEffortProfile(note = '当前模型自动控制') {
+  return { supported: false, options: [], defaultLevel: '', note };
+}
+
+function makeSupportedEffortProfile(options, defaultLevel) {
+  return { supported: true, options, defaultLevel, note: '' };
+}
+
+function resolveModelFamilyEffortProfile(modelId) {
+  const raw = String(modelId || '').trim();
+  if (!raw) return null;
+  const m = raw.toLowerCase();
+
+  // OpenAI 非思考 / chat-latest 系列
+  if (/(?:^|[/:_-])(?:gpt-4(?:[.\-_]|o|$)|gpt-3\.5|gpt-5-chat-latest|chatgpt-4o)/i.test(m) && !/thinking|reasoner/i.test(m)) {
+    return makeUnsupportedEffortProfile();
+  }
+  // OpenAI 推理系列（gpt-5*, o1*, o3*, o4*, codex*）或 apiEffortLevels 命中
+  if (
+    apiEffortLevels(raw).length > 0
+    || (/(?:^|[/:_-])(?:gpt-5(?:[.\-_]|$)|o[134](?:[.\-_]|$)|codex)/i.test(m) && !/chat-latest/i.test(m))
+  ) {
+    const def = /(?:^|[/:_-])mini(?:$|[/:_-])|-mini|nano/i.test(m) ? 'medium' : 'high';
+    return makeSupportedEffortProfile(WORK_EFFORT_4, def);
+  }
+
+  // Anthropic Claude 4 / 4.5 / 3.7 系列
+  if (/claude/i.test(m)) {
+    if (/claude[-_. ]?(?:3[.-]5|3[.-]0|3-(?:opus|sonnet|haiku)|2\b)/i.test(m) && !/thinking/i.test(m)) {
+      return makeUnsupportedEffortProfile();
+    }
+    const def = /haiku/i.test(m) ? 'medium' : 'high';
+    return makeSupportedEffortProfile(WORK_EFFORT_4, def);
+  }
+
+  // Google Gemini 2.5 / 3 系列
+  if (/gemini/i.test(m)) {
+    if (/gemini[-_. ]?(?:1\.0|1\.5|2\.0-flash(?!-thinking)|2\.0-flash-lite)/i.test(m) && !/thinking/i.test(m)) {
+      return makeUnsupportedEffortProfile();
+    }
+    if (/gemini[-_. ]?(?:2\.5|3(?:[.\-_]|$))|thinking|gemini[-_. ]?(?:pro|flash)/i.test(m)) {
+      const def = (/flash|lite/i.test(m) && !/pro/i.test(m)) ? 'medium' : 'high';
+      return makeSupportedEffortProfile(WORK_EFFORT_3, def);
+    }
+    return makeUnsupportedEffortProfile();
+  }
+
+  // DeepSeek 系列：思考型号 3 档默认 high；非思考快速型号自动控制
+  if (/deepseek/i.test(m)) {
+    if (/(?:reasoner|thinking|(?:^|[/:_-])r1(?:$|[/:_-])|v4[-_. ]?pro)/i.test(m)) {
+      return makeSupportedEffortProfile(WORK_EFFORT_3, 'high');
+    }
+    return makeUnsupportedEffortProfile();
+  }
+
+  // Kimi / Moonshot 系列
+  if (/kimi|moonshot/i.test(m)) {
+    if (/(?:k2[-_. ]?thinking|kimi-for-coding|k3(?:[.\-_]|$)|k2[.-]5(?:[.\-_]|$)|thinking)/i.test(m)) {
+      return makeSupportedEffortProfile(WORK_EFFORT_3, 'high');
+    }
+    return makeUnsupportedEffortProfile();
+  }
+
+  // Qwen3 / QwQ 推理型号默认 medium；轻量非思考型号不支持手动档位
+  if (/qwen|qwq/i.test(m)) {
+    if (/(?:flash|turbo|lite|mini|instruct|qwen2\.5|qwen2-|qwen-1\.5)/i.test(m) && !/(?:thinking|qwq)/i.test(m)) {
+      return makeUnsupportedEffortProfile();
+    }
+    if (/(?:qwq|qwen3|thinking|qwen-max)/i.test(m)) {
+      return makeSupportedEffortProfile(WORK_EFFORT_3, 'medium');
+    }
+    return makeUnsupportedEffortProfile();
+  }
+
+  // 其余通用显式思考型号（如 glm-z1 / glm-4.5 / glm-5 / grok-4 / grok-3-mini / *-thinking）
+  if (/(?:thinking|reasoner|glm-z1|glm-4\.5|glm-5|grok-4|grok-3-mini)/i.test(m) && !/(?:flash|lite|air)/i.test(m)) {
+    return makeSupportedEffortProfile(WORK_EFFORT_3, 'medium');
+  }
+
+  return null;
+}
+
+function resolveWorkEffortProfile(engineId, modelId = '') {
+  const eng = String(engineId || 'builtin').trim().toLowerCase() || 'builtin';
+  const mod = String(modelId || '').trim();
+  const modLower = mod.toLowerCase();
+  const familyProfile = resolveModelFamilyEffortProfile(mod);
+
+  if (eng === 'builtin') {
+    return familyProfile || makeUnsupportedEffortProfile();
+  }
+
+  if (eng === 'codex') {
+    if (familyProfile && !familyProfile.supported) return familyProfile;
+    const def = /(?:^|[/:_-])mini(?:$|[/:_-])|-mini|nano/i.test(modLower) ? 'medium' : 'high';
+    return makeSupportedEffortProfile(WORK_EFFORT_4, def);
+  }
+
+  if (eng === 'claude-code') {
+    if (familyProfile && !familyProfile.supported) return familyProfile;
+    const def = /haiku/i.test(modLower) ? 'medium' : 'high';
+    return makeSupportedEffortProfile(WORK_EFFORT_4, def);
+  }
+
+  if (eng === 'antigravity') {
+    if (familyProfile) return familyProfile;
+    return makeSupportedEffortProfile(WORK_EFFORT_4, 'high');
+  }
+
+  if (eng === 'gemini-cli') {
+    if (familyProfile) return familyProfile;
+    const def = (/flash|lite/i.test(modLower) && !/pro/i.test(modLower)) ? 'medium' : 'high';
+    return makeSupportedEffortProfile(WORK_EFFORT_3, def);
+  }
+
+  if (eng === 'deepseek-harness') {
+    if (!mod) return makeSupportedEffortProfile(WORK_EFFORT_3, 'high');
+    if (familyProfile) return familyProfile;
+    return makeUnsupportedEffortProfile();
+  }
+
+  if (eng === 'kimi-code') {
+    if (!mod) return makeSupportedEffortProfile(WORK_EFFORT_3, 'high');
+    if (familyProfile) return familyProfile;
+    return makeUnsupportedEffortProfile();
+  }
+
+  if (eng === 'qwen-code') {
+    if (!mod) return makeSupportedEffortProfile(WORK_EFFORT_3, 'medium');
+    if (familyProfile) return familyProfile;
+    return makeUnsupportedEffortProfile();
+  }
+
+  if (eng === 'hermes' || eng === 'opencode') {
+    if (familyProfile) return familyProfile;
+    return makeSupportedEffortProfile(WORK_EFFORT_3, 'medium');
+  }
+
+  if (familyProfile) return familyProfile;
+  const catalogLevels = effortLevels(eng).filter(Boolean);
+  if (catalogLevels.length) {
+    const hasMax = catalogLevels.includes('max') || catalogLevels.includes('xhigh');
+    return makeSupportedEffortProfile(hasMax ? WORK_EFFORT_4 : WORK_EFFORT_3, 'medium');
+  }
+  return makeUnsupportedEffortProfile();
+}
+
+function normalizeWorkEffortForProfile(rawEffort, profile, { fallbackToDefault = true } = {}) {
+  if (!profile || !profile.supported || !Array.isArray(profile.options) || !profile.options.length) {
+    return '';
+  }
+  const allowed = profile.options.map((o) => o.id);
+  let norm = String(rawEffort || '').trim().toLowerCase();
+  if (norm === 'xhigh') norm = 'max';
+  if (!norm) {
+    return fallbackToDefault ? (profile.defaultLevel || allowed[0] || '') : '';
+  }
+  if (allowed.includes(norm)) return norm;
+  const targetRank = Object.prototype.hasOwnProperty.call(WORK_EFFORT_RANK, norm)
+    ? WORK_EFFORT_RANK[norm]
+    : (WORK_EFFORT_RANK[profile.defaultLevel] ?? 1);
+  let bestId = allowed[0];
+  let bestDist = Infinity;
+  for (const id of allowed) {
+    const r = Object.prototype.hasOwnProperty.call(WORK_EFFORT_RANK, id) ? WORK_EFFORT_RANK[id] : 1;
+    const dist = Math.abs(r - targetRank);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestId = id;
+    }
+  }
+  return bestId;
+}
+
+function resolvePreferredWorkEffort(engineId, modelId, storedEffort = '') {
+  const profile = resolveWorkEffortProfile(engineId, modelId);
+  if (!profile.supported) return { effort: '', profile };
+  const remembered = readWorkEffortMemory(engineId, modelId);
+  const candidate = remembered || storedEffort || '';
+  const effort = normalizeWorkEffortForProfile(candidate, profile, { fallbackToDefault: true });
+  return { effort, profile };
+}
+
+const WORK_ENGINE_ORDER = [
+  'claude-code',
+  'codex',
+  'kimi-code',
+  'deepseek-harness',
+  'hermes',
+  'qwen-code',
+  'gemini-cli',
+  'opencode',
+  'antigravity',
+];
+
+const WORK_CLI_MODEL_META = {
+  'kimi-code': {
+    vendorRe: /kimi|moonshot/i,
+    defaultModel: 'kimi-for-coding',
+    fallbackModels: ['kimi-for-coding', 'kimi-k2.5', 'kimi-k2-thinking'],
+  },
+  'claude-code': {
+    vendorRe: /claude|anthropic/i,
+    defaultModel: 'claude-sonnet-4-5',
+    fallbackModels: ['claude-sonnet-4-5', 'claude-opus-4-1', 'claude-haiku-4-5'],
+  },
+  codex: {
+    vendorRe: /codex|gpt-5|gpt-4|o[134]/i,
+    defaultModel: 'gpt-5.2-codex',
+    fallbackModels: ['gpt-5.2-codex', 'gpt-5.1-codex', 'gpt-5-codex', 'o3'],
+  },
+  'gemini-cli': {
+    vendorRe: /gemini/i,
+    defaultModel: 'gemini-2.5-pro',
+    fallbackModels: ['gemini-2.5-pro', 'gemini-2.5-flash'],
+  },
+  'qwen-code': {
+    vendorRe: /qwen/i,
+    defaultModel: 'qwen3-coder-plus',
+    fallbackModels: ['qwen3-coder-plus', 'qwen3-max', 'qwen-plus'],
+  },
+  'deepseek-harness': {
+    vendorRe: /deepseek/i,
+    defaultModel: 'deepseek-reasoner',
+    fallbackModels: ['deepseek-reasoner', 'deepseek-chat'],
+  },
+  hermes: {
+    vendorRe: null,
+    defaultModel: '',
+    fallbackModels: [],
+  },
+  opencode: {
+    vendorRe: null,
+    defaultModel: '',
+    fallbackModels: [],
+  },
+  antigravity: {
+    vendorRe: null,
+    defaultModel: 'gemini-2.5-pro',
+    fallbackModels: ['gemini-2.5-pro', 'claude-sonnet-4-5', 'gpt-5.2'],
+  },
+};
+
+function mergeWorkSettings(nextSettings) {
+  if (!nextSettings || typeof nextSettings !== 'object') return;
+  const prevHarnesses = Array.isArray(state.workSettings?.harnesses) ? state.workSettings.harnesses : [];
+  const nextHarnesses = Array.isArray(nextSettings.harnesses) && nextSettings.harnesses.length
+    ? nextSettings.harnesses
+    : (Array.isArray(nextSettings.cliHarnesses) && nextSettings.cliHarnesses.length
+      ? nextSettings.cliHarnesses
+      : (prevHarnesses.length ? prevHarnesses : getCachedCliHarnesses()));
+  if (nextHarnesses.length) setCachedCliHarnesses(nextHarnesses);
+  state.workSettings = {
+    ...(state.workSettings || {}),
+    ...nextSettings,
+    ...(nextHarnesses.length ? { harnesses: nextHarnesses } : {}),
+  };
+}
+
+function getWorkHarnesses() {
+  const ws = state.workSettings || {};
+  if (Array.isArray(ws.harnesses) && ws.harnesses.length) return ws.harnesses;
+  if (Array.isArray(ws.cliHarnesses) && ws.cliHarnesses.length) return ws.cliHarnesses;
+  return getCachedCliHarnesses();
+}
+
+function getInstalledWorkHarnesses() {
+  const all = getWorkHarnesses().filter((h) => h && (h.hostInstalled || h.installed));
+  const rank = (id) => {
+    const idx = WORK_ENGINE_ORDER.indexOf(id);
+    return idx >= 0 ? idx : 999;
+  };
+  return [...all].sort((a, b) => rank(a.id) - rank(b.id));
+}
+
+function getWorkCliConfig(engineId) {
+  const map = state.workSettings?.cliEngineConfigs;
+  const specific = map && typeof map === 'object' && map[engineId] && typeof map[engineId] === 'object'
+    ? map[engineId]
+    : {};
+  return {
+    modelSource: String(specific.modelSource || ''),
+    providerId: String(specific.providerId || ''),
+    model: String(specific.model || ''),
+    reasoningEffort: String(specific.reasoningEffort || ''),
+  };
+}
+
+function resolveActiveWorkEngine() {
+  const ws = state.workSettings || {};
+  const raw = String(ws.cliEngine || 'auto').trim() || 'auto';
+  if (raw === 'builtin') return 'builtin';
+  const allKnown = getWorkHarnesses();
+  const installed = getInstalledWorkHarnesses();
+  if (raw !== 'auto') {
+    if (installed.some((h) => h.id === raw)) return raw;
+    // Before harnesses finish loading, keep recognized id temporarily; once loaded,
+    // never show a missing CLI on the right while the left engine bar falls back to builtin.
+    if (!allKnown.length && WORK_CLIENT_LABELS[raw]) return raw;
+  }
+  if (installed.length > 0) return installed[0].id;
+  return 'builtin';
+}
+
+function collectWorkModelsForEngine(engineId) {
+  if (engineId === 'builtin') {
+    const choices = modelChoices();
+    const provCount = new Set(choices.map((r) => r.providerId)).size;
+    return choices.map((row) => ({
+      key: `api:${row.providerId}:${row.model}`,
+      engineId: 'builtin',
+      modelSource: 'api',
+      providerId: row.providerId,
+      model: row.model,
+      label: shortModelName(row.model) || row.model,
+      sub: provCount > 1 ? row.providerId : '',
+      tooltip: `${row.providerId} / ${row.model}`,
+    }));
+  }
+
+  const harness = getWorkHarnesses().find((h) => h && h.id === engineId) || null;
+  const meta = WORK_CLI_MODEL_META[engineId] || { vendorRe: null, defaultModel: '', fallbackModels: [] };
+  const items = [];
+  const seen = new Set();
+  const pushItem = (entry) => {
+    const k = `${entry.modelSource}:${entry.providerId}:${entry.model}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    items.push({ ...entry, key: k, engineId });
+  };
+
+  // 1. Native default model + probed nativeModelGroups from this CLI
+  const defModel = String(harness?.nativeDefaultModel || '').trim();
+  const groups = Array.isArray(harness?.nativeModelGroups) ? harness.nativeModelGroups : [];
+  let hasDefInGroups = false;
+  for (const grp of groups) {
+    const provArg = String(grp?.providerArg || '').trim();
+    const grpTitle = String(grp?.title || grp?.groupTitle || '').trim();
+    for (const rawM of (grp?.models || [])) {
+      const mid = String(rawM || '').trim();
+      if (!mid) continue;
+      if (defModel && mid === defModel) hasDefInGroups = true;
+      pushItem({
+        modelSource: 'native',
+        providerId: provArg,
+        model: mid,
+        label: shortModelName(mid) || mid,
+        sub: grpTitle && grpTitle !== '原生模型' ? grpTitle : (defModel && mid === defModel ? '默认' : ''),
+        tooltip: `${WORK_CLIENT_LABELS[engineId] || engineId}${provArg ? ` / ${provArg}` : ''} / ${mid}`,
+      });
+    }
+  }
+  if (defModel && !hasDefInGroups) {
+    items.unshift({
+      key: `native::${defModel}`,
+      engineId,
+      modelSource: 'native',
+      providerId: '',
+      model: defModel,
+      label: shortModelName(defModel) || defModel,
+      sub: '默认',
+      tooltip: `${WORK_CLIENT_LABELS[engineId] || engineId} · 默认模型 ${defModel}`,
+    });
+    seen.add(`native::${defModel}`);
+  }
+
+  // 2. CLI-specific native fallback catalog when probe returned no models yet (NEVER mix API models into CLI list)
+  if (!items.length) {
+    for (let i = 0; i < (meta.fallbackModels || []).length; i++) {
+      const fm = meta.fallbackModels[i];
+      pushItem({
+        modelSource: 'native',
+        providerId: '',
+        model: fm,
+        label: shortModelName(fm) || fm,
+        sub: i === 0 ? '默认' : '',
+        tooltip: `${WORK_CLIENT_LABELS[engineId] || engineId} · ${fm}`,
+      });
+    }
+  }
+  if (!items.length) {
+    pushItem({
+      modelSource: 'native',
+      providerId: '',
+      model: '',
+      label: `${WORK_CLIENT_LABELS[engineId] || engineId} 默认原生模型`,
+      sub: '原生订阅',
+      tooltip: `${WORK_CLIENT_LABELS[engineId] || engineId} · 沿用本机原生默认登录模型`,
+      isDefault: true,
+    });
+  }
+  return items;
+}
+
+function resolveWorkActiveModelState(engineId = resolveActiveWorkEngine()) {
+  if (engineId === 'builtin') {
+    const current = currentSelection();
+    const apiSel = (!isCliSelection(current) && current?.model)
+      ? current
+      : (modelChoices()[0] || null);
+    const activeModel = apiSel?.model || '';
+    const storedEffort = (!isCliSelection(current) && current?.model === activeModel && current?.reasoningEffort)
+      ? String(current.reasoningEffort)
+      : '';
+    const { effort, profile } = resolvePreferredWorkEffort('builtin', activeModel, storedEffort);
+    const base = activeModel ? (shortModelName(activeModel) || activeModel) : '选择 API 模型';
+    const effortLabel = (activeModel && profile.supported) ? formatReasoningEffortLabel(effort) : '';
+    return {
+      engineId: 'builtin',
+      modelSource: 'api',
+      providerId: apiSel?.providerId || '',
+      model: activeModel,
+      reasoningEffort: effort,
+      effortProfile: profile,
+      displayLabel: effortLabel ? `${base} ${effortLabel}` : base,
+    };
+  }
+
+  const cfg = getWorkCliConfig(engineId);
+  const harness = getWorkHarnesses().find((h) => h && h.id === engineId) || null;
+  const items = collectWorkModelsForEngine(engineId);
+  // 非 builtin 客户端一律只认原生模型，忽略历史残留的 API 记录（modelSource === 'work' / 'api'）
+  const cfgIsNative = cfg.modelSource !== 'work' && cfg.modelSource !== 'api';
+  const matchedCfg = (cfgIsNative && cfg.model)
+    ? items.find((it) => it.model === cfg.model && (!it.providerId || !cfg.providerId || it.providerId === cfg.providerId))
+    : null;
+  const chosen = matchedCfg
+    || (cfgIsNative && cfg.model && cfg.modelSource === 'native' ? { model: cfg.model, providerId: cfg.providerId, modelSource: 'native' } : null)
+    || items.find((it) => harness?.nativeDefaultModel && it.model === harness.nativeDefaultModel)
+    || items[0]
+    || null;
+  const activeModel = chosen?.isDefault
+    ? ''
+    : (chosen?.model || String(harness?.nativeDefaultModel || WORK_CLI_MODEL_META[engineId]?.defaultModel || ''));
+  const storedEffort = (cfg.reasoningEffort && (!cfg.model || cfg.model === activeModel))
+    ? String(cfg.reasoningEffort)
+    : '';
+  const { effort, profile } = resolvePreferredWorkEffort(engineId, activeModel, storedEffort);
+  const base = activeModel
+    ? (shortModelName(activeModel) || activeModel)
+    : (chosen?.label || `${WORK_CLIENT_LABELS[engineId] || engineId} 默认原生模型`);
+  const effortLabel = profile.supported ? formatReasoningEffortLabel(effort) : '';
+  return {
+    engineId,
+    modelSource: 'native',
+    providerId: chosen?.providerId || '',
+    model: activeModel,
+    reasoningEffort: effort,
+    effortProfile: profile,
+    displayLabel: effortLabel ? `${base} ${effortLabel}` : base,
+  };
+}
+
+async function applyWorkModelChoice(engineId, item, nextEffort = null) {
+  const botId = state.botId;
+  if (!botId) return;
+  const active = resolveWorkActiveModelState(engineId);
+  const nextModel = String(item?.model || '');
+  const profile = resolveWorkEffortProfile(engineId, nextModel);
+  let eff = '';
+  if (nextEffort !== null) {
+    eff = normalizeWorkEffortForProfile(nextEffort, profile, { fallbackToDefault: true });
+    if (profile.supported) writeWorkEffortMemory(engineId, nextModel, eff);
+  } else {
+    const remembered = readWorkEffortMemory(engineId, nextModel);
+    if (remembered) {
+      eff = normalizeWorkEffortForProfile(remembered, profile, { fallbackToDefault: true });
+    } else if (nextModel === active.model && active.reasoningEffort) {
+      eff = normalizeWorkEffortForProfile(active.reasoningEffort, profile, { fallbackToDefault: true });
+    } else {
+      eff = profile.supported ? profile.defaultLevel : '';
+    }
+  }
+
+  if (engineId === 'builtin') {
+    if (!item?.providerId || !item?.model) {
+      await openKeySettings();
+      return;
+    }
+    const sel = { providerId: item.providerId, model: item.model, reasoningEffort: eff };
+    state.conversationModel = sel;
+    if (!state.modelSelection || !isCliSelection(state.modelSelection)) {
+      state.modelSelection = sel;
+    }
+    const ws = state.workSettings || {};
+    if (ws.cliEngine !== 'builtin' || ws.workLead?.mode !== 'api') {
+      state.workSettings = { ...ws, cliEngine: 'builtin', workLead: { mode: 'api', engineId: '', providerId: '', model: '', reasoningEffort: eff } };
+      void api('/api/dimension/work/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({ botId, cliEngine: 'builtin', workLead: { mode: 'api' } }),
+      }).then((res) => {
+        if (res?.settings) mergeWorkSettings(res.settings);
+        syncWorkComposerControls();
+        contextUsageUi?.refresh();
+      }).catch(() => {});
+    }
+    renderModels();
+    syncWorkComposerControls();
+    await switchModel(sel, { syncWorkLead: true });
+    syncWorkComposerControls();
+    contextUsageUi?.refresh();
+    return;
+  }
+
+  const nextSource = 'native';
+  const nextProv = String(item?.providerId || '');
+  const prevCfgs = (state.workSettings?.cliEngineConfigs && typeof state.workSettings.cliEngineConfigs === 'object')
+    ? { ...state.workSettings.cliEngineConfigs }
+    : {};
+  prevCfgs[engineId] = {
+    modelSource: nextSource,
+    providerId: nextProv,
+    model: nextModel,
+    reasoningEffort: eff,
+  };
+  state.workSettings = {
+    ...(state.workSettings || {}),
+    cliEngine: engineId,
+    cliModelSource: nextSource,
+    cliEngineConfigs: prevCfgs,
+  };
+  renderModels();
+  syncWorkComposerControls();
+  try {
+    const data = await api('/api/dimension/work/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        botId,
+        cliEngine: engineId,
+        cliModelSource: nextSource,
+        cliEngineConfig: {
+          engineId,
+          modelSource: nextSource,
+          providerId: nextProv,
+          model: nextModel,
+          reasoningEffort: eff,
+        },
+      }),
+    });
+    if (data?.settings) mergeWorkSettings(data.settings);
+    renderModels();
+    syncWorkComposerControls();
+    workUi?.sync();
+    contextUsageUi?.refresh();
+  } catch (err) {
+    toast(`切换模型失败：${err?.message || err}`);
+  }
+}
+
+async function applyWorkReasoningEffort(engineId, targetLevel) {
+  const active = resolveWorkActiveModelState(engineId);
+  const profile = active.effortProfile || resolveWorkEffortProfile(engineId, active.model);
+  if (!profile.supported) return;
+  const nextEffort = normalizeWorkEffortForProfile(targetLevel, profile, { fallbackToDefault: true });
+  writeWorkEffortMemory(engineId, active.model, nextEffort);
+  if (engineId === 'builtin') {
+    if (!active.providerId || !active.model) {
+      toast('请先选择一个可用 API 模型');
+      return;
+    }
+    const nextSel = { providerId: active.providerId, model: active.model, reasoningEffort: nextEffort };
+    const prevConv = state.conversationModel;
+    const prevModelSel = state.modelSelection;
+    state.conversationModel = nextSel;
+    if (!state.modelSelection || !isCliSelection(state.modelSelection)) {
+      state.modelSelection = nextSel;
+    }
+    renderModels();
+    if (isModelMenuOpen()) placeModelMenu();
+    try {
+      await persistConversationModel(nextSel, true, true);
+      renderModels();
+      syncWorkComposerControls();
+      if (isModelMenuOpen()) placeModelMenu();
+    } catch (err) {
+      state.conversationModel = prevConv;
+      state.modelSelection = prevModelSel;
+      renderModels();
+      if (isModelMenuOpen()) placeModelMenu();
+      toast(`切换推理深度失败：${err?.message || err}`);
+    }
+    return;
+  }
+  await applyWorkModelChoice(
+    engineId,
+    { providerId: active.providerId, model: active.model, modelSource: active.modelSource },
+    nextEffort,
+  );
+  if (isModelMenuOpen()) { renderModels(); placeModelMenu(); }
+}
+
+function renderWorkModelMenu(menu, checkIcon) {
+  const activeEngine = resolveActiveWorkEngine();
+  const active = resolveWorkActiveModelState(activeEngine);
+  const items = collectWorkModelsForEngine(activeEngine);
+  const engineLabel = WORK_CLIENT_LABELS[activeEngine] || activeEngine;
+  const profile = active.effortProfile || resolveWorkEffortProfile(activeEngine, active.model);
+  const normalizedEffort = profile.supported
+    ? normalizeWorkEffortForProfile(active.reasoningEffort, profile, { fallbackToDefault: true })
+    : '';
+
+  menu.classList.remove('is-chat-refined');
+  menu.classList.add('is-work-codex');
+  menu.dataset.activeEngine = activeEngine;
+
+  const headActionHtml = activeEngine === 'builtin'
+    ? `<button type="button" class="codex-model-head-btn" data-work-model-action="keys">配置密钥</button>`
+    : `<button type="button" class="codex-model-head-btn" data-work-model-action="refresh-cli" title="重新探测该 CLI 可用模型">刷新</button>`;
+
+  const listHtml = items.length
+    ? items.map((item, idx) => {
+        const isSelected = activeEngine === 'builtin'
+          ? (active.providerId === item.providerId && active.model === item.model)
+          : (item.isDefault
+              ? !active.model
+              : (active.model === item.model && (!item.providerId || !active.providerId || active.providerId === item.providerId)));
+        return `<button type="button" class="codex-model-opt${isSelected ? ' is-active' : ''}" role="option" aria-selected="${isSelected}" data-work-model-idx="${idx}" title="${escapeHtml(item.tooltip || item.label)}">
+          <span class="codex-model-opt-name">${escapeHtml(item.label)}</span>
+          ${item.sub ? `<span class="codex-model-opt-sub">${escapeHtml(item.sub)}</span>` : ''}
+          ${checkIcon}
+        </button>`;
+      }).join('')
+    : `<div class="codex-model-empty">
+        <p>暂未配置可用的内置 API 模型</p>
+        <button type="button" class="codex-model-empty-btn" data-work-model-action="keys">添加 API 密钥</button>
+      </div>`;
+
+  const effortFooterHtml = profile.supported && profile.options.length
+    ? `<div class="codex-effort-footer">
+        <span class="codex-effort-label">推理深度</span>
+        <div class="codex-effort-seg" role="radiogroup" aria-label="推理深度" style="--effort-cols: ${profile.options.length}">${profile.options.map((opt) => {
+          const on = normalizedEffort === opt.id;
+          return `<button type="button" class="codex-effort-btn${on ? ' is-active' : ''}" role="radio" aria-checked="${on}" data-work-effort="${opt.id}">${opt.label}</button>`;
+        }).join('')}</div>
+      </div>`
+    : `<div class="codex-effort-footer is-auto">
+        <span class="codex-effort-label">推理深度</span>
+        <span class="codex-effort-auto-note">${escapeHtml(profile.note || '当前模型自动控制')}</span>
+      </div>`;
+
+  const headTitle = activeEngine === 'builtin'
+    ? `${engineLabel} · API 模型`
+    : `${engineLabel} · 原生模型`;
+
+  menu.innerHTML = `
+    <div class="codex-model-head">
+      <span class="codex-model-head-title">${escapeHtml(headTitle)}</span>
+      ${headActionHtml}
+    </div>
+    <div class="codex-model-list thin-scroll">${listHtml}</div>
+    ${effortFooterHtml}
+  `;
+
+  menu._workModelItems = items;
+  menu._workModelEngine = activeEngine;
+}
+
 function renderModels() {
   const trigger = $('modelTrigger');
   const nameEl = $('modelTriggerName');
   const menu = $('modelMenu');
+  const checkIcon = `<svg class="model-option-check" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false"><path d="M3.2 8.2 6.35 11.2 12.8 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+  if (isWorkShell()) {
+    const activeEngine = resolveActiveWorkEngine();
+    const active = resolveWorkActiveModelState(activeEngine);
+    if (nameEl) nameEl.textContent = active.displayLabel || '选择模型';
+    if (trigger) {
+      trigger.dataset.activeEngine = activeEngine;
+      trigger.setAttribute('aria-label', `选择模型（${WORK_CLIENT_LABELS[activeEngine] || activeEngine}），当前：${active.displayLabel}`);
+    }
+    if (menu) renderWorkModelMenu(menu, checkIcon);
+    return;
+  }
+
   const current = currentSelection();
   const isCli = isCliSelection(current);
-  const currentLabel = isCli ? formatCliSelectionLabel(current) : (current?.model || '');
+  const effortTag = !isCli ? formatReasoningEffortLabel(current?.reasoningEffort) : '';
+  const currentLabel = isCli
+    ? formatCliSelectionLabel(current)
+    : (current?.model ? `${current.model}${effortTag ? ` ${effortTag}` : ''}` : '');
   if (nameEl) nameEl.textContent = currentLabel || '选择模型';
   if (trigger) {
+    delete trigger.dataset.activeEngine;
     trigger.setAttribute('aria-label', currentLabel ? `选择模型，当前：${currentLabel}` : '选择模型');
   }
   if (!menu) return;
-  const keyIcon = `<svg class="model-menu-key-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false"><circle cx="5.25" cy="8" r="2.55" stroke="currentColor" stroke-width="1.5"/><path d="M7.7 8h5.35v2.15M11.15 8v2.15" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-  const checkIcon = `<svg class="model-option-check" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false"><path d="M3.2 8.2 6.35 11.2 12.8 4.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  menu.classList.remove('is-work-codex');
+  menu.classList.add('is-chat-refined');
+  delete menu.dataset.activeEngine;
+  const keyIcon = `<svg class="model-menu-key-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false"><circle cx="5.25" cy="8" r="2.55" stroke="currentColor" stroke-width="1.5"/><path d="M7.7 8h5.35v2.15M11.15 8v2.15" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  const chevronIcon = `<svg class="chat-model-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 3.75 4.25 4.25L6 12.25"/></svg>`;
   const cliSub = isCli ? formatCliSelectionLabel(current) : '选用本机 Code CLI 模型';
   const cliRowHtml = `
     <div class="model-menu-cli-row${isCli ? ' is-active' : ''}">
       <button type="button" class="model-menu-cli-main" id="modelMenuCliBtn" data-action="cli-reception">
-        ${cliTerminalSvg(16)}
+        <span class="model-menu-cli-badge">${cliTerminalSvg(15)}</span>
         <span class="model-menu-cli-copy">
-          <span class="model-menu-cli-title">本机 CLI 接待</span>
+          <span class="model-menu-cli-title">本机 CLI 模型</span>
           <span class="model-menu-cli-sub">${escapeHtml(cliSub)}</span>
         </span>
         ${isCli ? checkIcon : ''}
@@ -950,22 +1725,49 @@ function renderModels() {
       <button type="button" class="model-menu-cli-gear" id="modelMenuCliSettingsBtn" data-action="cli-reception-settings" title="打开本机 CLI 设置并查看可使用模型">${cliGearSvg(12)}<span>设置</span></button>
     </div>`;
   const choices = modelChoices();
-  menu.innerHTML = `<button type="button" class="model-menu-key" id="modelMenuKeyBtn">${keyIcon}<span class="model-menu-key-text">添加或更改密钥</span></button>${cliRowHtml}<div class="model-menu-sep" role="separator"></div>`;
+  const provCount = new Set(choices.map((r) => r.providerId)).size;
+  menu.innerHTML = `
+    <div class="chat-model-top">
+      <button type="button" class="model-menu-key" id="modelMenuKeyBtn">${keyIcon}<span class="model-menu-key-text">添加或更改密钥</span>${chevronIcon}</button>
+      ${cliRowHtml}
+    </div>
+    <div class="chat-model-section-head">
+      <span class="chat-model-section-title">可用模型</span>
+      ${choices.length ? `<span class="chat-model-section-count">${choices.length}</span>` : ''}
+    </div>
+    <div class="chat-model-list thin-scroll" id="chatModelList"></div>
+  `;
+  const listEl = menu.querySelector('#chatModelList');
+  if (!choices.length && listEl) {
+    listEl.innerHTML = '<div class="chat-model-empty">暂未配置 API 模型，可点击上方添加密钥</div>';
+  }
   for (const row of choices) {
     const selected = !isCli && current?.providerId === row.providerId && current?.model === row.model;
+    const levels = apiEffortLevels(row.model);
+    const subParts = [];
+    if (provCount > 1 && row.providerId) subParts.push(row.providerId);
+    if (selected && effortTag) subParts.push(effortTag);
+    const subText = subParts.join(' · ');
     const option = document.createElement('button');
     option.type = 'button';
     option.className = 'model-option' + (selected ? ' is-active' : '');
     option.setAttribute('role', 'option');
     option.setAttribute('aria-selected', String(Boolean(selected)));
     option.dataset.value = row.providerId + '\t' + row.model;
-    option.innerHTML = '<span class="model-option-name"></span>' + checkIcon;
-    option.firstChild.textContent = row.label;
-    menu.append(modelChoice(option, {id:row.model, scope:JSON.stringify(['api',row.providerId]), selected,
-      levels:apiEffortLevels(row.model), effort:selected ? current.reasoningEffort : '',
-      apply:effort => { closeModelMenu(); return switchModel({providerId:row.providerId,model:row.model,reasoningEffort:effort},{syncWorkLead:isCli}); }}));
+    option.title = `${row.providerId} / ${row.model}`;
+    option.innerHTML = `<span class="model-option-name"></span>${subText ? `<span class="model-option-sub">${escapeHtml(subText)}</span>` : ''}${checkIcon}`;
+    option.firstChild.textContent = row.model || row.label;
+    (listEl || menu).append(modelChoice(option, {id:row.model, scope:JSON.stringify(['api',row.providerId]), selected,
+      levels, effort:selected ? current.reasoningEffort : '',
+      apply:effort => { closeModelMenu(); return switchModel({providerId:row.providerId,model:row.model,reasoningEffort:effort},{syncWorkLead:isCli || isWorkShell()}); }}));
   }
   arrangeModels(menu);
+  menu.querySelector('.model-list-controls button')?.addEventListener('click', () => {
+    requestAnimationFrame(placeModelMenu);
+  });
+  listEl?.addEventListener('click', () => {
+    if (isModelMenuOpen()) requestAnimationFrame(placeModelMenu);
+  });
 }
 
 function bindModelSwitch() {
@@ -979,6 +1781,59 @@ function bindModelSwitch() {
     toggleModelMenu();
   });
   menu.addEventListener('click', async (event) => {
+    // Work Codex-style model menu interactions
+    const workAction = event.target.closest('[data-work-model-action]');
+    if (workAction) {
+      event.preventDefault();
+      event.stopPropagation();
+      const act = workAction.dataset.workModelAction;
+      if (act === 'keys') {
+        closeModelMenu();
+        await openKeySettings();
+      } else if (act === 'refresh-cli') {
+        workAction.disabled = true;
+        workAction.textContent = '刷新中…';
+        try {
+          if (state.botId) {
+            const data = await api(`/api/dimension/work/settings?botId=${encodeURIComponent(state.botId)}&refresh=1`);
+            if (data?.settings) mergeWorkSettings(data.settings);
+          } else {
+            const list = await fetchCliHarnesses(api, { refresh: true });
+            if (list.length) mergeWorkSettings({ harnesses: list });
+          }
+          syncWorkComposerControls();
+          renderModels();
+          placeModelMenu();
+          contextUsageUi?.refresh();
+        } catch (err) {
+          toast(`刷新模型失败：${err?.message || err}`);
+        }
+      }
+      return;
+    }
+    const effortBtn = event.target.closest('[data-work-effort]');
+    if (effortBtn) {
+      event.preventDefault();
+      event.stopPropagation();
+      const level = String(effortBtn.dataset.workEffort || '');
+      const eng = menu._workModelEngine || resolveActiveWorkEngine();
+      await applyWorkReasoningEffort(eng, level);
+      return;
+    }
+    const workOpt = event.target.closest('[data-work-model-idx]');
+    if (workOpt) {
+      event.preventDefault();
+      event.stopPropagation();
+      const idx = Number(workOpt.dataset.workModelIdx);
+      const items = Array.isArray(menu._workModelItems) ? menu._workModelItems : [];
+      const eng = menu._workModelEngine || resolveActiveWorkEngine();
+      const chosen = items[idx];
+      closeModelMenu();
+      if (chosen) await applyWorkModelChoice(eng, chosen);
+      return;
+    }
+
+    // Chat mode model menu interactions
     const cliBtn = event.target.closest('[data-action="cli-reception"], [data-action="cli-reception-settings"]');
     if (cliBtn) {
       event.preventDefault();
@@ -1000,7 +1855,7 @@ function bindModelSwitch() {
     const current = currentSelection();
     closeModelMenu();
     if (!selection || (!isCliSelection(current) && current && selection.providerId === current.providerId && (selection.model || '') === (current.model || ''))) return;
-    await switchModel(selection, { syncWorkLead: isCliSelection(current) });
+    await switchModel(selection, { syncWorkLead: isCliSelection(current) || isWorkShell() });
   });
   document.addEventListener('pointerdown', (event) => {
     if (!isModelMenuOpen()) return;
@@ -1170,12 +2025,228 @@ function isInternalBotId(value) {
   return /^new-character$/i.test(String(value || '').trim());
 }
 
+function activeWorkPersonaBot() {
+  const bots = knownBots();
+  const wantedId = String(state.workPersonaBotId || workPetCompanion?.getSelectedBotId?.() || state.botId || '').trim();
+  const hit = wantedId ? bots.find((b) => b && b.id === wantedId) : null;
+  if (hit) return hit;
+  return bots.find((b) => b && b.id === state.botId) || bots[0] || { id: state.botId, name: state.botName };
+}
+
+function selectWorkPersonaBot(botId, { fromPet = false } = {}) {
+  const bots = knownBots();
+  const target = bots.find((b) => b && b.id === botId);
+  if (!target) return;
+  state.workPersonaBotId = target.id;
+  renderTopSeal();
+  if (!fromPet) {
+    workPetCompanion?.setBotId?.(target.id);
+  }
+  if (isWorkShell() && isDrawerVisiblyOpen()) {
+    void renderWorkDrawer({ loadKanban: false });
+  }
+}
+
+let workPersonaSearchOpen = false;
+let workPersonaSearchQuery = '';
+
+function isWorkPersonaMenuOpen() {
+  const menu = $('workPersonaMenu');
+  return Boolean(menu && !menu.hidden);
+}
+
+function closeWorkPersonaMenu() {
+  const menu = $('workPersonaMenu');
+  const btn = $('chatHeaderSwitchBtn');
+  workPersonaSearchOpen = false;
+  workPersonaSearchQuery = '';
+  if (menu) menu.hidden = true;
+  if (btn) {
+    btn.classList.remove('is-open');
+    btn.setAttribute('aria-expanded', 'false');
+  }
+}
+
+function placeWorkPersonaMenu() {
+  const pill = $('identityPill') || $('chatHeaderSwitchBtn');
+  const menu = $('workPersonaMenu');
+  if (!pill || !menu || menu.hidden) return;
+  const rect = pill.getBoundingClientRect();
+  const menuW = menu.offsetWidth || 236;
+  const menuH = menu.offsetHeight || 200;
+  let left = rect.left + rect.width / 2 - menuW / 2;
+  let top = rect.bottom + 8;
+  const maxLeft = Math.max(8, window.innerWidth - menuW - 8);
+  left = Math.min(Math.max(8, left), maxLeft);
+  const maxTop = Math.max(8, window.innerHeight - menuH - 8);
+  top = Math.min(Math.max(8, top), maxTop);
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+}
+
+function renderWorkPersonaList(menu = $('workPersonaMenu')) {
+  if (!menu) return;
+  const listEl = menu.querySelector('#wpmList');
+  if (!listEl) return;
+  const bots = knownBots();
+  const currentBot = activeWorkPersonaBot();
+  const q = workPersonaSearchQuery.trim().toLowerCase();
+  const filtered = q
+    ? bots.filter((b) => {
+        const shown = String((typeof displayBotName === 'function' ? displayBotName(b) : b.name) || '').toLowerCase();
+        const rawName = String(b.name || '').toLowerCase();
+        const rawId = String(b.id || '').toLowerCase();
+        return shown.includes(q) || rawName.includes(q) || rawId.includes(q);
+      })
+    : bots;
+  const checkSvg = `<svg class="wpm-check" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.2 8.2 6.35 11.2 12.8 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  if (!filtered.length) {
+    listEl.innerHTML = '<div class="wpm-empty">未找到匹配角色</div>';
+  } else {
+    listEl.innerHTML = filtered.map((b) => {
+      const active = b.id === currentBot?.id;
+      const name = (typeof displayBotName === 'function' ? displayBotName(b) : b.name) || b.id;
+      return `<button type="button" class="wpm-item${active ? ' is-active' : ''}" role="option" aria-selected="${active}" data-persona-bot="${escapeHtml(b.id)}">
+        <span class="wpm-avatar">${botAvatar(b, 26)}</span>
+        <span class="wpm-name">${escapeHtml(name)}</span>
+        ${checkSvg}
+      </button>`;
+    }).join('');
+    listEl.querySelectorAll('[data-persona-bot]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const bid = btn.dataset.personaBot;
+        closeWorkPersonaMenu();
+        if (bid) selectWorkPersonaBot(bid);
+      });
+    });
+  }
+  const clearBtn = menu.querySelector('#wpmSearchClearBtn');
+  if (clearBtn) clearBtn.hidden = !workPersonaSearchQuery;
+  if (!menu.hidden) requestAnimationFrame(placeWorkPersonaMenu);
+}
+
+function setWorkPersonaSearchOpen(open, { focus = true } = {}) {
+  const menu = $('workPersonaMenu');
+  workPersonaSearchOpen = Boolean(open);
+  if (!workPersonaSearchOpen) {
+    workPersonaSearchQuery = '';
+  }
+  if (!menu) return;
+  const toggleBtn = menu.querySelector('#wpmSearchToggleBtn');
+  const wrap = menu.querySelector('#wpmSearchWrap');
+  const input = menu.querySelector('#wpmSearchInput');
+  if (toggleBtn) {
+    toggleBtn.classList.toggle('is-active', workPersonaSearchOpen);
+    toggleBtn.setAttribute('aria-expanded', workPersonaSearchOpen ? 'true' : 'false');
+  }
+  if (wrap) {
+    wrap.classList.toggle('is-open', workPersonaSearchOpen);
+    wrap.setAttribute('aria-hidden', workPersonaSearchOpen ? 'false' : 'true');
+  }
+  if (input) {
+    input.tabIndex = workPersonaSearchOpen ? 0 : -1;
+    if (!workPersonaSearchOpen) {
+      input.value = '';
+    } else if (focus) {
+      requestAnimationFrame(() => {
+        if (!menu.hidden && workPersonaSearchOpen) {
+          input.focus();
+          input.select?.();
+        }
+      });
+    }
+  }
+  renderWorkPersonaList(menu);
+}
+
+function renderWorkPersonaMenu() {
+  const menu = $('workPersonaMenu');
+  if (!menu) return;
+  menu.innerHTML = `
+    <div class="wpm-head">
+      <span class="wpm-head-title">切换当前旁聊角色</span>
+      <button type="button" class="wpm-search-toggle${workPersonaSearchOpen ? ' is-active' : ''}" id="wpmSearchToggleBtn" title="搜索角色" aria-label="搜索角色" aria-expanded="${workPersonaSearchOpen ? 'true' : 'false'}">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <circle cx="7.2" cy="7.2" r="4.6"/>
+          <path d="m10.7 10.7 2.8 2.8"/>
+        </svg>
+      </button>
+    </div>
+    <div class="wpm-search-wrap${workPersonaSearchOpen ? ' is-open' : ''}" id="wpmSearchWrap" aria-hidden="${workPersonaSearchOpen ? 'false' : 'true'}">
+      <div class="wpm-search-row">
+        <input type="text" class="wpm-search-input" id="wpmSearchInput" placeholder="搜索角色名或 ID…" autocomplete="off" value="${escapeHtml(workPersonaSearchQuery)}" tabindex="${workPersonaSearchOpen ? '0' : '-1'}">
+        <button type="button" class="wpm-search-clear" id="wpmSearchClearBtn" title="清空搜索" aria-label="清空搜索"${workPersonaSearchQuery ? '' : ' hidden'}>×</button>
+      </div>
+    </div>
+    <div class="wpm-list thin-scroll" id="wpmList"></div>
+  `;
+
+  const toggleBtn = menu.querySelector('#wpmSearchToggleBtn');
+  const input = menu.querySelector('#wpmSearchInput');
+  const clearBtn = menu.querySelector('#wpmSearchClearBtn');
+
+  toggleBtn?.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setWorkPersonaSearchOpen(!workPersonaSearchOpen);
+  });
+  input?.addEventListener('click', (e) => {
+    e.stopPropagation();
+  });
+  input?.addEventListener('input', () => {
+    workPersonaSearchQuery = input.value || '';
+    renderWorkPersonaList(menu);
+  });
+  clearBtn?.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    workPersonaSearchQuery = '';
+    if (input) {
+      input.value = '';
+      input.focus();
+    }
+    renderWorkPersonaList(menu);
+  });
+
+  renderWorkPersonaList(menu);
+}
+
+function openWorkPersonaMenu() {
+  if (!isWorkShell()) return;
+  const menu = $('workPersonaMenu');
+  const btn = $('chatHeaderSwitchBtn');
+  if (!menu || !btn) return;
+  closeModelMenu();
+  closeReviewMenu();
+  closeWorkPlusMenu();
+  closeWorkEngineBar();
+  closeBotContextMenu();
+  workPersonaSearchOpen = false;
+  workPersonaSearchQuery = '';
+  renderWorkPersonaMenu();
+  menu.hidden = false;
+  btn.classList.add('is-open');
+  btn.setAttribute('aria-expanded', 'true');
+  placeWorkPersonaMenu();
+  requestAnimationFrame(placeWorkPersonaMenu);
+}
+
+function toggleWorkPersonaMenu() {
+  if (isWorkPersonaMenuOpen()) closeWorkPersonaMenu();
+  else openWorkPersonaMenu();
+}
+
 function identityDisplayName() {
-  if (!hasConversation()) return '';
+  const work = isWorkShell();
+  if (!hasConversation() && !(work && knownBots().length > 0)) return '';
   const group = typeof activeGroup === 'function' ? activeGroup() : null;
-  if (group) return group.name;
-  const current = knownBots().find((bot) => bot.id === state.botId) || { id: state.botId, name: state.botName };
-  const names = [typeof displayBotName === 'function' ? displayBotName(current) : '', state.botName, current.name];
+  if (group && !work) return group.name;
+  const current = work
+    ? activeWorkPersonaBot()
+    : (knownBots().find((bot) => bot.id === state.botId) || { id: state.botId, name: state.botName });
+  const names = [typeof displayBotName === 'function' ? displayBotName(current) : '', current?.name, state.botName];
   for (const raw of names) {
     const name = String(raw || '').trim();
     if (!name) continue;
@@ -1188,11 +2259,23 @@ function identityDisplayName() {
 function renderTopSeal() {
   const slot = $('avatarSlot');
   const group = activeGroup();
-  if ($('identityBtn')) $('identityBtn').hidden = Boolean(state.activeGroupId) || !hasConversation();
-  const current = knownBots().find((bot) => bot.id === state.botId) || { id: state.botId, name: state.botName };
+  const work = isWorkShell();
+  const botsCount = knownBots().length;
+  const hideIdentity = work
+    ? botsCount === 0
+    : (Boolean(state.activeGroupId) || !hasConversation());
+  if ($('identityBtn')) $('identityBtn').hidden = hideIdentity;
+  if ($('identityPill')) $('identityPill').hidden = hideIdentity;
+  if ($('chatHeaderSwitchBtn')) {
+    $('chatHeaderSwitchBtn').hidden = !work || hideIdentity || botsCount === 0;
+  }
+  if (!work) closeWorkPersonaMenu();
+  const current = work
+    ? activeWorkPersonaBot()
+    : (knownBots().find((bot) => bot.id === state.botId) || { id: state.botId, name: state.botName });
   const shown = identityDisplayName();
   if (slot) {
-    slot.innerHTML = state.activeGroupId ? (group ? groupAvatar(group, 34) : '') : botAvatar({ ...current, name: shown }, 34);
+    slot.innerHTML = (!work && state.activeGroupId) ? (group ? groupAvatar(group, 34) : '') : botAvatar({ ...current, name: shown }, 34);
     slot.removeAttribute('title');
   }
   const label = $('identityName');
@@ -1200,7 +2283,7 @@ function renderTopSeal() {
     label.textContent = shown;
     label.hidden = !shown;
   }
-  const isGroupDiscuss = !isWorkShell() && Boolean(state.activeGroupId && group);
+  const isGroupDiscuss = !work && Boolean(state.activeGroupId && group);
   const groupMemberList = isGroupDiscuss
     ? (group.members || []).map((mid) => ({
         id: mid,
@@ -1212,7 +2295,7 @@ function renderTopSeal() {
     botId: state.botId,
     botName: shown || current.name || state.botName,
     avatarUrl: state.botId ? `/api/dimension/bots/${encodeURIComponent(state.botId)}/avatar` : '',
-    isSoloChat: !isWorkShell() && !state.activeGroupId && !state.soloWork && hasConversation() && Boolean(state.botId),
+    isSoloChat: !work && !state.activeGroupId && !state.soloWork && hasConversation() && Boolean(state.botId),
     isGroupChat: isGroupDiscuss,
     groupId: isGroupDiscuss ? group.id : '',
     groupName: isGroupDiscuss ? (group.name || group.id) : '',
@@ -1490,9 +2573,7 @@ function syncConversationChrome() {
     if (!hasConversation()) {
       input.placeholder = '先在左侧点亮一枚伙伴印章，或推开茶会门扉…';
     } else if (isWorkShell()) {
-      input.placeholder = state.activeGroupId
-        ? `向「${group?.name || '圆桌结社'}」首席主理下达委托，众幕僚随时待命…`
-        : `向「${state.botName}」递交今日的灵感委托或新脑洞…`;
+      input.placeholder = '和 DimensionAgent 一起工作…';
     } else {
       input.placeholder = state.activeGroupId
         ? `往「${group?.name || '茶会圆桌'}」投下一枚有趣的话题…`
@@ -1512,9 +2593,10 @@ function syncConversationChrome() {
   contextUsageUi?.refresh();
   syncChatThinkingToggle();
   workUi?.sync();
+  syncWorkComposerControls();
   workDock?.syncNativeOverlay?.();
   renderStoryStageBar();
-  renderGroupDrawer({ loadJobs: isDrawerVisiblyOpen() }).catch(() => {});
+  syncDrawerContent({ loadDetails: isDrawerVisiblyOpen() });
 }
 
 let chatSearchTimer = null;
@@ -1589,7 +2671,13 @@ function renderGroupSection() {
   if (!all.length) {
     if (empty) {
       empty.hidden = false;
-      empty.textContent = '席位尚空 · 可从右上「＋」缔结新茶会或召回结社 ✦';
+      empty.textContent = '还没有群聊。';
+      const createBtn = document.createElement('button');
+      createBtn.type = 'button';
+      createBtn.className = 'group-empty-action';
+      createBtn.textContent = '＋ 新建群聊';
+      createBtn.addEventListener('click', () => openCreateGroup());
+      empty.append(' ', createBtn);
     }
     return;
   }
@@ -1668,7 +2756,7 @@ function renderBotList() {
   const pinnedBox = $('pinnedBots');
   const searchField = $('sidebarSearchInput');
   if (searchField) {
-    const ph = isWorkShell() ? '筛选伙伴、工坊项目或委托卷宗…' : '筛选伙伴或茶会…';
+    const ph = isWorkShell() ? '搜索工坊会话或项目…' : '搜索伙伴或群聊…';
     searchField.placeholder = ph;
     searchField.setAttribute('aria-label', ph);
   }
@@ -1677,11 +2765,24 @@ function renderBotList() {
     if (groupSec) groupSec.hidden = true;
     if (pinnedBox) pinnedBox.hidden = true;
     if (list) list.hidden = true;
+    workRosterTree?.setFilter?.(sidebarQuery());
     workRosterTree?.render();
+    syncSidebarFilterIndicator();
     return;
   }
-  if (groupSec) groupSec.hidden = false;
-  if (list) list.hidden = false;
+  const showGroups = chatSidebarFilter !== 'bots';
+  const showBots = chatSidebarFilter !== 'groups';
+  if (groupSec) groupSec.hidden = !showGroups;
+  if (list) list.hidden = !showBots;
+  if (!showBots && pinnedBox) {
+    pinnedBox.hidden = true;
+    pinnedBox.innerHTML = '';
+  }
+  syncSidebarFilterIndicator();
+  if (!showBots) {
+    renderGroupSection();
+    return;
+  }
   if (!list) return;
   const allBots = visibleModeBots();
   const query = sidebarQuery();
@@ -1809,7 +2910,7 @@ async function loadBootstrap() {
   replaceKnownBots(Array.isArray(data.bots) ? data.bots : []);
   // An active bot must belong to this mode, not vanish when another bot is selected.
   if (!state.persistentBotRosters && state.selections?.[state.shellMode]?.kind === 'bot') await addToRoster(state.selections[state.shellMode].id);
-  if (data.workSettings) state.workSettings = data.workSettings;
+  if (data.workSettings) mergeWorkSettings(data.workSettings);
   if (data.approvalMode === 'full' || data.approvalMode === 'auto' || data.approvalMode === 'ask') {
     state.approvalMode = data.approvalMode;
     try { localStorage.setItem(REVIEW_STORAGE_KEY, data.approvalMode); } catch {}
@@ -1835,7 +2936,17 @@ async function loadBootstrap() {
     renderModels();
   }
   state.bootstrapped = true;
-  playgroundUi?.refreshBots();
+  if (!state.workPersonaBotId || !knownBots().some((b) => b.id === state.workPersonaBotId)) {
+    state.workPersonaBotId = state.botId;
+  }
+  workPetCompanion?.setBotId?.(state.workPersonaBotId);
+  workPetCompanion?.renderPets?.();
+  renderTopSeal();
+  syncWorkComposerControls();
+  renderModels();
+  if (isWorkShell()) {
+    void ensureWorkHarnessesLoaded();
+  }
 }
 
 function disconnectChat() {
@@ -2253,6 +3364,9 @@ async function openSoloWork() {
       ...(focus?.newThread ? { newThread: true } : {}),
     });
     if (ticket !== soloWorkOpenTicket || state.botId !== id || !state.soloWork || state.activeGroupId) return;
+    const activeRid = workSession.currentRunId();
+    workDock?.setActiveRunId?.(activeRid);
+    workPetCompanion?.setRunId?.(activeRid);
     workRosterTree?.render();
   } catch (error) {
     if (ticket === soloWorkOpenTicket && state.botId === id && state.soloWork && !state.activeGroupId) {
@@ -2290,6 +3404,7 @@ function handleWorkEvent(ev) {
     refreshWorkPending();
     return true;
   }
+  if (ev.kind === 'browser-sync') return true;
   if (ev.kind === 'result') {
     const labels = { completed: '已通过验收', partial: '部分完成，尚未验收', failed: '执行失败', cancelled: '已停止', interrupted: '上次运行被中断' };
     const files = ev.deliverables?.length ? `\n交付文件：${ev.deliverables.join('、')}` : '';
@@ -2297,6 +3412,22 @@ function handleWorkEvent(ev) {
     return true;
   }
   return false;
+}
+
+function resolveGroupLeadBotId(group) {
+  const bots = knownBots();
+  const candidates = [
+    group?.ownerId,
+    ...(Array.isArray(group?.members) ? group.members : []),
+    state.lastSelectedBots?.work,
+    state.lastSelectedBots?.chat,
+    state.botId,
+    bots[0]?.id,
+  ].filter(Boolean);
+  for (const cid of candidates) {
+    if (bots.some(b => b.id === cid)) return cid;
+  }
+  return candidates[0] || '';
 }
 
 function finishWorkStream(id) {
@@ -2318,11 +3449,12 @@ async function stopActiveWork() {
 
 async function sendSoloWork(text, quote) {
   const input = $('composerInput');
-  const botId = state.botId, groupId = state.activeGroupId;
+  const botId = state.botId;
+  if (state.activeGroupId) return;
   try {
     await workSession.submit(text, quote?.sourceRef || quote);
   } catch (error) {
-    if (state.botId !== botId || state.activeGroupId !== groupId || !isWorkShell()) return;
+    if (state.botId !== botId || state.activeGroupId || !isWorkShell()) return;
     if (!input.value.trim()) { input.value = text; autoGrow(input); conversationDrafts.capture(text); syncSendEnabled(input, $('sendBtn'), false); if (quote) setGroupQuote(quote); }
     addBubble('assistant', '未提交：' + error.message, '系统');
   }
@@ -2339,6 +3471,10 @@ async function activateBot(id) {
   setGroupQuote(null);
   state.selections[state.shellMode] = { kind: 'bot', id };
   state.lastSelectedBots[state.shellMode] = id;
+  if (isWorkShell()) {
+    state.workPersonaBotId = id;
+    workPetCompanion?.setBotId?.(id);
+  }
   sidebarActivity.acknowledge(id);
   if (state.switching) {
     state.nextBotId = id;
@@ -2881,7 +4017,7 @@ function setupWizardMarkup() {
 
   const sealEditor = member ? `
     <div class="setup-wiz-seals">
-      <p class="setup-wiz-section-title">新 bot 的纸印：${escapeHtml(member.name)}</p>
+      <p class="setup-wiz-section-title">新 bot 的头像：${escapeHtml(member.name)}</p>
       <div class="setup-wiz-preview">${paperSealSvg({ shape: member.shape, color: member.color, name: member.name, size: 88, breathe: true })}</div>
             <div class="setup-wiz-colors" role="listbox" aria-label="颜色">${colorButtons}</div>
     </div>` : '<p class="setup-wiz-hint">预案里若有多名成员，请先选一个再建。向导不能一次建出多个 Bot，也不能实建组群。</p>';
@@ -3573,6 +4709,7 @@ function mergeKnownBots(list) {
     for (const bot of list) if (bot?.id) records.set(bot.id, { ...(records.get(bot.id) || {}), ...bot });
     state.bots = [...records.values()];
     syncNativeBotRosters();
+    workPetCompanion?.renderPets?.();
     return;
   }
   const have = new Set((state.bots || []).map((bot) => bot.id));
@@ -3582,6 +4719,7 @@ function mergeKnownBots(list) {
     state.bots.push(bot);
     have.add(bot.id);
   }
+  workPetCompanion?.renderPets?.();
 }
 
 async function ensureMemberBots(ids) {
@@ -3642,7 +4780,7 @@ window.__dimensionPickFolder = ({ title = '选择保存到电脑的文件夹' } 
       };
       window.chrome.webview.addEventListener('message', onMsg);
       try {
-        window.chrome.webview.postMessage({ source: 'dimension-shell', action: 'pick-folder', id: reqId, title });
+        window.chrome.webview.postMessage({ source: 'dimension-shell', action: 'pick-folder', id: reqId, title: window.DimI18n ? window.DimI18n.t(title) : title });
       } catch {
         if (!done) {
           window.chrome.webview.removeEventListener('message', onMsg);
@@ -3702,7 +4840,7 @@ async function applyWorkCwdPath(rawPath) {
         body: JSON.stringify({ botId, projectCwd: null }),
       });
   if (trimmedPath && !data?.error) rememberRecentWorkCwd(data?.settings?.projectCwd || trimmedPath);
-  if (data?.settings) state.workSettings = data.settings;
+  if (data?.settings) mergeWorkSettings(data.settings);
   if (data?.settings?.approvalMode) state.approvalMode = data.settings.approvalMode;
   workUi?.sync();
   void workRosterTree?.refresh();
@@ -3725,7 +4863,7 @@ async function pickWorkCwd() {
     const current = await api(`/api/dimension/work/settings?botId=${encodeURIComponent(botId)}`);
     const chosen = await window.__dimensionPrompt({
       title: '选择本地工作目录',
-      message: '填写本机项目目录完整路径（留空并确认可切换回隔离沙盒）。',
+      message: '填写本机项目目录完整路径（留空并确认可切换回默认工作区）。',
       value: current?.settings?.projectCwd || '',
       placeholder: '例如 D:\\Projects\\my-app',
       allowEmpty: true,
@@ -3839,7 +4977,7 @@ async function writeApprovalMode(mode, botId) {
       method: 'PATCH', body: JSON.stringify({ botId: target, approvalMode: next }),
     });
     if (isCurrent) {
-      state.workSettings = data.settings;
+      mergeWorkSettings(data.settings);
       state.approvalMode = data.settings.approvalMode;
       try { localStorage.setItem(REVIEW_STORAGE_KEY, state.approvalMode); } catch {}
     }
@@ -3850,7 +4988,8 @@ async function writeApprovalMode(mode, botId) {
 function readShellMode() {
   try {
     const raw = localStorage.getItem(SHELL_MODE_STORAGE_KEY);
-    if (raw === 'work' || raw === 'chat' || raw === 'playground') return raw;
+    if (raw === 'work' || raw === 'chat') return raw;
+    if (raw === 'playground') localStorage.setItem(SHELL_MODE_STORAGE_KEY, 'chat');
   } catch {}
   return 'chat';
 }
@@ -3859,13 +4998,8 @@ function isWorkShell() {
   return state.shellMode === 'work';
 }
 
-function isPlaygroundShell() {
-  return state.shellMode === 'playground';
-}
-
 function shellModeLabel(mode = state.shellMode) {
   if (mode === 'work') return 'Work';
-  if (mode === 'playground') return 'Playground';
   return 'Chat';
 }
 
@@ -3876,27 +5010,31 @@ function syncModeSwitch() {
     btn.textContent = label;
     btn.setAttribute('aria-label', `切换模式，当前：${label}`);
   }
-  const caption = $('sidebarModeCaption');
-  if (caption) {
-    caption.textContent = state.shellMode === 'work'
-      ? '委托与共创'
-      : state.shellMode === 'playground'
-        ? '游戏伴玩库'
-        : '伙伴与茶会';
+  const brandTitle = $('brandModeTitle');
+  if (brandTitle) {
+    brandTitle.textContent = state.shellMode === 'work' ? 'DimensionAgent' : 'DimensionChat';
   }
-  const seg = $('modeSegPill');
-  if (seg) {
-    seg.querySelectorAll('[data-shell-target]').forEach(tab => {
-      const active = tab.dataset.shellTarget === state.shellMode;
-      tab.classList.toggle('is-active', active);
-      tab.setAttribute('aria-pressed', String(active));
+  const brandMenu = $('brandModeMenu');
+  if (brandMenu) {
+    brandMenu.querySelectorAll('[data-brand-target]').forEach(item => {
+      const active = item.dataset.brandTarget === state.shellMode;
+      item.classList.toggle('is-active', active);
+      item.setAttribute('aria-checked', String(active));
     });
   }
+  const newChatBtn = $('sidebarNewChatBtn');
+  if (newChatBtn) {
+    newChatBtn.title = state.shellMode === 'work'
+      ? '新建空白单人 Work 会话'
+      : '新建伙伴或缔结群聊';
+  }
+  syncSidebarFilterIndicator();
 }
 
 function setShellMode(mode, { restoreSelection = true } = {}) {
   closeMessageMenu();
-  const next = mode === 'work' ? 'work' : (mode === 'playground' ? 'playground' : 'chat'), changed = next !== state.shellMode;
+  const prevGroupId = !isWorkShell() ? state.activeGroupId : null;
+  const next = mode === 'work' ? 'work' : 'chat', changed = next !== state.shellMode;
   if (changed) {
     state.historyAbort?.abort(); state.groupAbort?.abort(); state.groupUpdates?.close(); state.groupUpdates = null;
     state.chatHistoryTicket = (state.chatHistoryTicket || 0) + 1; state.groupLoadTicket = (state.groupLoadTicket || 0) + 1;
@@ -3907,40 +5045,49 @@ function setShellMode(mode, { restoreSelection = true } = {}) {
   }
   try { localStorage.setItem(SHELL_MODE_STORAGE_KEY, state.shellMode); } catch {}
   $('app')?.classList.toggle('is-work-shell', isWorkShell());
-  $('app')?.classList.toggle('is-playground-shell', isPlaygroundShell());
+  $('app')?.classList.remove('is-playground-shell');
   syncStickerDraft();syncSendEnabled($('composerInput'),$('sendBtn'));
-  if (isPlaygroundShell()) {
-    closeReviewMenu();
-    closeBotContextMenu();
-    if ($('drawer') && !$('drawer').hidden) openDrawer(false);
-    workDock?.clear();
-    syncReviewEntry();
-    syncModeSwitch();
-    workUi?.sync();
-    workUi?.renderPending([]);
-    playgroundUi?.activate();
-    return;
-  }
-  playgroundUi?.deactivate();
   if (!isWorkShell()) {
     closeReviewMenu();
+    closeWorkPlusMenu();
+    closeWorkEngineBar();
+    closeWorkPersonaMenu();
     workDock?.clear();
+    workPetCompanion?.close?.();
+    workPetCompanion?.setRunId?.('');
   } else {
     void workRosterTree?.refresh();
+    void ensureWorkHarnessesLoaded();
+    workPetCompanion?.renderPets?.();
   }
+  if ($('workPetHost')) $('workPetHost').hidden = !isWorkShell();
+  syncWorkComposerControls();
+  renderModels();
   closeBotContextMenu();
   syncReviewEntry();
   syncModeSwitch();
   renderBotList();
+  syncDrawerContent({ loadDetails: isDrawerVisiblyOpen() });
   if (changed && state.bootstrapped && restoreSelection) {
     let selected = state.selections[state.shellMode];
-    if (!selected && state.shellMode === 'work' && state.selections.chat?.kind === 'bot') {
-      selected = { ...state.selections.chat };
-      state.selections.work = selected;
+    if (state.shellMode === 'work') {
+      if (!selected || selected.kind === 'group') {
+        const fromGroup = prevGroupId
+          ? knownGroups().find(g => g && g.id === prevGroupId)
+          : (selected?.kind === 'group' ? knownGroups().find(g => g && g.id === selected.id) : null);
+        const leadBotId = fromGroup
+          ? resolveGroupLeadBotId(fromGroup)
+          : (state.selections.chat?.kind === 'bot' ? state.selections.chat.id : (state.lastSelectedBots?.work || state.botId || knownBots()[0]?.id));
+        selected = leadBotId ? { kind: 'bot', id: leadBotId } : null;
+        state.selections.work = selected;
+      }
+      if (selected?.kind === 'bot' && knownBots().some(bot => bot.id === selected.id)) void activateBot(selected.id);
+      else { state.selections.work = null; showConversationWelcome(); }
+    } else {
+      if (selected?.kind === 'group' && groupRosterIds().has(selected.id)) openGroup(selected.id, { keepNotice: true }).catch(() => {});
+      else if (selected?.kind === 'bot' && knownBots().some(bot => bot.id === selected.id)) void activateBot(selected.id);
+      else { state.selections[state.shellMode] = null; showConversationWelcome(); }
     }
-    if (selected?.kind === 'group' && groupRosterIds().has(selected.id)) openGroup(selected.id, { keepNotice: true }).catch(() => {});
-    else if (selected?.kind === 'bot' && knownBots().some(bot => bot.id === selected.id)) void activateBot(selected.id);
-    else { state.selections[state.shellMode] = null; showConversationWelcome(); }
   } else if (!hasConversation()) showConversationWelcome();
   workUi?.sync();
   if (isWorkShell()) refreshWorkPending();
@@ -3984,6 +5131,10 @@ function openReviewMenu() {
   const menu = $('reviewMenu');
   const btn = $('reviewBtn');
   if (!menu || !btn) return;
+  closeModelMenu();
+  closeWorkPlusMenu();
+  closeWorkEngineBar();
+  closeWorkPersonaMenu();
   closeBotContextMenu();
   menu.hidden = false;
   btn.setAttribute('aria-expanded', 'true');
@@ -3996,6 +5147,12 @@ function toggleReviewMenu() {
   else openReviewMenu();
 }
 
+const APPROVAL_MODE_LABELS = {
+  full: '完全访问',
+  auto: '自动护航',
+  ask: '逐项询问',
+};
+
 function syncReviewEntry() {
   const btn = $('reviewBtn');
   const menu = $('reviewMenu');
@@ -4004,6 +5161,12 @@ function syncReviewEntry() {
   btn.hidden = !work;
   if (!work && menu && !menu.hidden) menu.hidden = true;
   const mode = state.approvalMode || 'auto';
+  const label = APPROVAL_MODE_LABELS[mode] || '自动护航';
+  btn.dataset.mode = mode;
+  const lblEl = $('reviewBtnLabel');
+  if (lblEl) lblEl.textContent = label;
+  btn.title = `审批模式：${label}`;
+  btn.setAttribute('aria-label', `审批模式：${label}`);
   const reviewing = mode !== 'full' || (btn.getAttribute('aria-expanded') === 'true');
   btn.classList.toggle('is-review', reviewing);
   if (menu) {
@@ -4087,7 +5250,9 @@ function syncIdentityLabels() {
   const btn = $('identityBtn');
   if (!btn) return;
   const open = isDrawerVisiblyOpen();
-  const label = open ? '关闭详细栏' : '打开详细栏';
+  const label = isWorkShell()
+    ? (open ? '关闭工坊协同面板' : '打开工坊协同面板')
+    : (open ? '关闭详细栏' : '打开详细栏');
   btn.setAttribute('aria-label', label);
   btn.title = label;
   btn.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -4165,8 +5330,12 @@ function suppressClickThrough() {
 }
 
 function openDrawer(open) {
-  if (open) workDock?.close(false);
-  if (open && state.activeGroupId) setTimeout(() => renderGroupDrawer().catch(() => {}), 0);
+  if (open) {
+    workDock?.close(false);
+    workPetCompanion?.close?.();
+    closeWorkPersonaMenu();
+    closeWorkEngineBar();
+  }
   const drawer = $('drawer');
   const workspace = $('workspace');
   if (!drawer) return;
@@ -4180,6 +5349,7 @@ function openDrawer(open) {
       workspace.style.setProperty('--drawer-rail-width', '0px');
       drawer.hidden = false;
       renderDrawerSeal();
+      syncDrawerContent({ loadDetails: true });
       syncBackdrop();
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
@@ -4191,6 +5361,7 @@ function openDrawer(open) {
     }
     drawer.hidden = false;
     renderDrawerSeal();
+    syncDrawerContent({ loadDetails: true });
     syncDrawerLayout();
     return;
   }
@@ -5120,7 +6291,9 @@ async function switchModel(selection, { updateBotDefault, syncWorkLead = false }
     return false;
   }
   const provider = state.providers.find((item) => item.name === selection.providerId);
-  if (provider && !hasSecret(provider)) {
+  const isLocalEndpoint = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(provider?.baseUrl || '').trim());
+  const isAlreadyActive = selection.providerId === state.activeProvider;
+  if (provider && !hasSecret(provider) && !isLocalEndpoint && !isAlreadyActive) {
     await openKeySettings(selection.providerId);
     return false;
   }
@@ -5403,7 +6576,7 @@ function syncWindowChrome() {
 
 function isChromeInteractive(node) {
   // In the 36px caption zone, only real chrome controls and open dialogs/docks are interactive.
-  return Boolean(node?.closest?.('dialog[open], #clientSettings, #workDock, .work-dock-resizer, .sidebar-resizer, #modeSegPill, button, a, input, textarea, select, option, [role="menuitem"], [role="menuitemradio"], [role="option"], .model-menu, .review-menu, .create-menu, .modal, .mention-menu, #identityBtn, #newBotBtn, #modeSwitch, #windowChrome button, #chromeMin, #chromeMax, #chromeClose, #chromeDrawerClose, #sidebarCollapseBtn, #sidebarExpandBtn'));
+  return Boolean(node?.closest?.('dialog[open], #clientSettings, #workDock, .work-dock-resizer, .sidebar-resizer, #brandModeBtn, #brandModeMenu, #sidebarFilterBtn, #sidebarFilterMenu, #sidebarSearchToggleBtn, #sidebarNewChatBtn, #workPlusBtn, #workPlusMenu, #workEngineSwitcher, #workEngineToggleBtn, #workEngineBar, #workPetHost, #identityPill, #chatHeaderSwitchBtn, #workPersonaMenu, button, a, input, textarea, select, option, [role="menuitem"], [role="menuitemradio"], [role="option"], .model-menu, .review-menu, .create-menu, .modal, .mention-menu, #identityBtn, #newBotBtn, #modeSwitch, #windowChrome button, #chromeMin, #chromeMax, #chromeClose, #chromeDrawerClose, #sidebarCollapseBtn, #sidebarExpandBtn'));
 }
 
 function resizeEdgeAt(x, y) {
@@ -5546,13 +6719,660 @@ function bindWindowChrome() {
   syncWindowChrome();
 }
 
+function isBrandModeMenuOpen() {
+  const menu = $('brandModeMenu');
+  return Boolean(menu && !menu.hidden);
+}
+
+function closeBrandModeMenu() {
+  const menu = $('brandModeMenu');
+  const btn = $('brandModeBtn');
+  if (menu) menu.hidden = true;
+  if (btn) {
+    btn.classList.remove('is-open');
+    btn.setAttribute('aria-expanded', 'false');
+  }
+}
+
+function openBrandModeMenu() {
+  const menu = $('brandModeMenu');
+  const btn = $('brandModeBtn');
+  if (!menu || !btn) return;
+  closeSidebarFilterMenu();
+  closeCreateMenu();
+  closeReviewMenu();
+  closeModelMenu();
+  closeWorkEngineBar();
+  closeWorkPlusMenu();
+  closeBotContextMenu();
+  menu.hidden = false;
+  btn.classList.add('is-open');
+  btn.setAttribute('aria-expanded', 'true');
+}
+
+function toggleBrandModeMenu() {
+  if (isBrandModeMenuOpen()) closeBrandModeMenu();
+  else openBrandModeMenu();
+}
+
+function isSidebarFilterMenuOpen() {
+  const menu = $('sidebarFilterMenu');
+  return Boolean(menu && !menu.hidden);
+}
+
+function closeSidebarFilterMenu() {
+  const menu = $('sidebarFilterMenu');
+  const btn = $('sidebarFilterBtn');
+  if (menu) menu.hidden = true;
+  if (btn) {
+    btn.classList.remove('is-open');
+    btn.setAttribute('aria-expanded', 'false');
+  }
+}
+
+function syncSidebarFilterIndicator() {
+  const btn = $('sidebarFilterBtn');
+  if (!btn) return;
+  const isFiltered = isWorkShell()
+    ? (workRosterTree?.getViewMode?.() === 'project')
+    : (chatSidebarFilter !== 'all');
+  btn.classList.toggle('has-filter', isFiltered);
+  btn.title = isWorkShell()
+    ? (isFiltered ? '筛选：按项目分组' : '筛选：全部会话 / 按项目分组')
+    : (chatSidebarFilter === 'bots' ? '筛选：仅角色单聊' : chatSidebarFilter === 'groups' ? '筛选：仅群聊' : '筛选：全部 / 角色单聊 / 群聊');
+}
+
+function renderSidebarFilterMenu() {
+  const menu = $('sidebarFilterMenu');
+  if (!menu) return;
+  const items = isWorkShell()
+    ? [
+        { id: 'all', label: '全部会话', active: (workRosterTree?.getViewMode?.() || 'all') !== 'project' },
+        { id: 'project', label: '按项目分组', active: workRosterTree?.getViewMode?.() === 'project' },
+      ]
+    : [
+        { id: 'all', label: '全部', active: chatSidebarFilter === 'all' },
+        { id: 'bots', label: '角色单聊', active: chatSidebarFilter === 'bots' },
+        { id: 'groups', label: '群聊', active: chatSidebarFilter === 'groups' },
+      ];
+  menu.innerHTML = items.map(it =>
+    `<button type="button" class="sidebar-filter-opt${it.active ? ' is-active' : ''}" role="menuitemradio" data-filter-id="${it.id}" aria-checked="${it.active}"><span>${it.label}</span><span class="sidebar-filter-check" aria-hidden="true">✓</span></button>`
+  ).join('');
+  menu.querySelectorAll('[data-filter-id]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const fid = btn.dataset.filterId || 'all';
+      if (isWorkShell()) {
+        if (workRosterTree?.setViewMode) workRosterTree.setViewMode(fid === 'project' ? 'project' : 'all');
+        else workRosterTree?.cycleViewMode?.();
+      } else {
+        chatSidebarFilter = ['bots', 'groups'].includes(fid) ? fid : 'all';
+        renderBotList();
+      }
+      syncSidebarFilterIndicator();
+      closeSidebarFilterMenu();
+    });
+  });
+}
+
+function openSidebarFilterMenu() {
+  const menu = $('sidebarFilterMenu');
+  const btn = $('sidebarFilterBtn');
+  if (!menu || !btn) return;
+  closeBrandModeMenu();
+  closeCreateMenu();
+  closeReviewMenu();
+  closeModelMenu();
+  closeWorkEngineBar();
+  closeWorkPlusMenu();
+  closeBotContextMenu();
+  renderSidebarFilterMenu();
+  menu.hidden = false;
+  btn.classList.add('is-open');
+  btn.setAttribute('aria-expanded', 'true');
+}
+
+function toggleSidebarFilterMenu() {
+  if (isSidebarFilterMenuOpen()) closeSidebarFilterMenu();
+  else openSidebarFilterMenu();
+}
+
+const WORK_CLIENT_LABELS = {
+  auto: '自动调度',
+  builtin: '内置 API',
+  'claude-code': 'Claude Code',
+  codex: 'Codex',
+  hermes: 'Hermes',
+  antigravity: 'AGY',
+  'gemini-cli': 'Gemini',
+  'qwen-code': 'Qwen Code',
+  opencode: 'OpenCode',
+  'kimi-code': 'Kimi Code',
+  'deepseek-harness': 'DeepSeek',
+};
+
+let workHarnessesFetching = false;
+
+async function ensureWorkHarnessesLoaded({ refresh = false } = {}) {
+  const existing = getWorkHarnesses();
+  if (!refresh && Array.isArray(existing) && existing.length) return existing;
+  if (workHarnessesFetching) return existing || [];
+  const botId = state.botId;
+  workHarnessesFetching = true;
+  try {
+    let loaded = [];
+    if (botId) {
+      try {
+        const data = await api(`/api/dimension/work/settings?botId=${encodeURIComponent(botId)}${refresh ? '&refresh=1' : ''}`);
+        if (data?.settings && state.botId === botId) {
+          mergeWorkSettings(data.settings);
+          loaded = data.settings.harnesses || [];
+        }
+      } catch {
+        // Fallback to cli-sandbox/status so CLI discovery still works even if work/settings fails transiently
+      }
+    }
+    if (!loaded.length) {
+      loaded = await fetchCliHarnesses(api, { refresh });
+      if (loaded.length) mergeWorkSettings({ harnesses: loaded });
+    }
+    syncWorkComposerControls();
+    renderModels();
+    if (isWorkEngineBarOpen()) {
+      renderWorkEngineBar({ force: true });
+      requestAnimationFrame(placeWorkEngineMenu);
+    }
+    if (isModelMenuOpen()) requestAnimationFrame(placeModelMenu);
+    contextUsageUi?.refresh();
+    return loaded.length ? loaded : getWorkHarnesses();
+  } catch {
+    return existing || [];
+  } finally {
+    workHarnessesFetching = false;
+  }
+}
+
+function isWorkPlusMenuOpen() {
+  const menu = $('workPlusMenu');
+  return Boolean(menu && !menu.hidden);
+}
+
+function closeWorkPlusMenu() {
+  const menu = $('workPlusMenu');
+  const btn = $('workPlusBtn');
+  if (menu) menu.hidden = true;
+  if (btn) {
+    btn.classList.remove('is-open');
+    btn.setAttribute('aria-expanded', 'false');
+  }
+}
+
+function isWorkEngineBarOpen() {
+  const bar = $('workEngineBar');
+  return Boolean(bar && !bar.hidden);
+}
+
+function placeWorkEngineMenu() {
+  const btn = $('workEngineToggleBtn');
+  const menu = $('workEngineBar');
+  if (!btn || !menu || menu.hidden) return;
+  const gap = 8;
+  const rect = btn.getBoundingClientRect();
+  const availW = Math.max(200, window.innerWidth - 16);
+  const width = Math.min(236, availW);
+  menu.style.width = `${width}px`;
+  menu.style.maxWidth = `${availW}px`;
+  const menuHeight = menu.offsetHeight || 160;
+  const menuWidth = menu.offsetWidth || width;
+  let left = rect.left;
+  let top = rect.top - gap - menuHeight;
+  if (top < 8) {
+    top = rect.bottom + gap;
+    menu.style.transformOrigin = 'top left';
+  } else {
+    menu.style.transformOrigin = 'bottom left';
+  }
+  const maxLeft = Math.max(8, window.innerWidth - menuWidth - 8);
+  left = Math.min(Math.max(8, left), maxLeft);
+  const maxTop = Math.max(8, window.innerHeight - menuHeight - 8);
+  top = Math.min(Math.max(8, top), maxTop);
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+}
+
+function closeWorkEngineBar() {
+  const bar = $('workEngineBar');
+  const btn = $('workEngineToggleBtn');
+  if (bar) bar.hidden = true;
+  if (btn) {
+    btn.classList.remove('is-open');
+    btn.setAttribute('aria-expanded', 'false');
+  }
+}
+
+function openWorkEngineBar() {
+  if (!isWorkShell()) return;
+  const bar = $('workEngineBar');
+  const btn = $('workEngineToggleBtn');
+  if (!bar || !btn) return;
+  closeModelMenu();
+  closeReviewMenu();
+  closeWorkPlusMenu();
+  closeWorkPersonaMenu();
+  closeBrandModeMenu();
+  closeSidebarFilterMenu();
+  closeBotContextMenu();
+  renderWorkEngineBar({ force: true });
+  bar.hidden = false;
+  btn.classList.add('is-open');
+  btn.setAttribute('aria-expanded', 'true');
+  placeWorkEngineMenu();
+  requestAnimationFrame(placeWorkEngineMenu);
+  if (!getWorkHarnesses().length) {
+    void ensureWorkHarnessesLoaded({ refresh: false });
+  }
+}
+
+function toggleWorkEngineBar() {
+  if (isWorkEngineBarOpen()) closeWorkEngineBar();
+  else openWorkEngineBar();
+}
+
+function formatWorkEngineSub(harness) {
+  const raw = String(harness?.hostVersion || harness?.version || '').trim().replace(/^v/i, '');
+  if (!raw) return 'CLI';
+  const match = raw.match(/\d+(?:\.\d+){1,2}/);
+  if (match) return `v${match[0]}`;
+  return raw.slice(0, 12);
+}
+
+function renderWorkEngineBar({ force = false } = {}) {
+  const switcher = $('workEngineSwitcher');
+  const bar = $('workEngineBar');
+  const toggleBtn = $('workEngineToggleBtn');
+  const toggleLabel = $('workEngineToggleLabel');
+  if (!bar) return;
+  const work = isWorkShell();
+  if (switcher) switcher.hidden = !work;
+  if (!work) {
+    closeWorkEngineBar();
+    return;
+  }
+
+  const activeEngine = resolveActiveWorkEngine();
+  const installedClis = getInstalledWorkHarnesses();
+  const engines = [
+    {
+      id: 'builtin',
+      label: '内置 API',
+      sub: 'API',
+      title: '使用已配置的内置 API 供应商与原生工作区工具',
+    },
+    ...installedClis.map((h) => {
+      const sub = formatWorkEngineSub(h);
+      const label = WORK_CLIENT_LABELS[h.id] || h.name || h.id;
+      return {
+        id: h.id,
+        label,
+        sub,
+        title: `${label}${sub && sub !== 'CLI' ? ` ${sub}` : ''} · 切换执行引擎并联动原生模型`,
+      };
+    }),
+  ];
+
+  const activeObj = engines.find((e) => e.id === activeEngine) || engines[0];
+  if (toggleLabel) toggleLabel.textContent = activeObj?.label || '内置 API';
+  if (toggleBtn) {
+    toggleBtn.title = `当前执行引擎：${activeObj?.label || '内置 API'}（点击选择执行引擎）`;
+    toggleBtn.setAttribute('aria-label', `切换执行引擎，当前：${activeObj?.label || '内置 API'}`);
+  }
+
+  const sig = `${activeEngine}|${engines.map((e) => `${e.id}:${e.sub}`).join(',')}`;
+  if (!force && bar.dataset.renderSig === sig && bar.querySelectorAll('[data-work-engine]').length === engines.length) {
+    return;
+  }
+  bar.dataset.renderSig = sig;
+
+  const checkIcon = `<svg class="work-engine-check" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false"><path d="M3.2 8.2 6.35 11.2 12.8 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  const listHtml = engines.map((eng) => {
+    const active = activeEngine === eng.id;
+    return `<button type="button" class="work-engine-pill${active ? ' is-active' : ''}" role="option" aria-selected="${active}" data-work-engine="${escapeHtml(eng.id)}" title="${escapeHtml(eng.title)}">
+      <span class="work-engine-label">${escapeHtml(eng.label)}</span>
+      <span class="work-engine-meta">
+        ${eng.sub ? `<span class="work-engine-sub">${escapeHtml(eng.sub)}</span>` : ''}
+        ${checkIcon}
+      </span>
+    </button>`;
+  }).join('');
+
+  bar.innerHTML = `
+    <div class="codex-model-head">
+      <span class="codex-model-head-title">选择执行引擎</span>
+      <button type="button" class="codex-model-head-btn" data-work-engine-action="manage" title="管理本机 CLI 引擎与工作区">管理</button>
+    </div>
+    <div class="work-engine-list thin-scroll">${listHtml}</div>
+  `;
+
+  bar.querySelector('[data-work-engine-action="manage"]')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    closeWorkEngineBar();
+    window.__dimensionOpenClientSettings?.('cli-sandbox');
+  });
+
+  bar.querySelectorAll('[data-work-engine]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const eng = btn.dataset.workEngine;
+      closeWorkEngineBar();
+      if (eng) void applyWorkClientChoice(eng);
+    });
+  });
+
+  if (!bar.hidden) requestAnimationFrame(placeWorkEngineMenu);
+}
+
+function syncWorkComposerControls() {
+  const work = isWorkShell();
+  if ($('workPlusWrap')) $('workPlusWrap').hidden = !work;
+  if ($('workPetHost')) $('workPetHost').hidden = !work;
+  renderWorkEngineBar();
+  syncReviewEntry();
+  const stopBtn = $('workStopBtn');
+  const sendBtn = $('sendBtn');
+  if (work && stopBtn && sendBtn) {
+    const stopping = !stopBtn.hidden;
+    sendBtn.hidden = stopping;
+  } else if (sendBtn) {
+    sendBtn.hidden = false;
+  }
+  if (work) workPetCompanion?.renderPets?.();
+}
+
+function workMonoIcon(name, size = 14) {
+  const paths = {
+    attach: '<path d="m13.1 7.35-5.2 5.2a3.25 3.25 0 0 1-4.6-4.6l5.45-5.45a2.15 2.15 0 1 1 3.05 3.05L6.55 10.8a1.05 1.05 0 0 1-1.5-1.5l4.65-4.65"/>',
+    folder: '<path d="M2.25 4.5A1.5 1.5 0 0 1 3.75 3h2.6a1.5 1.5 0 0 1 1.15.54l.9 1.08h3.85a1.5 1.5 0 0 1 1.5 1.5v5.63a1.5 1.5 0 0 1-1.5 1.5h-8.5a1.5 1.5 0 0 1-1.5-1.5V4.5Z"/>',
+    globe: '<circle cx="8" cy="8" r="5.75"/><path d="M2.5 8h11M8 2.25c1.6 1.6 2.4 3.5 2.4 5.75S9.6 12.15 8 13.75c-1.6-1.6-2.4-3.5-2.4-5.75S6.4 3.85 8 2.25Z"/>',
+    blueprint: '<rect x="2.25" y="2.25" width="4.5" height="4.5" rx="1"/><rect x="9.25" y="2.25" width="4.5" height="4.5" rx="1"/><rect x="5.75" y="9.25" width="4.5" height="4.5" rx="1"/><path d="M6.75 4.5h2.5M4.5 6.75v1.25a1.25 1.25 0 0 0 1.25 1.25h.25M11.5 6.75v1.25a1.25 1.25 0 0 1-1.25 1.25H10"/>',
+    package: '<path d="M8 2.1 13.25 5v6L8 13.9 2.75 11V5L8 2.1Z"/><path d="M2.95 5.1 8 8l5.05-2.9M8 8v5.9"/>',
+    sliders: '<path d="M3 4.5h10M3 8h10M3 11.5h10"/><circle cx="6" cy="4.5" r="1.4" fill="var(--color-raised, currentColor)"/><circle cx="10.5" cy="8" r="1.4" fill="var(--color-raised, currentColor)"/><circle cx="7.5" cy="11.5" r="1.4" fill="var(--color-raised, currentColor)"/>',
+    keyboard: '<rect x="1.75" y="3.75" width="12.5" height="8.5" rx="1.6"/><path d="M4.5 6.75h.01M7 6.75h.01M9.5 6.75h.01M11.5 6.75h.01M5 9.75h6"/>',
+    scale: '<path d="M8 2.5v11M4.5 13.5h7M3 5.25h10"/><path d="M3.25 5.25 2 8.75a2 2 0 0 0 3.7 0L4.45 5.25M11.55 5.25 10.3 8.75a2 2 0 0 0 3.7 0l-1.25-3.5"/>',
+    branch: '<circle cx="4.5" cy="4.25" r="1.6"/><circle cx="11.5" cy="4.25" r="1.6"/><circle cx="8" cy="11.75" r="1.6"/><path d="M4.5 5.85v1.4a2.25 2.25 0 0 0 2.25 2.25H8m3.5-3.65v1.4a2.25 2.25 0 0 1-2.25 2.25H8v.65"/>',
+    compass: '<circle cx="8" cy="8" r="5.75"/><path d="m10.35 5.65-1.35 3.35-3.35 1.35 1.35-3.35 3.35-1.35Z"/>',
+    file: '<path d="M4.25 2.25h5.1L12.5 5.4v8.35a1 1 0 0 1-1 1h-7.25a1 1 0 0 1-1-1v-10.5a1 1 0 0 1 1-1Z"/><path d="M9.25 2.4v3.1h3.1"/>',
+    chat: '<path d="M3 3.75h10a1.25 1.25 0 0 1 1.25 1.25v5.5A1.25 1.25 0 0 1 13 11.75H6.5L3.5 14v-2.25H3A1.25 1.25 0 0 1 1.75 10.5V5A1.25 1.25 0 0 1 3 3.75Z"/>',
+  };
+  return `<svg class="work-mono-ico" width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${paths[name] || ''}</svg>`;
+}
+
+function renderWorkPlusMenu() {
+  const menu = $('workPlusMenu');
+  if (!menu) return;
+  const cwd = String(state.workSettings?.projectCwd || '').trim();
+  const cwdShort = cwd ? (cwd.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() || cwd) : '默认工作区';
+  const dockOpen = Boolean(workDock?.isOpen?.());
+  const hasRun = Boolean(workSession?.currentRunId?.());
+  menu.innerHTML = `
+    <button type="button" class="wcp-item" role="menuitem" data-wplus="attach">
+      <span class="wcp-item-main">${workMonoIcon('attach')}<span>添加附件 / 图片</span></span>
+    </button>
+    <button type="button" class="wcp-item" role="menuitem" data-wplus="cwd">
+      <span class="wcp-item-main">${workMonoIcon('folder')}<span>切换工作目录</span></span>
+      <span class="wcp-item-meta">${escapeHtml(cwdShort)}</span>
+    </button>
+    <button type="button" class="wcp-item" role="menuitem" data-wplus="browser">
+      <span class="wcp-item-main">${workMonoIcon('globe')}<span>${dockOpen ? '收起右侧工作台' : '右侧工作台与浏览器'}</span></span>
+    </button>
+    <button type="button" class="wcp-item" role="menuitem" data-wplus="blueprint">
+      <span class="wcp-item-main">${workMonoIcon('blueprint')}<span>打开自由蓝图画布</span></span>
+    </button>
+    ${hasRun ? `<button type="button" class="wcp-item" role="menuitem" data-wplus="handoff">
+      <span class="wcp-item-main">${workMonoIcon('package')}<span>导出任务交接包</span></span>
+    </button>` : ''}
+    <div class="wcp-sep" role="separator"></div>
+    <button type="button" class="wcp-item" role="menuitem" data-wplus="cli-settings">
+      <span class="wcp-item-main">${workMonoIcon('sliders')}<span>CLI 引擎与安装管理</span></span>
+    </button>
+    <button type="button" class="wcp-item" role="menuitem" data-wplus="keys">
+      <span class="wcp-item-main">${workMonoIcon('keyboard')}<span>快捷键说明</span></span>
+    </button>
+  `;
+  menu.querySelectorAll('[data-wplus]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const act = btn.dataset.wplus;
+      closeWorkPlusMenu();
+      if (act === 'attach') $('workAttachInput')?.click();
+      else if (act === 'cwd') void pickWorkCwd();
+      else if (act === 'browser') workDock?.toggleBrowser?.();
+      else if (act === 'blueprint') void openWorkDrawerFreeCanvas();
+      else if (act === 'handoff') void triggerWorkHandoffExport(workSession?.currentRunId?.() || '');
+      else if (act === 'cli-settings') window.__dimensionOpenClientSettings?.('cli-sandbox');
+      else if (act === 'keys') openKeyboardHelp();
+    });
+  });
+}
+
+async function applyWorkClientChoice(cliEngine) {
+  const botId = state.botId;
+  if (!botId) return;
+
+  if (cliEngine === 'builtin') {
+    const activeApi = resolveWorkActiveModelState('builtin');
+    state.workSettings = {
+      ...(state.workSettings || {}),
+      cliEngine: 'builtin',
+      workLead: { mode: 'api', engineId: '', providerId: '', model: '', reasoningEffort: activeApi.reasoningEffort },
+    };
+    renderWorkEngineBar();
+    renderModels();
+    if (isModelMenuOpen()) placeModelMenu();
+
+    try {
+      const data = await api('/api/dimension/work/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({ botId, cliEngine: 'builtin', workLead: { mode: 'api' } }),
+      });
+      if (data?.settings) mergeWorkSettings(data.settings);
+      const curSel = currentSelection();
+      if (isCliSelection(curSel)) {
+        const firstApi = modelChoices()[0];
+        if (firstApi) {
+          const { effort: firstEff } = resolvePreferredWorkEffort('builtin', firstApi.model, '');
+          await switchModel({ providerId: firstApi.providerId, model: firstApi.model, reasoningEffort: firstEff }, { syncWorkLead: true }).catch(() => {});
+        }
+      } else if (activeApi.providerId && activeApi.model) {
+        const curEff = String(curSel?.reasoningEffort || '').trim().toLowerCase();
+        const curEffNorm = curEff === 'xhigh' ? 'max' : curEff;
+        if (curEffNorm !== activeApi.reasoningEffort) {
+          const nextSel = { providerId: activeApi.providerId, model: activeApi.model, reasoningEffort: activeApi.reasoningEffort };
+          state.conversationModel = nextSel;
+          if (!state.modelSelection || !isCliSelection(state.modelSelection)) {
+            state.modelSelection = nextSel;
+          }
+          await persistConversationModel(nextSel, true, true).catch(() => {});
+        }
+      }
+      workUi?.sync();
+      syncWorkComposerControls();
+      renderModels();
+      if (isModelMenuOpen()) placeModelMenu();
+      contextUsageUi?.refresh();
+      const refreshedApi = resolveWorkActiveModelState('builtin');
+      toast(`已切换为：内置 API${refreshedApi.model ? ` · ${refreshedApi.displayLabel}` : ''}`);
+    } catch (err) {
+      toast(`切换引擎失败：${err?.message || err}`);
+    }
+    return;
+  }
+
+  // CLI engine selected: strictly link right-side model & effort to THIS CLI's own native model
+  const active = resolveWorkActiveModelState(cliEngine);
+  const nextSource = 'native';
+  const nextProv = String(active.providerId || '');
+  const nextModel = String(active.model || '');
+  const nextEffort = String(active.reasoningEffort || '');
+
+  const prevCfgs = (state.workSettings?.cliEngineConfigs && typeof state.workSettings.cliEngineConfigs === 'object')
+    ? { ...state.workSettings.cliEngineConfigs }
+    : {};
+  prevCfgs[cliEngine] = {
+    modelSource: nextSource,
+    providerId: nextProv,
+    model: nextModel,
+    reasoningEffort: nextEffort,
+  };
+  state.workSettings = {
+    ...(state.workSettings || {}),
+    cliEngine,
+    cliModelSource: nextSource,
+    cliEngineConfigs: prevCfgs,
+  };
+  renderWorkEngineBar();
+  renderModels();
+  if (isModelMenuOpen()) placeModelMenu();
+
+  try {
+    const data = await api('/api/dimension/work/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        botId,
+        cliEngine,
+        cliModelSource: nextSource,
+        cliEngineConfig: {
+          engineId: cliEngine,
+          modelSource: nextSource,
+          providerId: nextProv,
+          model: nextModel,
+          reasoningEffort: nextEffort,
+        },
+      }),
+    });
+    if (data?.settings) mergeWorkSettings(data.settings);
+    workUi?.sync();
+    syncWorkComposerControls();
+    renderModels();
+    if (isModelMenuOpen()) placeModelMenu();
+    contextUsageUi?.refresh();
+    const refreshed = resolveWorkActiveModelState(cliEngine);
+    toast(`已切换至 ${WORK_CLIENT_LABELS[cliEngine] || cliEngine}${refreshed.displayLabel ? ` · ${refreshed.displayLabel}` : ''}`);
+  } catch (err) {
+    toast(`切换引擎失败：${err?.message || err}`);
+  }
+}
+
+function bindWorkComposerControls() {
+  const plusBtn = $('workPlusBtn');
+  const engineToggleBtn = $('workEngineToggleBtn');
+  const switchBtn = $('chatHeaderSwitchBtn');
+  if (plusBtn && plusBtn.dataset.bound !== '1') {
+    plusBtn.dataset.bound = '1';
+    plusBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (isWorkPlusMenuOpen()) { closeWorkPlusMenu(); return; }
+      closeModelMenu();
+      closeReviewMenu();
+      closeWorkEngineBar();
+      closeWorkPersonaMenu();
+      renderWorkPlusMenu();
+      const menu = $('workPlusMenu');
+      if (menu) menu.hidden = false;
+      plusBtn.classList.add('is-open');
+      plusBtn.setAttribute('aria-expanded', 'true');
+    });
+  }
+  if (engineToggleBtn && engineToggleBtn.dataset.bound !== '1') {
+    engineToggleBtn.dataset.bound = '1';
+    engineToggleBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleWorkEngineBar();
+    });
+  }
+  if (switchBtn && switchBtn.dataset.bound !== '1') {
+    switchBtn.dataset.bound = '1';
+    switchBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleWorkPersonaMenu();
+    });
+  }
+  if (document.documentElement.dataset.workComposerMenusBound !== '1') {
+    document.documentElement.dataset.workComposerMenusBound = '1';
+    document.addEventListener('pointerdown', (e) => {
+      if (isWorkPlusMenuOpen() && !e.target.closest('#workPlusWrap')) closeWorkPlusMenu();
+      if (isWorkEngineBarOpen() && !e.target.closest('#workEngineBar, #workEngineToggleBtn, #workEngineSwitcher')) closeWorkEngineBar();
+      if (isWorkPersonaMenuOpen() && !e.target.closest('#workPersonaMenu, #chatHeaderSwitchBtn')) closeWorkPersonaMenu();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (isWorkEngineBarOpen()) { e.preventDefault(); closeWorkEngineBar(); return; }
+      if (isWorkPlusMenuOpen()) { e.preventDefault(); closeWorkPlusMenu(); return; }
+      if (isWorkPersonaMenuOpen()) {
+        e.preventDefault();
+        if (workPersonaSearchOpen) {
+          if (workPersonaSearchQuery) {
+            workPersonaSearchQuery = '';
+            const inp = $('wpmSearchInput');
+            if (inp) { inp.value = ''; inp.focus(); }
+            renderWorkPersonaList($('workPersonaMenu'));
+          } else {
+            setWorkPersonaSearchOpen(false);
+          }
+        } else {
+          closeWorkPersonaMenu();
+        }
+      }
+    });
+    const repositionWorkMenus = () => {
+      if (isWorkPersonaMenuOpen()) placeWorkPersonaMenu();
+      if (isWorkEngineBarOpen()) placeWorkEngineMenu();
+    };
+    window.addEventListener('resize', repositionWorkMenus);
+    window.visualViewport?.addEventListener('resize', repositionWorkMenus);
+    window.visualViewport?.addEventListener('scroll', repositionWorkMenus);
+  }
+  syncWorkComposerControls();
+}
+
+async function startNewWorkSessionFromSidebar() {
+  if (!isWorkShell()) setShellMode('work', { restoreSelection: false });
+  if (!state.activeGroupId && state.soloWork && state.botId) {
+    workSession.startNewThread();
+    workDock?.setActiveRunId?.('');
+    workPetCompanion?.setRunId?.('');
+    workRosterTree?.render();
+    syncConversationChrome();
+    $('composerInput')?.focus();
+    return;
+  }
+  const targetBotId = state.lastSelectedBots?.work || state.botId || knownBots()[0]?.id || '';
+  if (!targetBotId) {
+    openCreateBot();
+    return;
+  }
+  state.pendingWorkFocus = { botId: targetBotId, newThread: true };
+  await activateBot(targetBotId);
+  $('composerInput')?.focus();
+}
+
+function createMenuAnchor() {
+  return $('newBotBtn') || $('sidebarNewChatBtn');
+}
+
 function isCreateMenuOpen() {
   const menu = $('createMenu');
   return Boolean(menu && !menu.hidden);
 }
 
 function placeCreateMenu() {
-  const btn = $('newBotBtn');
+  const btn = createMenuAnchor();
   const menu = $('createMenu');
   if (!btn || !menu || menu.hidden) return;
   const gap = 8;
@@ -5578,15 +7398,17 @@ function placeCreateMenu() {
 
 function closeCreateMenu() {
   const menu = $('createMenu');
-  const btn = $('newBotBtn');
+  const btn = createMenuAnchor();
   if (menu) menu.hidden = true;
   if (btn) btn.setAttribute('aria-expanded', 'false');
 }
 
 function openCreateMenu() {
   const menu = $('createMenu');
-  const btn = $('newBotBtn');
+  const btn = createMenuAnchor();
   if (!menu || !btn) return;
+  closeBrandModeMenu();
+  closeSidebarFilterMenu();
   closeReviewMenu();
   closeModelMenu();
   closeBotContextMenu();
@@ -5615,21 +7437,30 @@ function syncSidebarSearchClear() {
 function closeSidebarSearch() {
   const box = $('sidebarSearch');
   const input = $('sidebarSearchInput');
-  const btn = $('searchBotBtn');
+  const btn = $('sidebarSearchToggleBtn') || $('searchBotBtn');
   if (box) box.hidden = true;
   if (input) input.value = '';
-  if (btn) btn.setAttribute('aria-expanded', 'false');
+  if (btn) {
+    btn.classList.remove('is-active');
+    btn.setAttribute('aria-expanded', 'false');
+  }
   syncSidebarSearchClear();
+  workRosterTree?.setFilter?.('');
   renderBotList();
 }
 
 function openSidebarSearch() {
   const box = $('sidebarSearch');
   const input = $('sidebarSearchInput');
-  const btn = $('searchBotBtn');
+  const btn = $('sidebarSearchToggleBtn') || $('searchBotBtn');
   if (!box) return;
+  closeBrandModeMenu();
+  closeSidebarFilterMenu();
   box.hidden = false;
-  if (btn) btn.setAttribute('aria-expanded', 'true');
+  if (btn) {
+    btn.classList.add('is-active');
+    btn.setAttribute('aria-expanded', 'true');
+  }
   syncSidebarSearchClear();
   input?.focus();
 }
@@ -6383,12 +8214,15 @@ function renderStoryStageBar() {
 }
 
 async function openGroup(id, { keepNotice } = {}) {
+  if (isWorkShell()) {
+    setShellMode('chat', { restoreSelection: false });
+  }
   closeMessageMenu();
   state.groupUpdates?.close(); state.groupUpdates = null;
   workSession.close();
   state.historyAbort?.abort(); state.groupAbort?.abort(); state.groupAbort = new AbortController();
   const ticket = state.groupLoadTicket = (state.groupLoadTicket || 0) + 1;
-  // 进群前把当前现场整棵缓存（单聊或某个 bot 的 work 视图），退群时原样恢复，不重连、不重放。
+  // 进群前把当前现场整棵缓存（单聊视图），退群时原样恢复，不重连、不重放。
   if (!state.activeGroupId) {
     const previousBot = state.lastSelectedBots[state.shellMode];
     state.savedPreGroupSelection = { mode: state.shellMode, value: previousBot ? { kind: 'bot', id: previousBot } : null };
@@ -6400,31 +8234,28 @@ async function openGroup(id, { keepNotice } = {}) {
   storyStageSubpanel = '';
   lastStoryForkSig = '';
   lastStoryEndingSig = '';
-  if (isWorkShell()) sidebarActivity.acknowledgeGroup(id);
   setGroupSelecting(false); setGroupQuote(null);
   const transcript = $('transcript'); transcript.innerHTML = '';
   syncConversationChrome(); renderBotList();
-  const mode = isWorkShell() ? 'work' : 'discuss';
+  const mode = 'discuss';
   setPending(groupStreams.busy(id, mode));
   const data = await api(`/api/dimension/groups/${encodeURIComponent(id)}?limit=30&mode=${mode}`, { signal: state.groupAbort.signal });
   if (state.groupLoadTicket !== ticket || state.activeGroupId !== id) return;
   if (data.chatting) remoteChatActive.add(id); else remoteChatActive.delete(id);
   const group = data.group;
   state.groups = knownGroups().map(row => row.id === id ? group : row);
-  if (!isWorkShell()) {
-    if (!keepNotice) addBubble('assistant', `已进入群「${group.name}」。Chat 里大家自由接话，随时可以加入；要派任务时切到 Work。`, '系统');
-    changeTranscript(transcript, () => { for (const m of data.messages || []) {
-      addGroupMsg(m.from, m.text, m.quote, m.ts, m.messageId, m.messageSeq, { ...m, _galHistory: true });
-    } });
-    if (data.hasMore) installEarlierGroupHistory(id, data.before, ticket, mode);
-    // 切换群聊回到剧场群时稳稳滚动到最新一幕底部，避免重置到消息流最顶端
-    const pinGroupBottom = () => {
-      if (state.activeGroupId !== id || isWorkShell()) return;
-      transcript.scrollTop = transcript.scrollHeight;
-    };
-    requestAnimationFrame(() => { pinGroupBottom(); requestAnimationFrame(pinGroupBottom); });
-    setTimeout(pinGroupBottom, 120);
-  }
+  if (!keepNotice) addBubble('assistant', `已进入群「${group.name}」，大家随时可以自由接话。`, '系统');
+  changeTranscript(transcript, () => { for (const m of data.messages || []) {
+    addGroupMsg(m.from, m.text, m.quote, m.ts, m.messageId, m.messageSeq, { ...m, _galHistory: true });
+  } });
+  if (data.hasMore) installEarlierGroupHistory(id, data.before, ticket, mode);
+  // 切换群聊回到剧场群时稳稳滚动到最新一幕底部，避免重置到消息流最顶端
+  const pinGroupBottom = () => {
+    if (state.activeGroupId !== id || isWorkShell()) return;
+    transcript.scrollTop = transcript.scrollHeight;
+  };
+  requestAnimationFrame(() => { pinGroupBottom(); requestAnimationFrame(pinGroupBottom); });
+  setTimeout(pinGroupBottom, 120);
   await ensureMemberBots(group?.members || []);
   if (state.groupLoadTicket !== ticket || state.activeGroupId !== id) return;
   renderGroupSection();
@@ -6432,27 +8263,7 @@ async function openGroup(id, { keepNotice } = {}) {
   syncConversationChrome();
   setPending(groupStreams.busy(id, mode));
   workUi?.sync();
-  if (isWorkShell()) {
-    const leadId = group?.ownerId || group?.members?.[0] || state.botId;
-    const gFocus = state.pendingGroupWorkFocus?.groupId === id ? state.pendingGroupWorkFocus : null;
-    if (gFocus) state.pendingGroupWorkFocus = null;
-    await workSession.open({
-      botId: leadId,
-      groupId: id,
-      ...(gFocus?.runId ? { focusRunId: gFocus.runId } : {}),
-      ...(gFocus?.newThread ? { newThread: true } : {}),
-    });
-    if (!workSession.isNewThread() && data.messages?.some(row => row.mode === 'work')) {
-      const history = document.createElement('details'); history.className = 'work-legacy';
-      const title = document.createElement('summary'); title.textContent = '早期群工作记录'; history.append(title);
-      for (const row of data.messages.filter(row => row.mode === 'work')) {
-        const text = document.createElement('div'); text.className = 'work-message'; text.textContent = `${botNameOf(row.from)}：${row.text}`; history.append(text);
-      }
-      appendTranscript(transcript, history);
-    }
-    workRosterTree?.render();
-  }
-  else if (typeof EventSource === 'function') {
+  if (typeof EventSource === 'function') {
     const after = Math.max(0, ...(data.messages || []).map(row => row.messageSeq || 0));
     const updates = new EventSource(`/api/dimension/groups/${encodeURIComponent(id)}/events?after=${after}`);
     state.groupUpdates = updates;
@@ -6618,18 +8429,19 @@ function syncGroupModeSwitch() {
 }
 
 const groupSendRetries = new Map();
-async function sendGroup(text, { mode = isWorkShell() ? 'work' : 'discuss' } = {}) {
+async function sendGroup(text, { mode = 'discuss' } = {}) {
+  const safeMode = 'discuss';
   const id = state.activeGroupId;
   const shellMode = state.shellMode;
-  const ticket = groupStreams.begin(id, mode);
+  const ticket = groupStreams.begin(id, safeMode);
   const visible = () => state.activeGroupId === id && state.shellMode === shellMode && groupStreams.current(ticket);
-  const thoughts = createThoughtStream({ getTranscript: () => $('transcript'), visible: () => visible() && ticket.mode === 'work', nameOf: botNameOf });
+  const thoughts = createThoughtStream({ getTranscript: () => $('transcript'), visible: () => false, nameOf: botNameOf });
   const quote = takeGroupQuote();
-  const retryKey = JSON.stringify({ id, mode, text, quote: quote?.sourceRef });
+  const retryKey = JSON.stringify({ id, mode: safeMode, text, quote: quote?.sourceRef });
   const requestId = groupSendRetries.get(retryKey) || crypto.randomUUID();
   groupSendRetries.set(retryKey, requestId);
   if (groupSendRetries.size > 32) groupSendRetries.delete(groupSendRetries.keys().next().value);
-  if (mode === 'discuss') { clearSpeaking($('transcript')); syncGroupChatControls(); }
+  clearSpeaking($('transcript')); syncGroupChatControls();
   const submittedRow = addGroupMsg('user', text, quote);
   setPending(true);
   let streamRunId = null;
@@ -6637,7 +8449,7 @@ async function sendGroup(text, { mode = isWorkShell() ? 'work' : 'discuss' } = {
     const res = await fetch(`/api/dimension/groups/${encodeURIComponent(id)}/say`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, workBotId: state.botId, mode, requestId, ...(quote ? { quote: quote.sourceRef } : {}) }),
+      body: JSON.stringify({ text, workBotId: state.botId, mode: safeMode, requestId, ...(quote ? { quote: quote.sourceRef } : {}) }),
     });
     if (!res.ok) {
       if (submittedRow.isConnected) submittedRow.remove();
@@ -6668,20 +8480,8 @@ async function sendGroup(text, { mode = isWorkShell() ? 'work' : 'discuss' } = {
         const ev = JSON.parse(payload);
         if (ev.kind === 'run') {
           streamRunId = ev.runId;
-          groupStreams.setMode(ticket, ev.mode || mode);
-          if (groupStreams.current(ticket) && ticket.mode === 'discuss') remoteChatActive.add(id);
-          if (ev.mode === 'work' && streamRunId && groupSendRetries.get(retryKey) === requestId) {
-            groupSendRetries.delete(retryKey);
-          }
-          if (ev.mode === 'work' && groupStreams.current(ticket)) {
-            // The server accepted an explicit work request from Chat. Attach the durable view.
-            addGroupToRoster(id, 'work');
-            if (!visible()) continue;
-            if (!isWorkShell()) { state.selections.work = { kind: 'group', id }; setShellMode('work'); }
-            else await openGroup(id, { keepNotice: true });
-            await reader.cancel();
-            return;
-          }
+          groupStreams.setMode(ticket, 'discuss');
+          if (groupStreams.current(ticket)) remoteChatActive.add(id);
         }
         if (!visible()) continue;
         if (ticket.mode !== 'work' && ['speaking', 'think', 'process', 'status', 'plan', 'tool'].includes(ev.kind)) continue;
@@ -6766,11 +8566,11 @@ function openGroupSettings(id) {
       <div class="field"><label>群主（拆任务、派活、验收）</label><select id="gsOwner">${ownerOptions}</select></div>
       <div class="field"><label>群头像</label><div class="create-bot-avatar-row">
         <button type="button" class="create-bot-library" id="gsUploadAvatar">上传群头像</button>
-        <button type="button" class="create-bot-cancel" id="gsResetAvatar" ${group.hasAvatar ? '' : 'hidden'}>恢复纸印</button>
+        <button type="button" class="create-bot-cancel" id="gsResetAvatar" ${group.hasAvatar ? '' : 'hidden'}>恢复默认头像</button>
         <input type="file" id="gsAvatarInput" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
       </div></div>
-      <div class="field"><label>纸印形状</label><select id="gsShape">${shapeOpts}</select></div>
-      <div class="field"><label>纸印颜色</label><select id="gsColor">${colorOpts}</select></div>
+      <div class="field"><label>头像形状</label><select id="gsShape">${shapeOpts}</select></div>
+      <div class="field"><label>头像颜色</label><select id="gsColor">${colorOpts}</select></div>
       <div class="modal-actions" style="display:flex;gap:10px;justify-content:space-between;margin-top:16px">
         <button type="button" class="text-btn" id="gsDelete">从 ${modeLabel} 名单移除</button>
         <button type="button" class="send-btn" id="gsSave">保存</button>
@@ -6814,7 +8614,7 @@ function openGroupSettings(id) {
       await api(`/api/dimension/groups/${encodeURIComponent(id)}/avatar`, { method: 'DELETE' });
       await reloadGroups();
       avatarReset.hidden = true;
-      avatarMessage.textContent = '已恢复纸印。';
+      avatarMessage.textContent = '已恢复默认头像。';
     } catch (err) { avatarMessage.textContent = err.message || '删除失败'; }
     finally { avatarPending(false); }
   });
@@ -6869,13 +8669,375 @@ function openGroupSettings(id) {
 }
 
 
+const WORK_DRAWER_BLUEPRINT_PRESETS = [
+  {
+    id: 'creator_reviewer',
+    icon: 'scale',
+    title: '主创 + 异模型审校',
+    desc: '主力实现 → 异模型挑刺 → 验收回流',
+  },
+  {
+    id: 'parallel_research',
+    icon: 'branch',
+    title: '双模型并行调研 + 融合',
+    desc: '双视角并跑 → 交叉融合',
+  },
+  {
+    id: 'plan_build_verify',
+    icon: 'compass',
+    title: '规划 → 原生 CLI → 独立核验',
+    desc: 'API 规划 → 原生 CLI → 审校',
+  },
+];
+
+async function applyWorkDrawerBlueprintPreset(presetId) {
+  const runId = workSession?.currentRunId?.() || '';
+  if (!runId) {
+    openDrawer(false);
+    workDock?.openCanvas?.();
+    toast('已打开自由蓝图画布；发起任务后也可一键套用该蓝图预设');
+    return;
+  }
+  openDrawer(false);
+  if (typeof workSession?.applyBlueprintPreset === 'function') {
+    try {
+      await workSession.applyBlueprintPreset(runId, presetId);
+      return;
+    } catch {}
+  }
+  try {
+    const result = await api(`/api/dimension/work/runs/${encodeURIComponent(runId)}/blueprint-preset`, {
+      method: 'POST',
+      body: JSON.stringify({ preset: presetId }),
+    });
+    const cid = result?.graph?.id || result?.run?.routePlan?.blueprintCanvasId;
+    try { await workDock?.refreshCanvasLibrary?.(); } catch {}
+    if (cid) {
+      await workDock?.openCanvasGraph?.(cid, {
+        runId,
+        canvasId: cid,
+        onExecute: async (id) => {
+          await api(`/api/dimension/work/runs/${encodeURIComponent(runId)}/execute-blueprint`, {
+            method: 'POST',
+            body: JSON.stringify({ canvasId: id, text: '按当前蓝图开始执行' }),
+          });
+          await workSession?.refresh?.();
+        },
+      });
+    } else {
+      workDock?.openCanvas?.();
+    }
+    await workSession?.refresh?.();
+    const meta = WORK_DRAWER_BLUEPRINT_PRESETS.find((p) => p.id === presetId);
+    toast(`已展开「${meta?.title || presetId}」蓝图预设`);
+  } catch (err) {
+    toast(`蓝图拓展失败：${err?.message || err}`);
+  }
+}
+
+async function openWorkDrawerFreeCanvas() {
+  const runId = workSession?.currentRunId?.() || '';
+  openDrawer(false);
+  if (!runId) {
+    workDock?.openCanvas?.();
+    return;
+  }
+  if (typeof workSession?.convertToBlueprint === 'function') {
+    try {
+      await workSession.convertToBlueprint(runId);
+      return;
+    } catch {}
+  }
+  try {
+    const result = await api(`/api/dimension/work/runs/${encodeURIComponent(runId)}/to-blueprint`, {
+      method: 'POST',
+      body: '{}',
+    });
+    const cid = result?.graph?.id || result?.run?.routePlan?.blueprintCanvasId;
+    if (cid) {
+      await workDock?.openCanvasGraph?.(cid, {
+        runId,
+        canvasId: cid,
+        onExecute: async (id) => {
+          await api(`/api/dimension/work/runs/${encodeURIComponent(runId)}/execute-blueprint`, {
+            method: 'POST',
+            body: JSON.stringify({ canvasId: id, text: '按当前蓝图开始执行' }),
+          });
+          await workSession?.refresh?.();
+        },
+      });
+      await workSession?.refresh?.();
+      return;
+    }
+  } catch {}
+  workDock?.openCanvas?.();
+}
+
+async function triggerWorkHandoffExport(runId) {
+  const targetId = String(runId || workSession?.currentRunId?.() || '').trim();
+  if (!targetId) {
+    toast('当前暂无可导出的运行会话，请先发起一次任务');
+    return;
+  }
+  if (typeof workSession?.openHandoff === 'function') {
+    openDrawer(false);
+    workSession.openHandoff(targetId);
+    return;
+  }
+  try {
+    toast('正在打包任务交接包…');
+    const res = await fetch(`/api/dimension/work/runs/${encodeURIComponent(targetId)}/handoff`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ includeAttachments: true }),
+    });
+    if (!res.ok) {
+      let msg = `导出失败 (${res.status})`;
+      try {
+        const j = await res.json();
+        msg = j?.error?.message || j?.error || msg;
+      } catch {}
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `dimension-handoff-${targetId.slice(0, 12)}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1200);
+    toast('已导出任务交接包');
+  } catch (err) {
+    toast(err?.message || '导出交接包失败');
+  }
+}
+
+let workDrawerKanbanTicket = 0;
+
+async function renderWorkDrawerKanban(container) {
+  if (!container) return;
+  const ticket = ++workDrawerKanbanTicket;
+  const botId = state.botId || activeWorkPersonaBot()?.id || '';
+  const activeRunId = workSession?.currentRunId?.() || '';
+  if (!botId) {
+    container.innerHTML = '<p class="wd-kanban-empty">尚未选定工作区伙伴。</p>';
+    return;
+  }
+  try {
+    const sessData = await api(`/api/dimension/work/sessions?botId=${encodeURIComponent(botId)}`);
+    if (ticket !== workDrawerKanbanTicket || !isWorkShell()) return;
+    const runs = Array.isArray(sessData?.runs) ? sessData.runs.filter((r) => r && !r.groupId) : [];
+    const currentRun = activeRunId
+      ? (runs.find((r) => r.id === activeRunId) || runs[0] || null)
+      : (workSession?.isNewThread?.() ? null : (runs[0] || null));
+
+    if (!currentRun) {
+      container.innerHTML = `<div class="kanban-card is-idle">
+        <div class="kc-title">当前会话 <span class="kc-status">空白待命</span></div>
+        <div class="kc-meta">在下方输入框下达委托，或点击上方「蓝图模型拓展」编排多模型流程。</div>
+      </div>`;
+      return;
+    }
+
+    const statusLabels = {
+      queued: '排队中',
+      planning: '规划中',
+      'waiting-approval': '等待审批',
+      running: '进行中',
+      stopping: '正在停止',
+      completed: '已完成',
+      partial: '部分交付',
+      failed: '执行失败',
+      cancelled: '已取消',
+      interrupted: '已中断',
+    };
+    const isActiveRun = ['queued', 'planning', 'running', 'waiting-approval'].includes(currentRun.status);
+    const statusCls = isActiveRun
+      ? 'is-doing'
+      : (currentRun.status === 'completed' ? 'is-done' : (currentRun.status === 'failed' ? 'is-failed' : 'is-idle'));
+    const statusText = statusLabels[currentRun.status] || currentRun.status || '待命';
+    const promptSummary = String(currentRun.title || currentRun.prompt || currentRun.goal || '工坊任务').trim().slice(0, 140);
+    const bpNodes = Array.isArray(currentRun.routePlan?.blueprintNodes) ? currentRun.routePlan.blueprintNodes : [];
+    const todos = Array.isArray(currentRun.todos) ? currentRun.todos : [];
+
+    let artifactFiles = [];
+    try {
+      const art = await api(`/api/dimension/work/runs/${encodeURIComponent(currentRun.id)}/artifacts`);
+      if (ticket !== workDrawerKanbanTicket || !isWorkShell()) return;
+      const list = Array.isArray(art?.files) ? art.files : (Array.isArray(art?.artifacts) ? art.artifacts : []);
+      artifactFiles = list.slice(0, 6);
+    } catch {}
+
+    const stepsHtml = bpNodes.length
+      ? `<div class="wd-kanban-subhead">蓝图步骤（${bpNodes.length}）</div>
+         <div class="wd-kanban-steps">${bpNodes.slice(0, 6).map((n, i) => {
+           const label = String(n?.title || n?.label || n?.role || n?.id || `步骤 ${i + 1}`);
+           const st = String(n?.status || '').trim();
+           return `<div class="wd-kanban-step"><span class="wd-step-idx">${i + 1}</span><span class="wd-step-text">${escapeHtml(label)}</span>${st ? `<span class="wd-step-tag">${escapeHtml(statusLabels[st] || st)}</span>` : ''}</div>`;
+         }).join('')}</div>`
+      : (todos.length
+          ? `<div class="wd-kanban-subhead">执行清单（${todos.length}）</div>
+             <div class="wd-kanban-steps">${todos.slice(0, 6).map((t) => {
+               const done = t?.status === 'completed' || t?.done === true;
+               return `<div class="wd-kanban-step${done ? ' is-done' : ''}"><span class="wd-step-idx">${done ? '✓' : '·'}</span><span class="wd-step-text">${escapeHtml(String(t?.content || t?.title || t?.text || ''))}</span></div>`;
+             }).join('')}</div>`
+          : '');
+
+    const filesHtml = artifactFiles.length
+      ? `<div class="wd-kanban-subhead">会话产物（${artifactFiles.length}）</div>
+         <div class="wd-kanban-files">${artifactFiles.map((f) => {
+           const fname = typeof f === 'string' ? f : String(f?.name || f?.path || f?.relPath || '产物文件');
+           const shortName = fname.split(/[\\/]/).filter(Boolean).pop() || fname;
+           return `<button type="button" class="wd-file-chip" data-wd-open-art="${escapeHtml(currentRun.id)}" title="${escapeHtml(fname)}">${workMonoIcon('file', 12)}<span>${escapeHtml(shortName)}</span></button>`;
+         }).join('')}</div>`
+      : '';
+
+    container.innerHTML = `
+      <div class="kanban-card ${statusCls}" data-run-status="${escapeHtml(currentRun.status || 'idle')}">
+        <div class="kc-title">${escapeHtml(promptSummary)} <span class="kc-status">${escapeHtml(statusText)}</span></div>
+        <div class="kc-meta">引擎：${escapeHtml(WORK_CLIENT_LABELS[resolveActiveWorkEngine()] || resolveActiveWorkEngine())} · 会话 #${escapeHtml(String(currentRun.id || '').slice(0, 8))}</div>
+        ${stepsHtml}
+        ${filesHtml}
+      </div>
+    `;
+    container.querySelectorAll('[data-wd-open-art]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        const rid = btn.dataset.wdOpenArt;
+        openDrawer(false);
+        if (rid) workDock?.openArtifacts?.(rid);
+      });
+    });
+  } catch {
+    if (ticket === workDrawerKanbanTicket) {
+      container.innerHTML = '<div class="kanban-card is-idle"><div class="kc-title">桌案看板 <span class="kc-status">待命</span></div><div class="kc-meta">暂未读取到任务记录。</div></div>';
+    }
+  }
+}
+
+async function renderWorkDrawer({ loadKanban = true } = {}) {
+  const workBox = $('drawerWork');
+  const groupBox = $('drawerGroup');
+  const botList = $('drawerBotList');
+  const hero = document.querySelector('.drawer-hero');
+  if (!workBox) return;
+
+  // Work 模式下彻底隐藏图四（真名与灵魂 / 记忆回廊 / 心智庭园 / 灵装回路）与群聊抽屉
+  if (groupBox) groupBox.hidden = true;
+  if (botList) botList.hidden = true;
+  if (hero) hero.style.display = 'none';
+  workBox.hidden = false;
+
+  const personaBot = activeWorkPersonaBot();
+  const personaName = (typeof displayBotName === 'function' ? displayBotName(personaBot) : personaBot?.name) || state.botName || '伙伴';
+  const cwd = String(state.workSettings?.projectCwd || '').trim();
+  const cwdShort = cwd ? (cwd.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() || cwd) : '默认工作区';
+  const activeRunId = workSession?.currentRunId?.() || '';
+
+  workBox.innerHTML = `
+    <div class="wd-hero">
+      <span class="wd-hero-avatar seal-slot">${botAvatar(personaBot, 54)}</span>
+      <div class="wd-hero-text">
+        <h2 class="wd-hero-name">${escapeHtml(personaName)}</h2>
+        <p class="wd-hero-meta">当前旁聊参谋与提示词助手</p>
+      </div>
+    </div>
+
+    <section class="wd-section wd-blueprint-section" aria-label="蓝图模型拓展">
+      <div class="wd-sec-head">
+        <h3>${workMonoIcon('blueprint')}<span>蓝图模型拓展</span></h3>
+      </div>
+      <div class="wd-bp-list">
+        ${WORK_DRAWER_BLUEPRINT_PRESETS.map((p) => `
+          <button type="button" class="wd-bp-btn" data-wd-bp-preset="${escapeHtml(p.id)}">
+            <span class="wd-bp-title">${workMonoIcon(p.icon)}<span>${escapeHtml(p.title)}</span></span>
+            <span class="wd-bp-desc">${escapeHtml(p.desc)}</span>
+          </button>
+        `).join('')}
+        <button type="button" class="wd-bp-canvas-btn" id="wdOpenFreeCanvasBtn">
+          <span>打开自由蓝图画布</span>
+        </button>
+      </div>
+    </section>
+
+    <section class="wd-section wd-quick-section" aria-label="工作区与交付快捷">
+      <div class="wd-sec-head">
+        <h3>工作区与交付快捷</h3>
+      </div>
+      <div class="wd-quick-list">
+        <button type="button" class="wd-quick-btn" id="wdPickCwdBtn" title="${escapeHtml(cwd || '默认工作区')}">
+          <span class="wd-quick-main">${workMonoIcon('folder')}<span>切换本机项目目录</span></span>
+          <span class="wd-quick-meta">${escapeHtml(cwdShort)}</span>
+        </button>
+        <button type="button" class="wd-quick-btn" id="wdOpenDockBtn">
+          <span class="wd-quick-main">${workMonoIcon('globe')}<span>任务与内置浏览器面板</span></span>
+          <span class="wd-quick-meta">${workDock?.isOpen?.() ? '已展开' : '打开'}</span>
+        </button>
+        <button type="button" class="wd-quick-btn" id="wdExportHandoffBtn"${activeRunId ? '' : ' data-empty="1"'}>
+          <span class="wd-quick-main">${workMonoIcon('package')}<span>导出交接包</span></span>
+          <span class="wd-quick-meta">${activeRunId ? '当前会话' : '待发起'}</span>
+        </button>
+      </div>
+    </section>
+
+    <section class="wd-section wd-kanban-section" aria-label="桌案进行时">
+      <h3 class="group-kanban-title wd-kanban-title">桌案进行时 · 任务与蓝图看板</h3>
+      <div class="group-kanban" id="workDrawerKanban">
+        <div class="kanban-card is-idle"><div class="kc-title">正在同步看板…</div></div>
+      </div>
+    </section>
+  `;
+
+  workBox.querySelectorAll('[data-wd-bp-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pid = btn.dataset.wdBpPreset;
+      if (pid) void applyWorkDrawerBlueprintPreset(pid);
+    });
+  });
+  workBox.querySelector('#wdOpenFreeCanvasBtn')?.addEventListener('click', () => {
+    void openWorkDrawerFreeCanvas();
+  });
+  workBox.querySelector('#wdPickCwdBtn')?.addEventListener('click', () => {
+    void pickWorkCwd();
+  });
+  workBox.querySelector('#wdOpenDockBtn')?.addEventListener('click', () => {
+    openDrawer(false);
+    workDock?.toggleBrowser?.();
+  });
+  workBox.querySelector('#wdExportHandoffBtn')?.addEventListener('click', () => {
+    void triggerWorkHandoffExport(activeRunId);
+  });
+
+  if (loadKanban) {
+    await renderWorkDrawerKanban(workBox.querySelector('#workDrawerKanban'));
+  }
+}
+
+function syncDrawerContent({ loadDetails = true } = {}) {
+  const workBox = $('drawerWork');
+  if (isWorkShell()) {
+    void renderWorkDrawer({ loadKanban: loadDetails });
+    return;
+  }
+  if (workBox) workBox.hidden = true;
+  void renderGroupDrawer({ loadJobs: loadDetails }).catch(() => {});
+}
+
 // ---- 群信息抽屉：成员管理与成员状态演示 ----
 async function renderGroupDrawer({ loadJobs = true } = {}) {
+  if (isWorkShell()) {
+    await renderWorkDrawer({ loadKanban: loadJobs });
+    return;
+  }
   workSession.refreshRoundtableSeats?.();
   const group = activeGroup();
   const box = $('drawerGroup');
+  const workBox = $('drawerWork');
   const botList = $('drawerBotList');
   const hero = document.querySelector('.drawer-hero');
+  if (workBox) workBox.hidden = true;
   if (!box) return;
   if (!group) {
     box.hidden = true;
@@ -6949,7 +9111,7 @@ async function renderGroupDrawer({ loadJobs = true } = {}) {
       quiet:    { label: '安静', hint: '仅最相关的角色回应，其余成员保持静默。' },
       balanced: { label: '日常', hint: '自然的日常群聊节奏，核心角色接话、旁观者适度插话。' },
       lively:   { label: '热闹', hint: '更积极地接梗与互动，每轮约 4～5 位角色参与。' },
-      party:    { label: '狂欢', hint: '全员自由接话与互动，适合热闹群像与沉浸剧场。⚠ Token 消耗最高。' },
+      party:    { label: '狂欢', hint: '全员自由接话与互动，适合热闹群像与沉浸剧场（注意：Token 消耗最高）。' },
       custom:   { label: '自定义', hint: '自由指定每轮最多允许的发言次数（0–999，0 为静默）。' },
     };
     const curLevel = ACT_META[group.activityLevel] ? group.activityLevel : 'party';
@@ -7516,7 +9678,7 @@ async function renderGroupKanban(group) {
     const status = current ? (data.version === 1 ? labels[current.status] || '状态未知' : '进行中') : '空闲';
     return `<div class="kanban-card ${active ? 'is-doing' : 'is-idle'}" data-run-status="${escapeHtml(current?.status || 'idle')}">
       <div class="kc-title">${escapeHtml(botNameOf(mid))} <span class="kc-status">${status}</span></div>
-      ${said ? `<div class="kc-chat">💬 ${escapeHtml(said)}</div>` : ''}
+      ${said ? `<div class="kc-chat">${workMonoIcon('chat', 12)}<span>${escapeHtml(said)}</span></div>` : ''}
       ${current ? `<div class="kc-meta">${escapeHtml(String(current.job || '').slice(0, 160))}</div>` : ''}
       ${current && step ? `<div class="kc-result">▸ ${escapeHtml(step)}</div>` : ''}
     </div>`;
@@ -8268,22 +10430,45 @@ function bindBotContextMenu() {
 }
 
 function bindLeftbarControls() {
-  const tarotBtn = $('openTarotGalleryBtn');
-  if (tarotBtn && tarotBtn.dataset.bound !== '1') {
-    tarotBtn.dataset.bound = '1';
-    tarotBtn.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      closeCreateMenu();
-      openTarotGalleryWithSwitch();
-    });
-  }
-  const searchBtn = $('searchBotBtn');
+  const brandBtn = $('brandModeBtn');
+  const brandMenu = $('brandModeMenu');
+  const filterBtn = $('sidebarFilterBtn');
+  const searchBtn = $('sidebarSearchToggleBtn') || $('searchBotBtn');
   const searchInput = $('sidebarSearchInput');
   const searchClear = $('sidebarSearchClear');
+  const newChatBtn = $('sidebarNewChatBtn');
   const newBtn = $('newBotBtn');
   const modeBtn = $('modeSwitch');
   const menu = $('createMenu');
+
+  if (brandBtn && brandBtn.dataset.bound !== '1') {
+    brandBtn.dataset.bound = '1';
+    brandBtn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleBrandModeMenu();
+    });
+  }
+  if (brandMenu && brandMenu.dataset.bound !== '1') {
+    brandMenu.dataset.bound = '1';
+    brandMenu.addEventListener('click', (event) => {
+      const opt = event.target.closest('[data-brand-target]');
+      if (!opt) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const target = opt.dataset.brandTarget === 'work' ? 'work' : 'chat';
+      closeBrandModeMenu();
+      setShellMode(target);
+    });
+  }
+  if (filterBtn && filterBtn.dataset.bound !== '1') {
+    filterBtn.dataset.bound = '1';
+    filterBtn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleSidebarFilterMenu();
+    });
+  }
   if (searchBtn && searchBtn.dataset.bound !== '1') {
     searchBtn.dataset.bound = '1';
     searchBtn.addEventListener('click', (event) => {
@@ -8297,6 +10482,7 @@ function bindLeftbarControls() {
     searchInput.dataset.bound = '1';
     searchInput.addEventListener('input', () => {
       syncSidebarSearchClear();
+      workRosterTree?.setFilter?.(sidebarQuery());
       renderBotList();
     });
     searchInput.addEventListener('keydown', (event) => {
@@ -8306,6 +10492,7 @@ function bindLeftbarControls() {
       if (String(searchInput.value || '')) {
         searchInput.value = '';
         syncSidebarSearchClear();
+        workRosterTree?.setFilter?.('');
         renderBotList();
         return;
       }
@@ -8321,7 +10508,22 @@ function bindLeftbarControls() {
         searchInput.focus();
       }
       syncSidebarSearchClear();
+      workRosterTree?.setFilter?.('');
       renderBotList();
+    });
+  }
+  if (newChatBtn && newChatBtn.dataset.bound !== '1') {
+    newChatBtn.dataset.bound = '1';
+    newChatBtn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      closeBrandModeMenu();
+      closeSidebarFilterMenu();
+      if (isWorkShell()) {
+        void startNewWorkSessionFromSidebar();
+      } else {
+        toggleCreateMenu();
+      }
     });
   }
   if (newBtn && newBtn.dataset.bound !== '1') {
@@ -8358,16 +10560,6 @@ function bindLeftbarControls() {
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
       event.preventDefault();
       toggleShellMode();
-    });
-  }
-  const modeSeg = $('modeSegPill');
-  if (modeSeg && modeSeg.dataset.bound !== '1') {
-    modeSeg.dataset.bound = '1';
-    modeSeg.addEventListener('click', (event) => {
-      const tab = event.target.closest('[data-shell-target]');
-      if (!tab) return;
-      event.preventDefault();
-      setShellMode(tab.dataset.shellTarget);
     });
   }
   const sbResizer = $('sidebarResizer');
@@ -8408,9 +10600,20 @@ function bindLeftbarControls() {
   if (document.documentElement.dataset.createMenuBound !== '1') {
     document.documentElement.dataset.createMenuBound = '1';
     document.addEventListener('pointerdown', (event) => {
-      if (!isCreateMenuOpen()) return;
-      if (event.target.closest('#createMenu, #newBotBtn')) return;
-      closeCreateMenu();
+      if (isBrandModeMenuOpen() && !event.target.closest('#brandModeMenu, #brandModeBtn')) {
+        closeBrandModeMenu();
+      }
+      if (isSidebarFilterMenuOpen() && !event.target.closest('#sidebarFilterMenu, #sidebarFilterBtn')) {
+        closeSidebarFilterMenu();
+      }
+      if (isCreateMenuOpen() && !event.target.closest('#createMenu, #sidebarNewChatBtn, #newBotBtn')) {
+        closeCreateMenu();
+      }
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      if (isBrandModeMenuOpen()) { event.preventDefault(); closeBrandModeMenu(); }
+      if (isSidebarFilterMenuOpen()) { event.preventDefault(); closeSidebarFilterMenu(); }
     });
     window.addEventListener('resize', () => { if (isCreateMenuOpen()) placeCreateMenu(); });
     window.visualViewport?.addEventListener('resize', () => { if (isCreateMenuOpen()) placeCreateMenu(); });
@@ -8433,6 +10636,8 @@ function openKeyboardHelp() {
         <div><dt><kbd>Alt</kbd> + <kbd>↑</kbd></dt><dd>工坊：打开审批模式菜单</dd></div>
         <div><dt><kbd>Shift</kbd> + <kbd>F10</kbd> / 菜单键</dt><dd>打开会话或成员的操作菜单</dd></div>
         <div><dt><kbd>Ctrl</kbd> + <kbd>/</kbd></dt><dd>打开本秘籍</dd></div>
+        <div><dt><kbd>Ctrl</kbd> + <kbd>,</kbd></dt><dd>打开或关闭客户端设置</dd></div>
+        <div><dt><kbd>Ctrl</kbd> + <kbd>B</kbd></dt><dd>显示或隐藏左侧栏</dd></div>
         <div><dt><kbd>Esc</kbd></dt><dd>关闭最上层的菜单或弹窗（一次一层）</dd></div>
         <div><dt>沉浸模式 · <kbd>Space</kbd> / <kbd>Enter</kbd></dt><dd>快进当前演译 / 推进下一句 / 轮到你发言</dd></div>
         <div><dt>沉浸模式 · <kbd>←</kbd> / <kbd>→</kbd></dt><dd>回看上一句 / 下一句对话</dd></div>
@@ -8458,22 +10663,39 @@ function cycleVisibleConversation(direction) {
 
 function bindUi() {
   // 抽屉各项的说明文案已统一写在 index.html（“风格化标题 + 白话说明”），这里不再运行时覆盖
-  $('identityBtn').addEventListener('click', () => openDrawer($('drawer').hidden || state.drawerClosing));
+  const toggleDrawerFromIdentity = () => openDrawer($('drawer').hidden || state.drawerClosing);
+  $('identityBtn')?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    toggleDrawerFromIdentity();
+  });
+  $('identityPill')?.addEventListener('click', (event) => {
+    if (event.target.closest('#chatHeaderSwitchBtn')) return;
+    if (event.target.closest('#identityBtn')) return;
+    toggleDrawerFromIdentity();
+  });
   window.addEventListener('resize', syncDrawerLayout);
   window.visualViewport?.addEventListener('resize', syncDrawerLayout);
   bindWindowChrome();
   applyTheme(readClientSettings().theme);
   const clientSettings = bindClientSettings({ api });
   window.__dimensionOpenClientSettings = (pane = '') => clientSettings.open(pane);
-  window.addEventListener('dimension:cli-sandbox-updated', async () => {
+  window.addEventListener('dimension:cli-sandbox-updated', async (event) => {
     try {
-      const grp = currentGroup();
-      const botId = (isWorkShell() && grp) ? (grp.ownerId || grp.members?.[0] || state.botId) : state.botId;
+      const detailHarnesses = event?.detail?.harnesses;
+      if (Array.isArray(detailHarnesses) && detailHarnesses.length) {
+        mergeWorkSettings({ harnesses: detailHarnesses });
+        syncWorkComposerControls();
+        renderModels();
+      }
+      const botId = state.botId;
       if (botId) {
         const data = await api(`/api/dimension/work/settings?botId=${encodeURIComponent(botId)}`);
-        if (data?.settings) state.workSettings = data.settings;
+        if (data?.settings) mergeWorkSettings(data.settings);
       }
       workUi?.sync();
+      syncWorkComposerControls();
+      renderModels();
+      contextUsageUi?.refresh();
       workDock?.refreshCanvasLibrary?.();
     } catch {}
   });
@@ -8488,20 +10710,73 @@ function bindUi() {
   });
   syncChromeCloseTitle();
   bindSidebarCollapse();
-  $('pgSidebarExpandBtn')?.addEventListener('click', () => $('sidebarExpandBtn')?.click());
-  playgroundUi = createPlaygroundController({
-    sidebarHost: $('playgroundSidebarHost'),
-    stageHost: $('playgroundStageHost'),
-    getBots: () => knownBots(),
-    onSetSidebarCollapsed: (collapsed) => {
-      const appEl = $('app');
-      if (!appEl) return;
-      appEl.classList.toggle('is-sidebar-collapsed', Boolean(collapsed));
-      const expand = $('sidebarExpandBtn');
-      if (expand) expand.hidden = !collapsed;
-    },
-  });
+  bindWorkComposerControls();
+  const applyPetDraftPromptToComposer = (promptText) => {
+    const clean = String(promptText || '').trim();
+    if (!clean || !isWorkShell()) return;
+    const input = $('composerInput');
+    if (!input) return;
+    input.disabled = false;
+    input.value = clean;
+    autoGrow(input);
+    conversationDrafts.capture(clean);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    syncSendEnabled(input, $('sendBtn'), state.pending);
+    input.focus();
+    try { input.setSelectionRange(clean.length, clean.length); } catch {}
+    input.scrollTop = input.scrollHeight;
+    toast('草稿已填入，审阅后可发送');
+  };
+
+  if ($('workPetHost')) {
+    workPetCompanion = createWorkPetCompanion({
+      hostEl: $('workPetHost'),
+      getRunId: () => workSession?.currentRunId?.() || '',
+      getBots: () => knownBots(),
+      getActiveBotId: () => state.workPersonaBotId || state.botId || knownBots()[0]?.id || '',
+      apiFetch: api,
+      onIntervened: () => {
+        void workSession?.refresh?.();
+        void workRosterTree?.refresh?.();
+      },
+      getComposerScope: () => isWorkShell() ? (workSession.currentRunId() || newPetScope()) : '',
+      getWorkBot: () => state.botId,
+      onDraftPrompt: applyPetDraftPromptToComposer,
+      onBotChange: (botId) => {
+        if (botId) selectWorkPersonaBot(botId, { fromPet: true });
+      },
+    });
+    $('workPetHost').hidden = !isWorkShell();
+    window.__dimensionWorkPet = workPetCompanion;
+  }
   window.__dimensionOpenClientSettings = (pane = '') => clientSettings.open(pane);
+  window.__dimensionOpenSideChat = (runId = '') => {
+    if (!isWorkShell()) setShellMode('work', { restoreSelection: false });
+    const targetRunId = String(runId || workSession?.currentRunId?.() || '').trim();
+    workPetCompanion?.setRunId?.(targetRunId);
+    workPetCompanion?.open?.(targetRunId);
+    return true;
+  };
+  window.__dimensionSyncBrowser = (urlOrPayload, title = '', opts = {}) => {
+    if (!isWorkShell()) return false;
+    const fromUserClick = Boolean(typeof window !== 'undefined' && window.event?.type === 'click');
+    if (urlOrPayload && typeof urlOrPayload === 'object') {
+      workDock?.syncAgentBrowser?.({
+        ...urlOrPayload,
+        autoReveal: Boolean(urlOrPayload.autoReveal || urlOrPayload.open || fromUserClick),
+      });
+      return true;
+    }
+    workDock?.syncAgentBrowser?.(urlOrPayload, title, {
+      ...(opts && typeof opts === 'object' ? opts : {}),
+      autoReveal: Boolean(opts?.autoReveal || opts?.open || fromUserClick),
+    });
+    return true;
+  };
+  window.addEventListener('dimension:browser-sync', (event) => {
+    const d = event?.detail;
+    if (d?.url) workDock?.syncAgentBrowser?.(d);
+  });
   window.addEventListener('dimension-context-limits-changed', () => {
     contextUsageUi?.refresh();
   });
@@ -8968,7 +11243,7 @@ function bindUi() {
     const imgTags = attachmentDraft().images.map(img => `[chat-image:${img.id}]`);
     const text = isWorkShell()
       ? [
-          rawTrimmed || (imgTags.length ? '请参考附带的图片完成任务' : ''),
+          (rawTrimmed ? input.value : '') || (imgTags.length ? '请参考附带的图片完成任务' : ''),
           ...imgTags,
         ].filter(Boolean).join('\n')
       : [
@@ -9040,52 +11315,9 @@ function bindUi() {
     };
   };
 
-  const ensureLinuxDesktop = createLazyModule(async () => {
-    const { bindLinuxDesktop } = await import('./linux-desktop-ui.js');
-    const mod = bindLinuxDesktop({
-      api,
-      getBotId: () => state.botId,
-      getBots: () => knownBots(),
-      onWorkspace: (id, path) => {
-        if (id === state.botId) { state.workSettings.projectCwd = path; workUi?.sync(); }
-      },
-      onRequestEmbed: ({ library = false, targetBotId = '' } = {}) => {
-        if (!isWorkShell() || !workDock?.openDesktop) return false;
-        workDock.openDesktop({ library, targetBotId });
-        return true;
-      },
-      onRequestCloseEmbed: () => {
-        workDock?.openOverview?.();
-      },
-    });
-    linuxDesktopApi = mod;
-    linuxDesktopReady = true;
-    return mod;
-  });
-  ensureLinuxDesktopFn = ensureLinuxDesktop;
-  let linuxDesktopReady = false;
-  const triggerLinuxDesktop = (softwareOnly = false, targetBotId = '') => {
-    if (linuxDesktopReady) return;
-    void ensureLinuxDesktop().then((mod) => {
-      if (softwareOnly) void mod?.openModal?.(true, targetBotId);
-      else void mod?.open?.(false, targetBotId);
-    });
-  };
   $('workBrowserBtn')?.addEventListener('click', () => {
     if (!isWorkShell()) return;
     workDock?.toggleBrowser?.();
-  });
-  $('linuxDesktopBtn')?.addEventListener('click', () => triggerLinuxDesktop(false, ''));
-  $('sharedSoftwareBtn')?.addEventListener('click', () => triggerLinuxDesktop(true, ''));
-  window.addEventListener('dimension-open-desktop', (event) => {
-    if (linuxDesktopReady) return;
-    triggerLinuxDesktop(false, event.detail?.botId || '');
-  });
-  window.addEventListener('dimension-open-app-desktop', (event) => {
-    if (linuxDesktopReady) return;
-    const appId = event.detail?.appId || '';
-    if (!/^[a-z][a-z0-9_-]{0,47}$/.test(appId)) return;
-    triggerLinuxDesktop(false, 'app:' + appId);
   });
 
   const bindLazyTrigger = (buttonId, loader) => {
@@ -9275,12 +11507,12 @@ function bindUi() {
           method: 'PATCH',
           body: JSON.stringify({ botId, workspaceMode: nextMode }),
         });
-        if (data?.settings) state.workSettings = data.settings;
+        if (data?.settings) mergeWorkSettings(data.settings);
         workUi?.sync();
-        messageActionNotice(data?.settings?.workspaceModeReason || '工位模式已更新');
+        messageActionNotice(data?.settings?.workspaceModeReason || '工作区模式已更新');
       } catch (err) {
         workUi?.sync();
-        messageActionNotice(`切换工位模式失败：${err.message}`);
+        messageActionNotice(`切换工作区模式失败：${err.message}`);
       }
     },
     onCliHarnessChange: async ({ cliEngine, cliModelSource, cliEngineConfig, workLead, roleProgress }) => {
@@ -9298,11 +11530,14 @@ function bindUi() {
           method: 'PATCH',
           body: JSON.stringify(patchBody),
         });
-        if (data?.settings) state.workSettings = data.settings;
+        if (data?.settings) mergeWorkSettings(data.settings);
         workUi?.sync();
+        syncWorkComposerControls();
+        renderModels();
+        contextUsageUi?.refresh();
       } catch (err) {
         workUi?.sync();
-        messageActionNotice(`切换工匠配置失败：${err.message}`);
+        messageActionNotice(`切换引擎配置失败：${err.message}`);
       }
     },
     onRefreshCliAndModels: async (optsArg = {}) => {
@@ -9316,8 +11551,11 @@ function bindUi() {
         if (botId) {
           const data = await api(`/api/dimension/work/settings?botId=${encodeURIComponent(botId)}&refresh=1`);
           if (botId !== activeOwner()) return;
-          if (data?.settings) state.workSettings = data.settings;
+          if (data?.settings) mergeWorkSettings(data.settings);
           workUi?.sync();
+          syncWorkComposerControls();
+          renderModels();
+          contextUsageUi?.refresh();
         }
         if (!silent) messageActionNotice('已刷新本机 CLI，正在更新远程模型目录');
         await loadProviders();
@@ -9344,6 +11582,11 @@ function bindUi() {
     onFiles: handleWorkFiles,
     onDecide: decideWorkPending,
   });
+  const rawWorkUiSync = workUi.sync.bind(workUi);
+  workUi.sync = () => {
+    rawWorkUiSync();
+    syncWorkComposerControls();
+  };
   workUi.sync();
   if (isWorkShell()) refreshWorkPending();
 }
@@ -9386,11 +11629,11 @@ async function openGlobalSearchHit(hit) {
   if (kind === 'group') { setShellMode('chat', { restoreSelection: false }); await openGroup(hit.id); return; }
   if (kind === 'work' || kind === 'artifact') {
     setShellMode('work', { restoreSelection: false });
-    if (hit.groupId) {
-      if (state.activeGroupId !== hit.groupId) await openGroup(hit.groupId);
-    } else {
-      state.pendingWorkFocus = { botId: hit.botId, runId: hit.runId };
-      if (state.botId !== hit.botId || state.activeGroupId || !state.soloWork || state.selections.work?.id !== hit.botId) await activateBot(hit.botId);
+    const targetBotId = hit.botId || state.botId || knownBots()[0]?.id || '';
+    if (!targetBotId) return;
+    state.pendingWorkFocus = { botId: targetBotId, runId: hit.runId };
+    if (state.botId !== targetBotId || state.activeGroupId || !state.soloWork || state.selections.work?.id !== targetBotId) {
+      await activateBot(targetBotId);
     }
     const focused = await workSession.reveal(hit.runId);
     flashGlobalSearchTarget(document.querySelector(`[data-run-id="${CSS.escape(focused.rootRunId)}"]`));
@@ -9435,70 +11678,22 @@ function migrateDeletedMarks() {
   });
 }
 
-const bootEnteredAt = performance.now();
 let bootCurtainDismissed = false;
 
-// 共享元素退场：幕布字标平滑飞到欢迎页字标的位置（只在显示欢迎页时），返回是否接管了退场
-function flyBootWordmark(curtain) {
-  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || document.documentElement.dataset.motion === 'off') return false;
-  const from = curtain.querySelector('.boot-wordmark-img');
-  const to = document.querySelector('#transcript .conversation-welcome img');
-  if (!from || !to) return false;
-  const a = from.getBoundingClientRect();
-  const b = to.getBoundingClientRect();
-  if (!a.width || !b.width || b.bottom < 0 || b.top > window.innerHeight) return false;
-  const dx = (b.left + b.width / 2) - (a.left + a.width / 2);
-  const dy = (b.top + b.height / 2) - (a.top + a.height / 2);
-  const scale = b.width / a.width;
-  to.style.opacity = '0';
-  curtain.classList.add('is-flying');
-  requestAnimationFrame(() => {
-    from.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) scale(${scale.toFixed(4)})`;
-  });
-  setTimeout(() => {
-    to.style.transition = 'opacity 0.16s ease';
-    to.style.opacity = '';
-    setTimeout(() => { to.style.transition = ''; }, 200);
-    curtain.remove();
-    document.getElementById('bootSplashInlineStyle')?.remove();
-  }, 600);
-  return true;
-}
-
-function dismissBootCurtain(immediate = false) {
+function dismissBootCurtain() {
   if (bootCurtainDismissed) return;
   bootCurtainDismissed = true;
   const curtain = document.getElementById('bootSplashCurtain');
   if (!curtain) return;
-  const statusEl = document.getElementById('bootStatusText');
-  const finishLeave = () => {
-    if (statusEl && !immediate) statusEl.textContent = '✦ 星轨就绪，欢迎归来';
-    curtain.classList.add('is-ready');
-    const leaveDelay = immediate ? 0 : 170;
-    setTimeout(() => {
-      if (flyBootWordmark(curtain)) return;
-      curtain.classList.add('is-leaving');
-      setTimeout(() => {
-        curtain.remove();
-        document.getElementById('bootSplashInlineStyle')?.remove();
-      }, 520);
-    }, leaveDelay);
-  };
-  if (immediate) {
-    finishLeave();
-    return;
-  }
-  const elapsed = performance.now() - bootEnteredAt;
-  const minShowMs = 580;
-  const waitMs = Math.max(0, minShowMs - elapsed);
-  if (waitMs > 0) setTimeout(finishLeave, waitMs);
-  else finishLeave();
+  curtain.classList.add('is-ready', 'is-leaving');
+  curtain.remove();
+  document.getElementById('bootSplashInlineStyle')?.remove();
 }
 
 // 绝对安全兜底：即使初始化接口慢响应也不阻塞交互（启动已失败时保留错误态，不强行撤幕）
 setTimeout(() => {
   if (document.getElementById('bootSplashCurtain')?.classList.contains('is-error')) return;
-  dismissBootCurtain(true);
+  dismissBootCurtain();
 }, 2800);
 
 async function start() {
@@ -9562,10 +11757,7 @@ async function start() {
   try { await loadBootstrap(); }
   catch (err) { bootError = err; window.__bootErr = String(err?.stack || err); setModelStatus(err.message); }
   if (!bootError) {
-    if (isPlaygroundShell()) {
-      $('app')?.classList.add('is-playground-shell');
-      playgroundUi?.activate();
-    } else if (hasConversation() && !isWorkShell()) await showBotHistory(state.botId);
+    if (hasConversation() && !isWorkShell()) await showBotHistory(state.botId);
     else showConversationWelcome();
     dismissBootCurtain();
   } else {

@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import path from 'node:path';
+import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { startBrowser } from './native-browser-fixture.mjs';
+
+const ui = path.resolve(process.argv[2] || 'ui');
+const output = path.resolve(process.argv[3]);
+await mkdir(output, { recursive: true });
+const server = http.createServer(async (req, res) => {
+  try {
+    const name = decodeURIComponent(new URL(req.url, 'http://localhost').pathname).slice('/dimension-ui/'.length);
+    if (!name) { res.setHeader('Content-Type','text/html; charset=utf-8'); res.end('<div id="app" class="is-work-shell"><div id="host"></div><textarea id="composerInput"></textarea><div id="clientSettings"></div></div>'); return; }
+    const file = path.resolve(ui, name);
+    if (!file.startsWith(ui + path.sep)) throw Error('path');
+    const type = { '.js':'text/javascript', '.css':'text/css', '.webp':'image/webp', '.png':'image/png' };
+    res.setHeader('Content-Type',type[path.extname(file)] || 'application/octet-stream'); res.end(await readFile(file));
+  } catch { res.writeHead(404); res.end(); }
+});
+await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+const browsers = { output, processes: [] };
+let browser;
+try {
+  browser = await startBrowser(browsers, 'http://127.0.0.1:'+server.address().port);
+  const result = await browser.evaluate(`(async () => {
+    const { createWorkPetCompanion } = await import('/dimension-ui/work-pet-companion.js');
+    const settings = await import('/dimension-ui/client-settings-ui.js');
+    const link = document.createElement('link'); link.rel='stylesheet'; link.href='/dimension-ui/work-pet-companion.css'; document.head.append(link);
+    const checks=[]; function check(v, label) { if (!v) throw Error(label); checks.push(label); }
+    const wait = ms => new Promise(r => setTimeout(r,ms));
+    let run='A', bot='ai-claude', delayReply=null, explain=0, draftRequest=null;
+    let finishStatus, queriedRun, savedStatus;
+    const q = sel => document.querySelector(sel), field=q('#composerInput');
+    const keys=['claude','gemini','deepseek','grok','gpt','glm','kimi','qwen'];
+    const bots=keys.map(k=>({ id:'ai-'+k,name:k }));
+    const pet=createWorkPetCompanion({hostEl:q('#host'),getRunId:()=>run,getComposerScope:()=>run,getBots:()=>bots,getActiveBotId:()=>bot,
+      onDraftPrompt: text=>{field.value=text;field.dispatchEvent(new Event('input',{bubbles:true}));},
+      apiFetch: async (url, opts) => {
+        if (url.endsWith('/side-chat/message')) {
+          queriedRun=url;
+          await new Promise(resolve=>{finishStatus=resolve;});
+          savedStatus={role:'assistant',text:'A 的第三页核对好了。'};
+          return {messages:[savedStatus]};
+        }
+        if (url.endsWith('/explain')) { explain++; const body=JSON.parse(opts.body); if(delayReply) await new Promise(r=>delayReply=r);
+          return {runId:run,callId:body.callId,text:'程序已经完成这次检查。'}; }
+        if (url.endsWith('/draft-prompt')) {
+          draftRequest=JSON.parse(opts.body);
+          return {prompt:'按保留的两条要求拟稿'};
+        }
+        return {messages:url.includes('/A/') && savedStatus ? [savedStatus] : url.includes('/A/') ? [
+          {role:'user',text:'第一句。保留用户原句。最后一句。'},
+          {role:'assistant',text:'说明。保留助理原句。结束。'}
+        ] : []};
+      }});
+    pet.setRunId('A'); pet.renderPets(bots);
+    const sizes=[];
+    for (const k of keys) {
+      pet.setBotId('ai-'+k,{persist:false});
+      settings.writeClientSettings({petQuality:'original',motion:'full'});
+      const canvas=q('.wpet-detail-canvas');
+      for(let t=0; t<150 && (!q('.has-detail-atlas') || canvas.width!==320); t++) await wait(16);
+      check(canvas.width===320 && canvas.height===400 && !!q('.has-detail-atlas'),k+' 原画 320×400');
+      const raw = canvas.getContext('2d').getImageData(0,0,320,400).data;
+      check(raw.some((c,i)=>i%4===3 && c>200) && raw[3]===0,k+' 透明底和有效前景');
+      sizes.push(canvas.getBoundingClientRect().width);
+      settings.writeClientSettings({petQuality:'medium'}); check(canvas.width===128 && canvas.height===160,k+' 中档 128×160');
+      settings.writeClientSettings({petQuality:'pixel'}); check(!q('.has-detail-atlas'),k+' 像素原帧');
+    }
+    const active=pet.playPromptAnimation('归属 A 的草稿');
+    await wait(35); settings.writeClientSettings({petQuality:'medium'});
+    check(!!q('.is-prompt-writing'),'举纸期间切档');
+    run='B'; pet.setRunId(run); await active;
+    check(field.value==='' && q('.wpet-draft-tray').hidden,'A 到 B 不串框');
+    run='A'; pet.setRunId(run); check(!q('.wpet-draft-tray').hidden,'返回 A 可插入');
+    field.value='我先写的'; field.dispatchEvent(new Event('input',{bubbles:true})); field.setSelectionRange(4,4);
+    q('.wpet-draft-insert').click(); check(field.value.includes('我先写的') && field.value.includes('归属 A 的草稿'),'显式插入保留原文');
+    field.value=''; field.dispatchEvent(new Event('input',{bubbles:true})); const pending=pet.playPromptAnimation('新草稿');
+    field.value='继续打的字';field.dispatchEvent(new Event('input',{bubbles:true})); await pending;
+    check(field.value==='继续打的字' && !q('.wpet-draft-tray').hidden,'动画期间键入受保护');
+    function complete(id) {window.dispatchEvent(new CustomEvent('dimension:cli-reply-complete',{detail:{run,id}}));}
+    complete('cli-input-1');check(!q('.wpet-review-bar').hidden && explain===0 && !!q('.is-presenting-translation'),'翻译键可用并抱肩');
+    q('.wpet-item').click(); await wait(50); check(explain===0,'点角色只打开旁聊');
+    q('.wpet-translate').click(); await wait(15);q('.wpet-translate').click(); await wait(15);
+    check(explain===1 && q('.wpet-translation-bubble').textContent.includes('完成'),'同一输出复用解释');
+    await wait(5050); check(!q('.is-presenting-translation') && !q('.wpet-review-bar').hidden,'五秒恢复且按钮常驻');
+    complete('cli-input-2'); delayReply=true; q('.wpet-translate').click();
+    run='B';pet.setRunId('B');delayReply();await wait(10);check(q('.wpet-translation-bubble').hidden,'迟到解释已丢弃');
+    complete('cli-input-3');q('.wpet-translate-close').click();complete('cli-input-4');check(q('.wpet-review-bar').hidden,'关闭后本会话持续收起');
+    run='A'; pet.setRunId(run); pet.open();
+    for(let i=0;i<100 && !q('.wpet-msg-group.is-assistant .wpet-pin-action');i++) await wait(20);
+    const pinValues=()=>Array.from(document.querySelectorAll('.wpet-pin-text'),el=>el.value);
+    function pinQuote(role, quote) {
+      const group=q('.wpet-msg-group.is-'+role), bubble=group.querySelector('.wpet-bubble');
+      const walker=document.createTreeWalker(bubble,NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node=walker.nextNode())) {
+        const start=node.data.indexOf(quote);
+        if(start<0) continue;
+        const range=document.createRange();range.setStart(node,start);range.setEnd(node,start+quote.length);
+        const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);
+        const pin=group.querySelector('.wpet-pin-action');
+        pin.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+        selection.removeAllRanges();pin.click();return;
+      }
+      throw Error('Missing quote '+quote);
+    }
+    pinQuote('user','保留用户原句。');check(pinValues()[0]==='保留用户原句。','选中用户原句可保留');
+    pinQuote('assistant','保留助理原句。');check(pinValues()[1]==='保留助理原句。','选中助理原句可保留');
+    const firstPin=q('.wpet-pin-text');firstPin.value='修改后的要求';firstPin.dispatchEvent(new Event('change'));
+    check(pinValues()[0]==='修改后的要求','已保留要求可修改');
+    q('.wpet-msg-group.is-assistant .wpet-draft-arrow-btn').click();
+    for(let i=0;i<50 && !draftRequest;i++) await wait(10);
+    check(draftRequest?.runId==='A' && draftRequest.requirements.join('|')==='修改后的要求|保留助理原句。','拟稿请求携带本任务已修订的要求');
+    run='B';pet.setRunId(run);check(!pinValues().length,'切换任务隔离已保留的要求');
+    run='A';pet.setRunId(run);check(pinValues().length===2,'返回原任务恢复要求');
+    q('.wpet-pin-remove').click();check(pinValues().length===1 && pinValues()[0]==='保留助理原句。','撤回只移除选中的要求');
+    const question=q('.wpet-input');question.value='刚才做到哪儿了？';question.dispatchEvent(new Event('input',{bubbles:true}));
+    q('.wpet-send-btn').click();
+    for(let i=0;i<50 && !finishStatus;i++)await wait(10);
+    check(queriedRun==='/api/dimension/work/runs/A/side-chat/message','点桌宠发送会查询当前主会话');
+    run='B';pet.setRunId(run);finishStatus();await wait(20);
+    check(!q('#host').textContent.includes('A 的第三页核对好了。'),'迟到的进度答复不会串到 B');
+    run='A';pet.setRunId(run);
+    for(let i=0;i<50 && !q('#host').textContent.includes('A 的第三页核对好了。');i++)await wait(10);
+    check(q('#host').textContent.includes('A 的第三页核对好了。'),'回到 A 可看到对应的监工答复');
+    settings.writeClientSettings({petQuality:'original'});pet.destroy(); return checks;
+  })()`);
+  assert(Array.isArray(result)); assert.deepEqual(browser.exceptions,[]);
+  await browser.cdp.call('Page.reload');
+  let persisted='';
+  for(let n=0;n<40 && persisted!=='original';n++) {
+    try { persisted=await browser.evaluate("import('/dimension-ui/client-settings-ui.js').then(m=>m.readClientSettings().petQuality)"); } catch {}
+    if(persisted!=='original') await new Promise(r=>setTimeout(r,50));
+  }
+  assert.equal(persisted,'original');result.push('刷新恢复已选清晰度');
+  await writeFile(path.join(output,'checks.json'),JSON.stringify(result,null,2));
+  console.log(result.length+' checks passed');
+} finally { if(browser) await browser.stop(); server.closeAllConnections(); await new Promise(r=>server.close(r)); }
+

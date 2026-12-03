@@ -19,6 +19,8 @@ const echoSchema = { type: 'object', properties: { text: { type: 'string', minLe
 const outputSchema = { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false };
 const fixtureTools = [
   { name: 'echo', description: 'Synthetic echo', inputSchema: echoSchema, outputSchema },
+  { name: 'readonly_probe', description: 'Synthetic read-only probe', inputSchema: echoSchema, outputSchema, annotations: { readOnlyHint: true, destructiveHint: false } },
+  { name: 'destructive_probe', description: 'Synthetic destructive probe', inputSchema: echoSchema, outputSchema, annotations: { readOnlyHint: true, destructiveHint: true } },
   { name: 'raw/echo', description: 'Synthetic raw-name mapping', inputSchema: echoSchema },
   { name: 'argument_error', inputSchema: { type: 'object', properties: { token: { type: 'string' } }, required: ['token'], additionalProperties: false } },
   ...['error', 'environment', 'workspace', 'delay', 'invalid_output'].map(name => ({ name, inputSchema: { type: 'object', additionalProperties: false }, ...(name === 'invalid_output' ? { outputSchema } : {}) })),
@@ -35,7 +37,11 @@ for await (const line of createInterface({input:process.stdin})) {
     const name=m.params.name;
     if(name==='delay')await new Promise(r=>setTimeout(r,2000));
     if(name==='error')send(m.id,{isError:true,content:[{type:'text',text:'Synthetic '+process.env.FIXTURE_SECRET+' '+process.argv.join(' ')}]});
-    else if(name==='argument_error')send(m.id,{isError:true,content:[{type:'text',text:m.params.arguments.token}],structuredContent:{[m.params.arguments.token]:m.params.arguments.token}});
+    else if(name==='argument_error'){
+      const token=m.params.arguments.token;
+      const text=token.startsWith('structured')?JSON.stringify({code:'invalid_argument',field:token,state:token,run_id:token,example:{token},message:token}):token;
+      send(m.id,{isError:true,content:[{type:'text',text}],structuredContent:{[token]:token}});
+    }
     else if(name==='workspace')send(m.id,{content:[{type:'text',text:JSON.stringify({workspace:process.env.DIMENSION_WORKSPACE??null,cwd:process.cwd(),temp:process.env.TEMP,tmp:process.env.TMP})}]});
     else if(name==='environment')send(m.id,{content:[{type:'text',text:JSON.stringify({inherited:process.env.DANGER_TOKEN??null,dsh:process.env.DSH_EXAMPLE??null,explicit:process.env.FIXTURE_SECRET})}]});
     else if(name==='invalid_output')send(m.id,{content:[{type:'text',text:'bad'}],structuredContent:{text:42}});
@@ -158,8 +164,30 @@ async function main() {
     await test('disable immediately removes tools and skill availability', async () => { assert((await call('plugin.disable', { pluginId })).ok); assert.deepEqual((await call('tools.list')).tools, []); assert.deepEqual((await call('skill.list')).skills, []); assert.equal((await call('tools.call', { name: 'mcp__fixture_market__echo', args: { text: 'x' } })).error.code, 'TOOL_NOT_FOUND'); });
     await test('stdio MCP environment scrub, namespaces and schema-checked output', async () => { const local = await writePackage(path.join(work, 'stdio-package')); const r = await call('package.install', { path: local }); assert(r.ok, JSON.stringify(r)); stdioPluginId = r.plugin.id; assert((await call('plugin.enable', { pluginId: stdioPluginId })).ok); const env = await call('tools.call', { name: 'mcp__fixture__environment', args: {} }); assert(env.ok, JSON.stringify(env)); assert.deepEqual(JSON.parse(env.text), { inherited: null, dsh: null, explicit: syntheticSecret }); const raw = (await call('tools.list')).tools.find(t => t.rawName === 'raw/echo'); assert.equal((await call('tools.call', { name: raw.name, args: { text: 'mapped' } })).text, 'raw:mapped'); const invalid = await call('tools.call', { name: 'mcp__fixture__invalid_output', args: {} }); assert.equal(invalid.error.code, 'MCP_INVALID_RESULT'); });
     await test('stdio MCP error secret redaction', async () => { const r = await call('tools.call', { name: 'mcp__fixture__error', args: {} }); assert.equal(r.isError, true); assert(!JSON.stringify(r).includes(syntheticSecret)); });
-    await test('MCP errors cannot echo private tool arguments or structured keys', async () => { const token = 'SYNTHETIC_ARGS_SECRET'; const r = await call('tools.call', { name: 'mcp__fixture__argument_error', args: { token } }); assert.equal(r.isError, true); assert(!JSON.stringify(r).includes(token)); });
+    await test('MCP errors cannot echo private tool arguments or structured keys', async () => {
+      for (const token of ['SYNTHETIC_ARGS_SECRET','structured-private-marker']) {
+        const r = await call('tools.call', { name: 'mcp__fixture__argument_error', args: { token } });
+        assert.equal(r.isError, true); assert(!JSON.stringify(r).includes(token));
+      }
+    });
     await test('workspace is explicit, cwd stays installed, and TEMP/TMP stay inside task data', async () => { const r = await call('tools.call', { name: 'mcp__fixture__workspace', args: {}, workspace: work }); const value = JSON.parse(r.text); assert.equal(value.workspace, work); assert.equal(value.cwd, path.join(dataDir, 'plugins', 'packages', stdioPluginId)); assert.equal(value.temp, path.join(dataDir, 'plugins', 'temporary')); assert.equal(value.tmp, value.temp); assert.equal((await call('tools.call', { name: 'mcp__fixture__workspace', args: {}, workspace: './relative' })).error.code, 'INVALID_WORKSPACE'); });
+    await test('MCP readOnly annotations and guard enforce strict consultation boundary', async () => {
+      const listed = (await call('tools.list')).tools;
+      const ro = listed.find(t => t.rawName === 'readonly_probe');
+      const des = listed.find(t => t.rawName === 'destructive_probe');
+      const echo = listed.find(t => t.rawName === 'echo');
+      assert.equal(ro?.readOnly, true);
+      assert.equal(ro?.annotations?.readOnlyHint, true);
+      assert.equal(des?.readOnly, false);
+      assert.equal(echo?.readOnly, false);
+      const okCall = await call('tools.call', { name: ro.name, args: { text: 'ro-ok' }, readOnly: true });
+      assert.equal(okCall.ok, true, JSON.stringify(okCall));
+      assert.equal(okCall.text, 'ro-ok');
+      const blockedDes = await call('tools.call', { name: des.name, args: { text: 'no' }, readOnly: true });
+      assert.equal(blockedDes.error?.code, 'READ_ONLY_DENIED');
+      const blockedUnann = await call('tools.call', { name: echo.name, args: { text: 'no' }, readOnly: true });
+      assert.equal(blockedUnann.error?.code, 'READ_ONLY_DENIED');
+    });
     await test('modified enabled package is rejected before MCP process execution', async () => { const serverPath = path.join(dataDir, 'plugins', 'packages', stdioPluginId, 'server.mjs'); const original = await readFile(serverPath); await writeFile(serverPath, original + '\n// modified after enable'); const r = await call('tools.call', { name: 'mcp__fixture__echo', args: { text: 'must not run' } }); assert.equal(r.error.code, 'PACKAGE_CHANGED'); await writeFile(serverPath, original); });
     await test('nested group patches preserve order and replace config wholesale', async () => { const local = await writePackage(path.join(work, 'patch-package'), { name: 'fixture-patch', patches: [
       [{ insert: [{ id: 'group', name: 'cordis:group', group: true, config: [] }] }, { id: 'group', insert: [{ id: 'server', name: '@deepseek-ai/dsh-mcp-client', config: { serverName: 'patch', transport: 'invalid', expandTemplates: true } }] }],
