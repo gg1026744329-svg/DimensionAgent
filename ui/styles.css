@@ -5083,3 +5083,14 @@ html[data-theme="codex"] .cs-cli-log-box {
   margin-top: 8px;
   align-self: flex-start;
 }
+
+.chat-file-draft-name {
+  display: block;
+  max-width: 180px;
+  padding: 6px 22px 6px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.work-user-files { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.work-user-files a { overflow-wrap: anywhere; }

@@ -328,7 +328,7 @@ std::string request_body(const ModelConfig& config,
         if (!message.tool_calls.empty() && message.role != "assistant") fail("Tool calls require assistant role");
         if (message.role == "tool" && message.tool_call_id.empty()) fail("Tool output is missing its call ID");
         if (!message.images.empty() && message.role != "user") fail("Model images require user role");
-        if (message.images.size() > model_image_count_limit - image_count) fail("Too many model images (maximum 2)");
+        if (message.images.size() > model_image_count_limit - image_count) fail("Too many model images");
         image_count += message.images.size();
         for (const auto& image : message.images) {
             charge(image_size, 128U, image_limit, request_image_error);
@@ -1038,7 +1038,7 @@ void validate_model_image(const ModelImage& image, std::stop_token stop) {
 
 void validate_model_images(const std::vector<ModelImage>& images, std::stop_token stop) {
     check_active(stop, Clock::time_point::max());
-    if (images.size() > model_image_count_limit) fail("Too many model images (maximum 2)");
+    if (images.size() > model_image_count_limit) fail("Too many model images");
     for (const auto& image : images) validate_image(image, stop, Clock::time_point::max());
 }
 

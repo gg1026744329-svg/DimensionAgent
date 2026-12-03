@@ -306,9 +306,11 @@ void image_tests() {
         rejects([&] { validate_model_image(image); }, "base64 size");
     });
     test("image count limit applies to batches and entire requests", [&] {
-        rejects([&] { validate_model_images({png, png, png}); }, "Too many model images");
+        validate_model_images({png, png, png});
+        const std::vector<ModelImage> excess(model_image_count_limit + 1, png);
+        rejects([&] { validate_model_images(excess); }, "Too many model images");
         auto input = history();
-        input.push_back({"user", "first", {}, {}, {png, png}});
+        input.push_back({"user", "first", {}, {}, std::vector<ModelImage>(model_image_count_limit, png)});
         input.push_back({"user", "second", {}, {}, {png}});
         rejects([&] { call_model(base, input, definitions()); }, "Too many model images");
     });

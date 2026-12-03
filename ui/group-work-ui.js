@@ -349,17 +349,17 @@ export function bindWorkShellUi(opts) {
   if (composer && !composer.dataset.dropBound) {
     composer.dataset.dropBound = '1';
     composer.addEventListener('dragover', (event) => {
-      if (!opts.isWork?.()) return;
+      if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
       event.preventDefault();
       composer.classList.add('is-drop');
     });
     composer.addEventListener('dragleave', () => composer.classList.remove('is-drop'));
     composer.addEventListener('drop', (event) => {
       composer.classList.remove('is-drop');
-      if (!opts.isWork?.()) return;
-      event.preventDefault();
       const files = [...(event.dataTransfer?.files || [])];
-      if (files.length) opts.onFiles?.(files);
+      if (!files.length) return;
+      event.preventDefault();
+      opts.onFiles?.(files);
     });
   }
   const renderPending = (rows) => {

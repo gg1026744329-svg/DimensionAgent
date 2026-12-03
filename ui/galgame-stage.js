@@ -3206,7 +3206,10 @@ function syncGalDraftMediaBar() {
   images.forEach((img, idx) => {
     const chip = document.createElement('div');
     chip.className = 'gal-draft-chip';
-    chip.innerHTML = `<img src="${escapeText(img.url || `/api/dimension/chat/images/${encodeURIComponent(img.id)}`)}" alt="待发图片"><button type="button" class="gal-draft-rm" title="移除图片">×</button>`;
+    const preview = img.id
+      ? `<img src="${escapeText(img.url || `/api/dimension/chat/images/${encodeURIComponent(img.id)}`)}" alt="待发图片">`
+      : `<span class="gal-draft-sticker-label">${escapeText(img.name || '附件')}</span>`;
+    chip.innerHTML = preview + '<button type="button" class="gal-draft-rm" title="移除附件">×</button>';
     chip.querySelector('.gal-draft-rm')?.addEventListener('click', (e) => {
       e.stopPropagation();
       galState.hooks.removeDraftImage?.(idx);

@@ -45,7 +45,7 @@ constexpr auto message_timeout = std::chrono::seconds(30);
 std::size_t request_body_limit(const HttpRequest& request) {
     if (request.method != "POST") return max_body;
     if (request.path == "/api/native/bot-archive/stage") return max_bot_archive_body;
-    if (request.path == "/api/dimension/stickers") return max_image_body;
+    if (request.path == "/api/dimension/stickers" || request.path == "/api/dimension/chat/images") return max_image_body;
     for (const std::string_view prefix : {"/api/dimension/bots/", "/api/dimension/groups/"}) {
         const std::string_view path = request.path;
         if (!path.starts_with(prefix) || !path.ends_with("/avatar") || path.size() <= prefix.size() + 7) continue;

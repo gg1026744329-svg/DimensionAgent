@@ -443,12 +443,22 @@ int wmain(int argc, wchar_t** argv) {
         {
             auto req = ro_base;
             req.engine_id = "hermes";
+            req.image_paths = {test_root / "first.png", test_root / "second.png"};
             const auto inv = prepare_cli_invocation(req, ro_harnesses);
             check(has_arg(inv.args, "--oneshot") && has_pair(inv.args, "--max-turns", "1") &&
                   has_arg(inv.args, "--ignore-rules"),
                   "Hermes read_only_reception enforces --oneshot --max-turns 1 --ignore-rules");
             check(!has_arg(inv.args, "--yolo") && !has_arg(inv.args, "--checkpoints") && !has_arg(inv.args, "-c"),
                   "Hermes read_only_reception omits --yolo, --checkpoints, and persistent -c session");
+            std::ifstream query(inv.temp_query_file, std::ios::binary);
+            const std::string query_text((std::istreambuf_iterator<char>(query)), {});
+            query.close();
+            const auto first_line = query_text.substr(0, query_text.find('\n'));
+            const auto image_flag = std::find(inv.args.begin(), inv.args.end(), "--image");
+            check(first_line.starts_with("\"") && first_line.ends_with("first.png\"") &&
+                  std::count(inv.args.begin(), inv.args.end(), "--image") == 1 && image_flag + 1 != inv.args.end() &&
+                  (image_flag + 1)->ends_with("second.png"),
+                  "Hermes reception forwards the leading file-drop and the one supported --image flag in source order");
             fs::remove(inv.temp_query_file, ec);
         }
 

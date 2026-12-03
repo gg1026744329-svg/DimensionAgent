@@ -119,7 +119,20 @@ try {
     q('.wpet-send-btn').click();
     for(let i=0;i<50 && !finishStatus;i++)await wait(10);
     check(queriedRun==='/api/dimension/work/runs/A/side-chat/message','点桌宠发送会查询当前主会话');
+    complete('cli-before-refresh');
     run='B';pet.setRunId(run);finishStatus();await wait(20);
+    check(!q('.wpet-review-bar').hidden,'切到其他消息区保留翻译入口');
+    pet.refreshReview();
+    check(!q('.wpet-review-bar').hidden,'消息区刷新保留翻译入口');
+    window.dispatchEvent(new CustomEvent('dimension:work-task-started',{detail:{submittedAt:Date.now()}}));
+    check(q('.wpet-review-bar').hidden,'新任务开始后清除旧翻译入口');
+    complete('cli-input-2');
+    check(!q('.wpet-review-bar').hidden,'新任务完成可显示翻译');
+    q('.wpet-translate-close').click();pet.refreshReview();complete('cli-input-2');
+    check(q('.wpet-review-bar').hidden,'手动关闭后旧结果重放不恢复入口');
+    window.dispatchEvent(new CustomEvent('dimension:work-task-started',{detail:{submittedAt:Date.now()}}));
+    complete('cli-input-3');
+    check(!q('.wpet-review-bar').hidden,'下一项任务完成恢复翻译入口');
     check(!q('#host').textContent.includes('A 的第三页核对好了。'),'迟到的进度答复不会串到 B');
     run='A';pet.setRunId(run);
     for(let i=0;i<50 && !q('#host').textContent.includes('A 的第三页核对好了。');i++)await wait(10);
@@ -137,4 +150,5 @@ try {
   await writeFile(path.join(output,'checks.json'),JSON.stringify(result,null,2));
   console.log(result.length+' checks passed');
 } finally { if(browser) await browser.stop(); server.closeAllConnections(); await new Promise(r=>server.close(r)); }
+
 

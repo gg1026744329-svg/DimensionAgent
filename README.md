@@ -2,7 +2,11 @@
 
 DimensionAgent 是一款 Windows 桌面 AI 角色聊天与协作软件。你可以和一个角色聊日常，让八位角色同台讨论，也可以打开 Work 工坊，让她们在你的项目里读代码、修改文件、跑测试。
 
-[下载最新 Windows x64 安装包 (v0.7.34)](https://github.com/Lzum1Guce/DimensionAgent/releases/download/v0.7.34/DimensionAgent-0.7.34-Windows-x64-Setup.exe) · [查看发布说明与校验文件](https://github.com/Lzum1Guce/DimensionAgent/releases/latest)
+[下载最新 Windows x64 安装包 (v0.7.35)](https://github.com/Lzum1Guce/DimensionAgent/releases/download/v0.7.35/DimensionAgent-0.7.35-Windows-x64-Setup.exe) · [查看发布说明与校验文件](https://github.com/Lzum1Guce/DimensionAgent/releases/latest)
+
+## v0.7.35
+
+新增附件内容读取，供 Work、桌宠旁聊、单聊和群聊按会话权限查阅；改进浏览器会话恢复、附件交互与桌宠翻译状态的保留。Windows 安装包内含鼠族资源，另提供独立扩展包。
 
 ## v0.7.34
 

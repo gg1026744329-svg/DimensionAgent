@@ -395,6 +395,7 @@ export function createWorkArtifactsDock({
   };
   const closeBtnHome = makeCloseBtn();
   const closeBtnSubagents = makeCloseBtn();
+  closeBtnSubagents.dataset.petTransfer = '';
   const closeBtnWeb = makeCloseBtn();
 
   // --- Horizontal Browser Tab Strip (familiar top tabs when using built-in browser) ---
@@ -747,7 +748,7 @@ export function createWorkArtifactsDock({
       }
       return;
     }
-    const key = `1:${activeWeb.id}:${x},${y},${w},${h}`;
+    const key = `1:${activeWeb.id}:${engine}:${x},${y},${w},${h}`;
     if (!force && lastSentBoundsKey === key) return;
     lastSentBoundsKey = key;
     postNativeBrowser({
@@ -758,6 +759,7 @@ export function createWorkArtifactsDock({
       width: w,
       height: h,
       visible: true,
+      engine,
     });
   };
   const scheduleNativeBoundsSync = (force = false) => {
@@ -838,9 +840,9 @@ export function createWorkArtifactsDock({
   }
   document.addEventListener('visibilitychange', () => scheduleNativeBoundsSync());
 
-  const notifyVisibility = open => {
+  const notifyVisibility = (open, reflow = true) => {
     onVisibilityChange?.(open);
-    onLayoutChange?.(open);
+    if (reflow) onLayoutChange?.(open);
     notifyBrowserTabs();
     scheduleNativeBoundsSync();
     if (open) setTimeout(() => scheduleNativeBoundsSync(), 260);
@@ -862,6 +864,7 @@ export function createWorkArtifactsDock({
     if (!workspace) return;
     const open = !host.hidden;
     const ratkinOverlay = shellTab === 'subagents';
+    const hadReservedColumn = workspace.classList.contains('has-work-dock');
     const overlay = ratkinOverlay || window.innerWidth <= 920;
     workspace.classList.toggle('ratkin-dock-overlay', open && ratkinOverlay);
     const activeWidth = currentDockWidth();
@@ -869,7 +872,7 @@ export function createWorkArtifactsDock({
     workspace.classList.toggle('work-dock-overlay', open && overlay);
     host.classList.toggle('is-wide-tab', isWideShellTab());
     workspace.style.setProperty('--work-dock-width', open && !overlay ? `${Math.round(activeWidth)}px` : '0px');
-    notifyVisibility(open);
+    notifyVisibility(open, !ratkinOverlay || hadReservedColumn);
   };
 
   // Drag resizer (remembers compact width for Home and wide width for Browser / Desktop tabs)
@@ -1412,7 +1415,7 @@ export function createWorkArtifactsDock({
 
   function openShellTab(targetShellTab) {
     const infoDrawer = document.getElementById('drawer');
-    if (infoDrawer && !infoDrawer.hidden) {
+    if (targetShellTab !== 'subagents' && infoDrawer && !infoDrawer.hidden) {
       document.getElementById('chromeDrawerClose')?.click();
       infoDrawer.hidden = true;
     }
@@ -3507,10 +3510,7 @@ export function createWorkArtifactsDock({
         dot.append(img);
         dot.onclick = e => {
           e.stopPropagation();
-          if (typeof onSelectAdvisorSkin === 'function') {
-            onSelectAdvisorSkin(ch.key);
-          }
-          renderSubagentsPane();
+          onSelectAdvisorSkin?.(ch.key);
         };
         skinDots.append(dot);
       }

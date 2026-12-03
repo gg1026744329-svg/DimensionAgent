@@ -9,6 +9,7 @@
 #include "dimension/managed_workspaces.hpp"
 
 #include <windows.h>
+#include <wincrypt.h>
 
 #include <algorithm>
 #include <atomic>
@@ -4604,6 +4605,28 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
             "- 若用户询问「你是什么模型 / 你是谁」，必须直接、诚实地以你的真实底层大模型身份（" + effective_target_model + "）作答，严禁自称「我是 Hermes CLI / 我是 Hermes Agent」！\n\n";
     }
     effective_prompt += req.prompt;
+    std::string hermes_image_flag;
+    if (inv.engine_id == "hermes" && (req.verbatim_prompt || req.read_only_reception)) {
+        std::vector<std::string> images;
+        for (const auto& path : req.image_paths) {
+            auto mapped = map_image_for_cli(path);
+            if (!mapped.empty()) images.push_back(std::move(mapped));
+        }
+        if (!images.empty()) {
+            // Hermes accepts one --image flag. Its single-query parser also
+            // treats the leading dropped path as an image, ahead of the flag.
+            hermes_image_flag = images[images.size() > 1 ? 1 : 0];
+            if (images.size() > 1) effective_prompt = "\"" + images.front() + "\"\n" + effective_prompt;
+            if (images.size() > 2) {
+                effective_prompt += "\n本次视觉输入包含相关清单的前两张。其余图片按顺序单独打开后再汇总。";
+                effective_prompt += req.read_only_reception
+                    ? "请用 read_attachment 的 image 操作和对应图片 ID 逐张查看。"
+                    : "请用视觉工具逐张打开以下图片：";
+                if (!req.read_only_reception)
+                    for (std::size_t i = 2; i < images.size(); ++i) effective_prompt += "\n- " + images[i];
+            }
+        }
+    }
     if (!req.verbatim_prompt && !req.image_paths.empty()) {
         std::string img_block;
         for (const auto& img_p : req.image_paths) {
@@ -4805,9 +4828,9 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
             inv.args.push_back("--reasoning");
             inv.args.push_back(hermes_eff);
         }
-        if (req.verbatim_prompt) for (const auto& image : req.image_paths) {
-            const auto mapped = map_image_for_cli(image);
-            if (!mapped.empty()) { inv.args.push_back("--image"); inv.args.push_back(mapped); }
+        if (!hermes_image_flag.empty()) {
+            inv.args.push_back("--image");
+            inv.args.push_back(hermes_image_flag);
         }
         if (inject_work_model) {
             if (host_is_anthropic) {
@@ -8033,9 +8056,11 @@ ModelReply call_cli_as_work_lead(const ModelConfig& config,
     }
 
     const int timeout_sec = std::clamp(config.timeout_ms > 0 ? (config.timeout_ms / 1000) : 300, 30, 600);
+    const bool has_images = std::any_of(messages.begin(), messages.end(),
+                                        [](const auto& msg) { return !msg.images.empty(); });
 
     // P2 Fast-Path: persistent warm CLI daemon pool (zero cold-start + KV Prompt Cache + real token streaming).
-    if (config.cli_engine_id == "kimi-code" || config.cli_engine_id == "antigravity") {
+    if (!has_images && (config.cli_engine_id == "kimi-code" || config.cli_engine_id == "antigravity")) {
         auto pool_res = CliReceptionPool::instance().try_call(
             config, messages, tools, data_root, app_root, chunk, stop,
             wsl_executable, sandbox_distribution, execution_policy, timeout_sec);
@@ -8059,6 +8084,55 @@ ModelReply call_cli_as_work_lead(const ModelConfig& config,
     std::error_code ec;
     const fs::path sandbox_ws = data_root / L"cli-reception-sandbox";
     fs::create_directories(sandbox_ws, ec);
+    struct ScopedImages {
+        fs::path folder;
+        std::vector<fs::path> paths;
+        ~ScopedImages() {
+            std::error_code ignored;
+            for (const auto& path : paths) fs::remove(path, ignored);
+            if (!folder.empty()) fs::remove(folder, ignored);
+        }
+    } image_files;
+    if (has_images) {
+        static std::atomic<unsigned long long> image_sessions = 0;
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        const auto folder = sandbox_ws / std::to_wstring(GetCurrentProcessId()).append(L"-")
+            .append(std::to_wstring(stamp)).append(L"-").append(std::to_wstring(++image_sessions));
+        if (!fs::create_directory(folder, ec))
+            throw ModelError(ModelFailure::Transport, "无法准备 CLI 的附件图片目录");
+        image_files.folder = folder;
+        std::vector<const ModelImage*> visible;
+        if (config.cli_engine_id == "hermes") {
+            // A newly requested image arrives in a trailing tool-evidence user
+            // message. It takes precedence over the original inline previews.
+            for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
+                if (it->images.empty()) continue;
+                for (const auto& image : it->images) visible.push_back(&image);
+                break;
+            }
+        } else {
+            for (const auto& msg : messages)
+                for (const auto& image : msg.images) visible.push_back(&image);
+        }
+        for (const auto* item : visible) {
+            const auto& image = *item;
+            validate_model_image(image, stop);
+            const auto length = static_cast<DWORD>(image.base64_data.size());
+            DWORD size = 0;
+            if (!CryptStringToBinaryA(image.base64_data.data(), length, CRYPT_STRING_BASE64, nullptr, &size, nullptr, nullptr))
+                throw ModelError(ModelFailure::Transport, "无法准备 CLI 附件图片");
+            std::string bytes(size, '\0');
+            if (!CryptStringToBinaryA(image.base64_data.data(), length, CRYPT_STRING_BASE64,
+                                      reinterpret_cast<BYTE*>(bytes.data()), &size, nullptr, nullptr))
+                throw ModelError(ModelFailure::Transport, "无法准备 CLI 附件图片");
+            const auto path = folder / (std::to_wstring(image_files.paths.size() + 1) + L".png");
+            image_files.paths.push_back(path);
+            std::ofstream output(path, std::ios::binary);
+            output.write(bytes.data(), static_cast<std::streamsize>(size));
+            output.close();
+            if (!output) throw ModelError(ModelFailure::Transport, "无法写入 CLI 附件图片");
+        }
+    }
 
     const bool is_chat_mode = (config.context_feature == "chat" || config.context_feature == "group");
     CliHarnessRunRequest req;
@@ -8074,7 +8148,8 @@ ModelReply call_cli_as_work_lead(const ModelConfig& config,
     req.work_slot_model.reasoning_effort = config.reasoning_effort;
     req.native_provider = config.cli_native_provider;
     req.native_model = config.cli_native_model;
-    req.workspace_dir = sandbox_ws;
+    req.workspace_dir = image_files.folder.empty() ? sandbox_ws : image_files.folder;
+    req.image_paths = image_files.paths;
     req.data_root = data_root;
     req.app_root = app_root;
     req.wsl_executable = wsl_executable;

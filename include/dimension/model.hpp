@@ -21,7 +21,7 @@ struct ToolCall {
 
 inline constexpr std::size_t model_text_body_limit = 4U * 1024U * 1024U;
 inline constexpr std::size_t model_image_binary_limit = 5U * 1024U * 1024U;
-inline constexpr std::size_t model_image_count_limit = 2U;
+inline constexpr std::size_t model_image_count_limit = 24U;
 inline constexpr std::size_t model_image_request_limit = 12U * 1024U * 1024U;
 
 // Independent byte budgets: SSE framing/usage/heartbeat bytes do not consume

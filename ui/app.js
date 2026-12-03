@@ -723,16 +723,25 @@ function hydrateChatImages(container) {
   const targets = [];
   let node;
   while ((node = walker.nextNode())) {
-    if (node.nodeValue && node.nodeValue.includes('[chat-image:')) targets.push(node);
+    if (node.nodeValue && (node.nodeValue.includes('[chat-image:') || node.nodeValue.includes('[chat-file:'))) targets.push(node);
   }
   for (const textNode of targets) {
     const raw = textNode.nodeValue || '';
-    const re = /\[chat-image:([A-Za-z0-9_-]{4,64})\]/g;
+    const re = /\[chat-image:([A-Za-z0-9_-]{4,64})\]|\[chat-file:([a-f0-9]{32}):([^\]]*)\]/g;
     let last = 0;
     let m;
     const frag = document.createDocumentFragment();
     while ((m = re.exec(raw)) !== null) {
       if (m.index > last) frag.appendChild(document.createTextNode(raw.slice(last, m.index)));
+      if (m[2]) {
+        const link = document.createElement('a');
+        link.href = '/api/dimension/chat/attachments/' + m[2];
+        link.download = '';
+        try { link.textContent = decodeURIComponent(m[3]); } catch { link.textContent = '附件'; }
+        frag.append(link);
+        last = m.index + m[0].length;
+        continue;
+      }
       const wrap = document.createElement('div');
       wrap.className = 'chat-inline-image-wrap';
       const img = document.createElement('img');
@@ -2358,7 +2367,7 @@ function identityDisplayName() {
   const group = typeof activeGroup === 'function' ? activeGroup() : null;
   if (group && !work) return group.name;
   const current = work
-    ? visibleWorkPersona()
+    ? activeWorkPersonaBot()
     : (knownBots().find((bot) => bot.id === state.botId) || { id: state.botId, name: state.botName });
   const names = [typeof displayBotName === 'function' ? displayBotName(current) : '', current?.name, state.botName];
   for (const raw of names) {
@@ -2385,11 +2394,11 @@ function renderTopSeal() {
   }
   if (!work) closeWorkPersonaMenu();
   const current = work
-    ? visibleWorkPersona()
+    ? activeWorkPersonaBot()
     : (knownBots().find((bot) => bot.id === state.botId) || { id: state.botId, name: state.botName });
   const shown = identityDisplayName();
   if (slot) {
-    slot.innerHTML = (!work && state.activeGroupId) ? (group ? groupAvatar(group, 34) : '') : workPersonaAvatar({ ...current, name: shown }, 34);
+    slot.innerHTML = (!work && state.activeGroupId) ? (group ? groupAvatar(group, 34) : '') : botAvatar({ ...current, name: shown }, 34);
     slot.removeAttribute('title');
   }
   const label = $('identityName');
@@ -4801,7 +4810,7 @@ function syncSendEnabled(input, button, pending = false) {
   if (!button) return;
   const hasImages = Boolean(input?.id === 'composerInput' && attachmentDraft().images.length);
   const hasStickers = Boolean(input?.id === 'composerInput' && !isWorkShell() && attachmentDraft().stickers.length);
-  button.disabled = Boolean(pending) || (input?.id === 'composerInput' && !hasConversation()) || (!String(input?.value || '').trim() && !hasImages && !hasStickers);
+  button.disabled = Boolean(pending) || (input?.id === 'composerInput' && !hasConversation()) || (input?.id === 'composerInput' && attachmentDraft().uploading > 0) || (!String(input?.value || '').trim() && !hasImages && !hasStickers);
 }
 
 const REVIEW_STORAGE_KEY = 'dimension-agent-approval-mode';
@@ -4990,61 +4999,8 @@ async function pickWorkCwd() {
   }
 }
 
-async function handleWorkFiles(files) {
-  if (!isWorkShell()) return;
-  const all = [...(files || [])];
-  const imgFiles = all.filter(f => f && String(f.type || '').startsWith('image/'));
-  const otherFiles = all.filter(f => f && !String(f.type || '').startsWith('image/'));
-  if (imgFiles.length && window.__dimensionHandleComposerImages) {
-    await window.__dimensionHandleComposerImages(imgFiles);
-  }
-  if (!otherFiles.length) return;
-  if (!state.workSettings?.projectCwd) {
-    addBubble('assistant', '文本/代码附件需先绑定本地工作目录；图片可直接粘贴或拖入发送。', '系统');
-    return;
-  }
-  for (const file of otherFiles) {
-    const name = file.name || 'attachment';
-    try {
-      const text = await readWorkFile(file);
-      const data = await api('/api/dimension/work/attachments', {
-        method: 'POST',
-        body: JSON.stringify({ botId: state.botId, name, content: text }),
-      });
-      if (!data?.ok) throw new Error(data?.error || '附件未受理');
-      const tool = await api('/api/dimension/work/tools', {
-        method: 'POST',
-        body: JSON.stringify({
-          botId: state.botId,
-          tool: 'write',
-          path: data.path,
-          content: text,
-        }),
-      });
-      if (tool?.pending) {
-        addBubble('assistant', `附件「${name}」待批准后写入项目根 incoming。`, '系统');
-        refreshWorkPending();
-      } else if (tool?.ok) {
-        addBubble('assistant', `已写入 ${tool.path || data.path}`, '系统');
-      } else {
-        addBubble('assistant', tool?.error || `附件「${name}」未写入`, '系统');
-      }
-    } catch (err) {
-      addBubble('assistant', `附件「${name}」失败：${err.message}`, '系统');
-    }
-  }
-}
-
-function readWorkFile(file) {
-  if (file.size > 512 * 1024) {
-    return Promise.reject(new Error('附件超过 512KB，请拆分后添加'));
-  }
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('读不了这个文件'));
-    reader.readAsText(file);
-  });
+function handleWorkFiles(files) {
+  return window.__dimensionHandleComposerImages?.(files);
 }
 
 async function refreshWorkPending() {
@@ -10869,7 +10825,6 @@ function bindUi() {
     $('workPetHost').hidden = !isWorkShell();
     window.__dimensionWorkPet = workPetCompanion;
     window.addEventListener('dimension-pet-skin', () => {
-      renderTopSeal();
       if (isWorkPersonaMenuOpen()) renderWorkPersonaList();
     });
     renderTopSeal();
@@ -11080,8 +11035,8 @@ function bindUi() {
     if (host.hidden) { host.innerHTML = ''; return; }
     host.innerHTML = list.map((img, idx) => `
       <div class="chat-image-draft-item">
-        <img src="${escapeHtml(img.url)}" alt="待发图片">
-        <button type="button" class="chat-image-draft-del" data-idx="${idx}" aria-label="移除图片">×</button>
+        ${img.url ? `<img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.name || '待发图片')}">` : `<span class="chat-file-draft-name" title="${escapeHtml(img.name)}">${escapeHtml(img.name)}</span>`}
+        <button type="button" class="chat-image-draft-del" data-idx="${idx}" aria-label="移除附件">×</button>
       </div>`).join('');
     host.querySelectorAll('.chat-image-draft-del').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -11109,31 +11064,55 @@ function bindUi() {
     img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('无法读取该图片')); };
     img.src = url;
   });
-  const handleChatImageFiles = async (files) => {
-    if (!hasConversation()) return;
-    const draft = attachmentDraft();
-    for (const file of files) {
-      if (!file || !String(file.type || '').startsWith('image/')) continue;
-      if (draft.images.length + draft.uploading >= 3) { toast('单条消息最多附带 3 张图片'); break; }
-      draft.uploading++;
-      try {
-        const pngBlob = await encodeImageFileToPngBlob(file);
-        const resp = await fetch('/api/dimension/chat/images', {
-          method: 'POST',
-          headers: { 'Content-Type': 'image/png' },
-          body: pngBlob,
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || !data?.id) throw new Error(data?.error || '图片上传失败');
-        draft.images.push({ id: data.id, url: data.url });
-        syncChatImageDraft();
-        syncSendEnabled(input, $('sendBtn'));
-      } catch (err) {
-        toast(err?.message || '上传图片失败');
-      } finally {
-        draft.uploading--;
-      }
+  async function uploadComposerFile(file) {
+    const endpoint = '/api/dimension/chat/attachments';
+    const name = file.name || '附件';
+    const { id } = await api(endpoint + '?name=' + encodeURIComponent(name), { method: 'POST' });
+    const chunkSize = 4 * 1024 * 1024;
+    for (let offset = 0; offset < file.size || offset === 0; offset += chunkSize) {
+      const end = Math.min(file.size, offset + chunkSize);
+      const url = `${endpoint}/${encodeURIComponent(id)}?offset=${offset}&done=${end === file.size ? 1 : 0}`;
+      await api(url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file.slice(offset, end) });
+      if (end === file.size) break;
     }
+    return { fileId: id, name };
+  }
+  let uploadQueue = Promise.resolve();
+  const handleChatImageFiles = (files) => {
+    if (!hasConversation()) return;
+    const batch = Array.from(files || []).filter(Boolean);
+    if (!batch.length) return;
+    const draft = attachmentDraft();
+    draft.uploading += batch.length;
+    syncSendEnabled(input, $('sendBtn'));
+    uploadQueue = uploadQueue.then(async () => {
+      for (const file of batch) {
+        try {
+          const attachment = await uploadComposerFile(file);
+          if (String(file.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|avif|svg)$/i.test(file.name)) {
+            try {
+              const png = await encodeImageFileToPngBlob(file);
+              const data = await api('/api/dimension/chat/images', {
+                method: 'POST', headers: { 'Content-Type': 'image/png' }, body: png,
+              });
+              if (!data?.id) throw new Error('图片预览不可用');
+              attachment.id = data.id;
+              attachment.url = data.url;
+            } catch {
+              toast(`「${attachment.name}」已附原件，无法生成视觉预览。`);
+            }
+          }
+          draft.images.push(attachment);
+        } catch (error) {
+          toast(`「${file.name}」上传失败：${error.message || '请重试'}`);
+        } finally {
+          draft.uploading--;
+          syncChatImageDraft();
+          syncSendEnabled(input, $('sendBtn'));
+        }
+      }
+    });
+    return uploadQueue;
   };
   window.__dimensionHandleComposerImages = handleChatImageFiles;
   syncChatImageDraftFn = syncChatImageDraft;
@@ -11149,10 +11128,10 @@ function bindUi() {
   input.addEventListener('paste', (e) => {
     if (!hasConversation()) return;
     const items = [...(e.clipboardData?.items || [])];
-    const imgs = items.filter((it) => it.kind === 'file' && String(it.type || '').startsWith('image/')).map((it) => it.getAsFile()).filter(Boolean);
-    if (imgs.length) {
+    const files = items.filter(it => it.kind === 'file').map(it => it.getAsFile()).filter(Boolean);
+    if (files.length) {
       e.preventDefault();
-      void handleChatImageFiles(imgs);
+      void handleChatImageFiles(files);
     }
   });
 
@@ -11363,11 +11342,16 @@ function bindUi() {
   $('composer').addEventListener('submit', (event) => {
     event.preventDefault();
     if (!hasConversation()) return;
+    const draft = attachmentDraft();
+    if (draft.uploading) { toast('附件还在上传，等上传完成再发送。'); return; }
     const rawTrimmed = input.value.trim();
-    const imgTags = attachmentDraft().images.map(img => `[chat-image:${img.id}]`);
+    const imgTags = draft.images.flatMap(item => [
+      item.id ? `[chat-image:${item.id}]` : '',
+      item.fileId ? `[chat-file:${item.fileId}:${encodeURIComponent(item.name)}]` : '',
+    ].filter(Boolean));
     const text = isWorkShell()
       ? [
-          (rawTrimmed ? input.value : '') || (imgTags.length ? '请参考附带的图片完成任务' : ''),
+          (rawTrimmed ? input.value : '') || (imgTags.length ? '请参考附带的文件完成任务' : ''),
           ...imgTags,
         ].filter(Boolean).join('\n')
       : [

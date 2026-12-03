@@ -146,6 +146,14 @@ const el = (tag, className = '', text) => {
 
 const WORK_CONTINUE_TEXT = '请继续完成刚才的任务';
 
+function isUnverifiedCompletion(text) {
+  return /^unverified_text_completion(?:\s*:|$)/.test(String(text || '').trim());
+}
+
+function appendWorkErrorBanner(timeline, rawText, options) {
+  if (!isUnverifiedCompletion(rawText)) timeline.append(buildWorkErrorBanner(rawText, options));
+}
+
 // P1：错误条 = 友好文案 + 可折叠原文 +（可继续类）「继续任务」按钮。
 // 历史错误不再删除；新一轮开始时由调用方给旧错误条加 is-stale。
 function buildWorkErrorBanner(rawText, { status = 'failed', fallback = '任务执行中断或出错', onContinue } = {}) {
@@ -298,6 +306,7 @@ function decorateToolForRollup(tool) {
   };
 }
 
+const CHAT_FILE_TAG_RE = /\[chat-file:([a-f0-9]{32}):([^\]]*)\]/g;
 const CHAT_IMG_TAG_RE = /\[chat-image:([A-Za-z0-9_-]{4,80})\]/g;
 
 function renderWorkUserTurnContent(container, rawText) {
@@ -307,9 +316,10 @@ function renderWorkUserTurnContent(container, rawText) {
   let m;
   CHAT_IMG_TAG_RE.lastIndex = 0;
   while ((m = CHAT_IMG_TAG_RE.exec(str)) !== null) {
-    if (!imageIds.includes(m[1])) imageIds.push(m[1]);
+    imageIds.push(m[1]);
   }
-  const cleanText = str.replace(CHAT_IMG_TAG_RE, '').trim();
+  const files = [...str.matchAll(CHAT_FILE_TAG_RE)];
+  const cleanText = str.replace(CHAT_IMG_TAG_RE, '').replace(CHAT_FILE_TAG_RE, '').trim();
   if (imageIds.length > 0) {
     const gallery = el('div', 'work-user-images');
     for (const cid of imageIds) {
@@ -335,6 +345,18 @@ function renderWorkUserTurnContent(container, rawText) {
       gallery.append(thumbBtn);
     }
     container.append(gallery);
+  }
+  if (files.length) {
+    const list = el('div', 'work-user-files');
+    for (const [, id, encodedName] of files) {
+      let name = '附件';
+      try { name = decodeURIComponent(encodedName); } catch {}
+      const link = el('a', '', name);
+      link.href = '/api/dimension/chat/attachments/' + id;
+      link.download = '';
+      list.append(link);
+    }
+    container.append(list);
   }
   if (cleanText) {
     container.append(el('div', 'work-user-prompt-body', cleanText));
@@ -906,7 +928,7 @@ function createClaudeSoloThreadView(run, {
     ensureRollup(ts).upsertSubagentCard(cur, targetId => dock?.openSubagents?.(targetId));
   };
 
-  const accept = event => {
+  const accept = (event, { notifyTranslation = false } = {}) => {
     if (!Number.isSafeInteger(event.seq) || event.seq <= lastSeq) return false;
     changeTranscript(transcript, () => {
       lastSeq = event.seq;
@@ -1061,7 +1083,7 @@ function createClaudeSoloThreadView(run, {
           if (activeRollup && event.ts) activeRollup.noteEventTime(event.ts);
           sealRollup(event.ts);
           if (event.status !== 'cancelled' && String(event.text || '').trim()) {
-            timeline.append(buildWorkErrorBanner(event.text, { status: event.status, onContinue }));
+            appendWorkErrorBanner(timeline, event.text, { status: event.status, onContinue });
           }
         } else {
           if (activeRollup) {
@@ -1080,13 +1102,12 @@ function createClaudeSoloThreadView(run, {
           }
         }
         const eventSeq = event.sourceRef?.eventSeq;
-        if (isTerminalFailure && eventSeq && event.canExplainResult) {
-          window.dispatchEvent(new CustomEvent('dimension:cli-reply-complete', {
-            detail: { run: run.id, id: 'event:' + eventSeq, eventSeq },
-          }));
-        }
-        if (!isTerminalFailure && direct && callId && event.text) {
-          window.dispatchEvent(new CustomEvent('dimension:cli-reply-complete', { detail: { run: run.id, id: callId } }));
+        if (notifyTranslation) {
+          const detail = isTerminalFailure && !isUnverifiedCompletion(event.text) && eventSeq && event.canExplainResult
+            ? { run: run.id, id: 'event:' + eventSeq, eventSeq }
+            : !isTerminalFailure && direct && callId && event.text ? { run: run.id, id: callId } : null;
+          // A submission may return its terminal result before the companion has switched runs.
+          if (detail) queueMicrotask(() => window.dispatchEvent(new CustomEvent('dimension:cli-reply-complete', { detail })));
         }
         if (event.kind === 'result') activeRollup?.finishTurn(event.ts);
         if (event.taskId || run.id) onArtifacts(event.taskId || run.id);
@@ -1098,8 +1119,7 @@ function createClaudeSoloThreadView(run, {
         onApproval(event.botId);
       } else if (event.kind === 'error') {
         sealRollup();
-        const errBox = buildWorkErrorBanner(event.text, { status: event.status || 'failed', fallback: '任务执行中断或出错', onContinue });
-        timeline.append(errBox);
+        appendWorkErrorBanner(timeline, event.text, { status: event.status || 'failed', onContinue });
       }
     });
     return true;
@@ -1107,7 +1127,7 @@ function createClaudeSoloThreadView(run, {
 
   // Render pre-existing snapshot answer/error when detailsLoaded is false
   if (run.detailsLoaded === false && (run.answer || run.error)) {
-    if (run.error) timeline.append(buildWorkErrorBanner(run.error, { status: run.status, onContinue }));
+    if (run.error) appendWorkErrorBanner(timeline, run.error, { status: run.status, onContinue });
     else if (run.answer) answerBlock = appendAssistantTurn(run.answer, { text: run.answer, from: run.botId });
   }
 
@@ -1241,7 +1261,7 @@ export function createWorkSessionUi({
   };
 
   const showNotice = (msg, level = 'error') => {
-    if (!msg) return;
+    if (!msg || isUnverifiedCompletion(msg)) return;
     // P1：优先走全局 toast（app.js 暴露），不再往 transcript 末尾塞红框。
     if (typeof window.__dimensionToast === 'function') {
       try {
@@ -1709,7 +1729,7 @@ export function createWorkSessionUi({
       return;
     }
     const view = rootViews.get(record.id);
-    if (!view?.accept(event)) return;
+    if (!view?.accept(event, { notifyTranslation: true })) return;
     if (event.kind === 'blueprint-started' && event.canvasId && event.canvasRunId) {
       void dock?.attachCanvasRun?.(event.canvasId, event.canvasRunId, { reveal: true });
     }
@@ -2170,12 +2190,16 @@ export function createWorkSessionUi({
     button.onclick = async () => {
       button.disabled = true;
       const ticket = version;
+      const submittedAt = Date.now();
       try {
         const result = await api(`/api/dimension/work/runs/${encodeURIComponent(record.id)}/resume`, {
           method: 'POST',
           body: JSON.stringify({text:'按此计划开始', planAttempt:attempt, requestId:`approve-plan:${record.id}:${attempt}`}),
         });
-        if (ticket === version) merge({runs:[result.run]});
+        if (ticket === version) {
+          window.dispatchEvent(new CustomEvent('dimension:work-task-started', { detail: { submittedAt } }));
+          merge({runs:[result.run]});
+        }
       } catch (error) {
         if (ticket === version) {
           button.disabled = false;
@@ -2312,7 +2336,7 @@ export function createWorkSessionUi({
     }
   }
 
-  const merge = data => {
+  const merge = (data, submittedCursors = null) => {
     for (const id of data.deletedIds || []) removeRunIds([id]);
     const incoming = (data.runs || []).filter(rec => {
       if (!rec || deleted.has(rec.id)) return false;
@@ -2351,6 +2375,7 @@ export function createWorkSessionUi({
       const isRoot = rootOf.get(rec.id) === rec.id;
       if (isRoot) {
         let v = rootViews.get(rec.id);
+        const previousCursor = submittedCursors ? Number(submittedCursors[rec.id] || 0) : v?.lastSeq;
         const hydratingFullDetails = Boolean(rec.detailsLoaded && v && !v.detailsLoaded);
         if (!v || hydratingFullDetails) {
           if (hydratingFullDetails) {
@@ -2361,7 +2386,9 @@ export function createWorkSessionUi({
           setRootView(rec.id, v);
         }
         v.setTitle(rec.text);
-        for (const ev of rec.events || []) v.accept(ev);
+        for (const ev of rec.events || []) {
+          v.accept(ev, { notifyTranslation: previousCursor !== undefined && ev.seq > previousCursor });
+        }
         v.advanceCursor(rec.lastSeq);
         v.update(rec.status);
         if (isActive(rec.status)) connectStream(rec);
@@ -2697,6 +2724,7 @@ export function createWorkSessionUi({
       ? `/api/dimension/work/runs/${encodeURIComponent(focusedRec.id)}/resume`
       : '/api/dimension/work/runs';
 
+    const submittedAt = Date.now();
     const result = await api(endpoint, {
       method: 'POST',
       body: JSON.stringify({
@@ -2720,7 +2748,8 @@ export function createWorkSessionUi({
       if (run.id) {
         newThreadMode = false;
         focusedRootId = run.parentRunId || run.id;
-        merge({ runs: [run] });
+        window.dispatchEvent(new CustomEvent('dimension:work-task-started', { detail: { submittedAt } }));
+        merge({ runs: [run] }, cursors);
         onThreadChanged?.({ runId: focusedRootId, isNewThread: false, created: !focusedRec });
       } else {
         void refresh();

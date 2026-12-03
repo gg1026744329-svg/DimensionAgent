@@ -1772,7 +1772,9 @@ export function createWorkPetCompanion({
     const fromCropped = !wasDocked && !popoverOpen && dockState.mode !== 'free';
     if (moving) clearAdvisorTransfer();
     const hadFocus = document.activeElement === petBtn;
+    if (advisorSlot) layoutObserver?.unobserve(advisorSlot);
     advisorSlot = slot;
+    if (advisorSlot) layoutObserver?.observe(advisorSlot);
     perchEl.classList.toggle('has-hive-advisor', Boolean(slot));
     petBtn.classList.toggle('is-hive-docked', Boolean(slot));
     (slot || perchEl).prepend(petBtn);
@@ -1799,10 +1801,12 @@ export function createWorkPetCompanion({
 
     const hostRect = hostEl.getBoundingClientRect();
     const bounds = getSafeWorkspaceBounds(0, 0);
-    const safeLeft = bounds.left;
-    const safeRight = bounds.right;
-    const safeTop = bounds.top;
-    const safeBottom = bounds.bottom;
+    const dockRect = advisorSlot?.closest('#workDock')?.getBoundingClientRect();
+    const constrainToDock = dockRect && dockRect.width >= 200;
+    const safeLeft = constrainToDock ? Math.max(8, dockRect.left + 10) : bounds.left;
+    const safeRight = constrainToDock ? Math.min(vw - 8, dockRect.right - 10) : bounds.right;
+    const safeTop = constrainToDock ? Math.max(8, dockRect.top + 10) : bounds.top;
+    const safeBottom = constrainToDock ? Math.min(vh - 8, dockRect.bottom - 10) : bounds.bottom;
 
     // 推算展开完整全身后的真实视觉包络，避免展开动画中途跳动
     const petCenterX = petRect.left + petRect.width / 2;
@@ -1812,8 +1816,8 @@ export function createWorkPetCompanion({
       petVisualBottom = hostRect.top + 1;
       petVisualTop = petVisualBottom - PET_FULL_H;
     } else {
-      petVisualTop = petRect.top;
-      petVisualBottom = petRect.top + Math.max(petRect.height, PET_FULL_H);
+      petVisualTop = clampNumber(petRect.top, safeTop, safeBottom);
+      petVisualBottom = clampNumber(petRect.bottom, safeTop, safeBottom);
     }
 
     const gap = 14;
@@ -1821,8 +1825,8 @@ export function createWorkPetCompanion({
     const spaceBelow = Math.floor(safeBottom - (petVisualBottom + gap));
     const placeBelow = spaceAbove < 270 && spaceBelow > spaceAbove;
 
-    const availW = Math.max(240, Math.floor(safeRight - safeLeft));
-    const availH = Math.max(180, placeBelow ? spaceBelow : spaceAbove);
+    const availW = Math.max(1, Math.floor(safeRight - safeLeft));
+    const availH = Math.max(1, placeBelow ? spaceBelow : spaceAbove);
     popoverEl.style.setProperty('--wpet-safe-max-w', `${availW}px`);
     popoverEl.style.setProperty('--wpet-safe-max-h', `${availH}px`);
     popoverEl.classList.toggle('is-below-pet', placeBelow);
@@ -3043,6 +3047,7 @@ export function createWorkPetCompanion({
 
   const onDocumentPointerDown = event => {
     if (destroyed || !popoverOpen) return;
+    if (event.target?.closest?.('#workSubagentsBtn, [data-shell-tab="subagents"], [data-pet-transfer], .wb-hive-skin-dot, #chatHeaderSwitchBtn, #identityPill, #workPersonaMenu')) return;
     const path = typeof event.composedPath === 'function' ? event.composedPath() : null;
     if (path) {
       if (path.includes(popoverEl) || path.includes(perchEl) || path.includes(petBtn)) return;
@@ -3060,6 +3065,10 @@ export function createWorkPetCompanion({
       event.stopPropagation();
       close();
     }
+  };
+
+  const onAdvisorScroll = event => {
+    if (popoverOpen && advisorSlot && event.target?.contains?.(advisorSlot)) scheduleArrowUpdate();
   };
 
   const onWindowResize = () => {
@@ -3085,6 +3094,7 @@ export function createWorkPetCompanion({
   document.addEventListener('pointerdown', onDocumentPointerDown, true);
   document.addEventListener('keydown', onDocumentKeyDown);
   document.addEventListener('visibilitychange', onVisibilityChange);
+  document.addEventListener('scroll', onAdvisorScroll, true);
   window.addEventListener('resize', onWindowResize);
   window.addEventListener('dimension-pet-quality', renderPets);
 
@@ -3147,6 +3157,7 @@ export function createWorkPetCompanion({
     document.removeEventListener('pointerdown', onDocumentPointerDown, true);
     document.removeEventListener('keydown', onDocumentKeyDown);
     document.removeEventListener('visibilitychange', onVisibilityChange);
+    document.removeEventListener('scroll', onAdvisorScroll, true);
     window.removeEventListener('resize', onWindowResize);
     window.removeEventListener('dimension-pet-quality', renderPets);
     review.destroy();
