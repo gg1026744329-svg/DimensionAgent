@@ -458,8 +458,6 @@ std::vector<std::string> expand_target_keywords(std::string_view raw_target) {
         }
     } else if (t.find("clash") != std::string::npos || t.find("mihomo") != std::string::npos || t.find("verge") != std::string::npos) {
         for (const char* k : {"clash", "mihomo", "clash-verge", "verge-mihomo"}) add_unique(k);
-    } else if (t.find("napcat") != std::string::npos || t.find("llbot") != std::string::npos || t.find("onebot") != std::string::npos) {
-        for (const char* k : {"napcat", "qq", "llbot", "onebot"}) add_unique(k);
     } else if (t.find("aseprite") != std::string::npos) {
         add_unique("aseprite");
     }

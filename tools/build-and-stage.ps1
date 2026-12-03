@@ -14,7 +14,7 @@ $wv2    = Join-Path $SourceRoot "third_party\webview2\1.0.4314.35"
 $build  = Join-Path $SourceRoot "build"
 
 Write-Host "[1/4] Configuring and compiling Release targets..."
-cmd /c "call `"$vsVars`" >nul && `"$cmake`" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MAKE_PROGRAM=`"$ninja`" -DWEBVIEW2_SDK=`"$($wv2 -replace '\\','/')`" -S `"$($SourceRoot -replace '\\','/')`" -B `"$($build -replace '\\','/')`" && `"$cmake`" --build `"$build`" --target clean && `"$ninja`" -C `"$($build -replace '\\','/')`" DImensionagent-native DImensionagent browser_engine_test host_inspect_test http_test store_test chat_work_bridge_test proactive_reminders_test conversation_services_test brain_space_test file_ops_test hybrid_workspace_test studio_backend_test chat_realism_test chat_knowledge_test living_memory_test model_test runs_test network_proxy_test isolated_bot_pool_test desktop_test work_cli_broker_test cli_context_bus_test work_craft_evolution_test work_checkpoints_test task_handoff_test canvas_engine_test qq_bridge_test"
+cmd /c "call `"$vsVars`" >nul && `"$cmake`" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MAKE_PROGRAM=`"$ninja`" -DWEBVIEW2_SDK=`"$($wv2 -replace '\\','/')`" -S `"$($SourceRoot -replace '\\','/')`" -B `"$($build -replace '\\','/')`" && `"$cmake`" --build `"$build`" --target clean && `"$ninja`" -C `"$($build -replace '\\','/')`" DImensionagent-native DImensionagent browser_engine_test host_inspect_test http_test store_test chat_work_bridge_test proactive_reminders_test conversation_services_test brain_space_test file_ops_test hybrid_workspace_test studio_backend_test chat_realism_test chat_knowledge_test living_memory_test model_test runs_test network_proxy_test isolated_bot_pool_test desktop_test work_cli_broker_test cli_context_bus_test work_craft_evolution_test work_checkpoints_test task_handoff_test canvas_engine_test"
 if ($LASTEXITCODE -ne 0) { throw "Release build failed" }
 
 $deps = & $ninja -C $build -t deps "CMakeFiles/dimension_core.dir/src/conversation_services.cpp.obj"
@@ -73,8 +73,6 @@ if ($LASTEXITCODE -ne 0) { throw "work_checkpoints_test failed" }
 if ($LASTEXITCODE -ne 0) { throw "task_handoff_test failed" }
 & "$build\canvas_engine_test.exe" "$testDir\canvas_engine"
 if ($LASTEXITCODE -ne 0) { throw "canvas_engine_test failed" }
-& "$build\qq_bridge_test.exe" "$testDir\qq_bridge"
-if ($LASTEXITCODE -ne 0) { throw "qq_bridge_test failed" }
 
 $nativeExe = Join-Path $build "DImensionagent-native.exe"
 $computerExe = Join-Path $build "DimensionAgent-computer.exe"
@@ -147,7 +145,6 @@ Copy-Item -LiteralPath (Join-Path $SourceRoot "runtime\cross-harness-mcp.mjs") -
 foreach ($file in @('hermes-work.mjs','hermes-project-checks.mjs','hermes-work-session.py')) {
     Copy-Item -LiteralPath (Join-Path $SourceRoot "runtime\$file") -Destination (Join-Path $relDir "runtime\$file") -Force
 }
-Copy-Item -LiteralPath (Join-Path $SourceRoot "runtime\qq-bridge-sandbox.mjs") -Destination (Join-Path $relDir "runtime\qq-bridge-sandbox.mjs") -Force
 foreach ($linuxScript in @("dimension-userns.py", "dimension-sandbox-root.sh", "dimension-workspace-root.py", "dimension-proxy-shim.py")) {
     $srcLinux = Join-Path $SourceRoot "linux\$linuxScript"
     $dstLinux = Join-Path $relDir "linux\$linuxScript"

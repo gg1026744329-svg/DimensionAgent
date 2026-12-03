@@ -50,7 +50,6 @@
 #include "dimension/canvas_engine.hpp"
 #include "dimension/browser_engine.hpp"
 #include "dimension/windows_computer.hpp"
-#include "dimension/qq_bridge.hpp"
 #include "dimension/store.hpp"
 #include <algorithm>
 #include <array>
@@ -885,7 +884,6 @@ class Application::Impl {
     std::mutex consultation_browser_mutex;
     std::unique_ptr<NativeBrowserEngine> consultation_browser;
     WindowsComputer windows_computer;
-    std::unique_ptr<QqBridgeService> qq_bridge;
     std::unique_ptr<ApprovalService> approvals;
     std::unique_ptr<ApprovalToolQueue> approval_tools;
     ModelCatalogService model_catalog;
@@ -2608,85 +2606,6 @@ class Application::Impl {
         work->start();
         try { (void)seed_default_ai_roster(true); } catch (...) {}
         chat->start();
-        {
-            fs::path relay_script;
-            std::vector<fs::path> relay_candidates;
-            if (!options.plugin_host.empty()) {
-                relay_candidates.push_back(options.plugin_host.parent_path() / L"qq-bridge-sandbox.mjs");
-            }
-            if (!options.ui.empty()) {
-                relay_candidates.push_back(options.ui.parent_path() / L"runtime" / L"qq-bridge-sandbox.mjs");
-            }
-            if (!options.desktop_helper.empty()) {
-                relay_candidates.push_back(options.desktop_helper.parent_path().parent_path() / L"runtime" / L"qq-bridge-sandbox.mjs");
-            }
-            for (const auto& cand : relay_candidates) {
-                if (fs::is_regular_file(cand)) {
-                    relay_script = cand;
-                    break;
-                }
-            }
-            QqBridgeCallbacks qq_cbs;
-            qq_cbs.list_bots = [this]() {
-                std::vector<QqBridgeBotInfo> out;
-                std::vector<QqBridgeBotInfo> fallback;
-                for (const auto& b : store.list_bots()) {
-                    if (b.id.starts_with("mini:")) continue;
-                    std::string aliases = b.name + " " + b.id;
-                    if (b.id == "ai-deepseek") aliases += " ds dsk 蓝鲸 蓝鲸娘 深度求索 月亮";
-                    else if (b.id == "ai-gpt") aliases += " chatgpt openai 龙娘 白发龙娘 星星";
-                    else if (b.id == "ai-claude") aliases += " cld 克劳德 大小姐 太阳";
-                    else if (b.id == "ai-glm") aliases += " zhipu 智谱 狐娘 小狐娘 隐者";
-                    else if (b.id == "ai-grok") aliases += " xai 战斧 哥特 高塔";
-                    else if (b.id == "ai-gemini") aliases += " gmn 小猫娘 猫娘 双子 恋人";
-                    else if (b.id == "ai-kimi") aliases += " moonshot 月之暗面 棱镜 女祭司";
-                    else if (b.id == "ai-qwen") aliases += " qw 通义 千问 通义千问 节制";
-                    QqBridgeBotInfo info{b.id, b.name, std::move(aliases)};
-                    if (b.in_chat) out.push_back(info);
-                    fallback.push_back(std::move(info));
-                }
-                return out.empty() ? fallback : out;
-            };
-            qq_cbs.respond_chat = [this](const std::string& bot_id,
-                                         const std::string& sender_label,
-                                         const std::string& text,
-                                         const std::string& request_id,
-                                         bool sync_to_chat,
-                                         std::stop_token stop) -> std::string {
-                auto b = bot(bot_id);
-                const std::string inbound_text = "[" + sender_label + "] " + text;
-                if (sync_to_chat) {
-                    const auto row = start_chat(bot_id, inbound_text, request_id);
-                    const auto run_id = str(row, "runId");
-                    if (run_id.empty()) {
-                        const auto direct = str(row, "text");
-                        return direct.empty() ? "已接收请求并交由桌面端处理。" : direct;
-                    }
-                    const bool finished = chat->wait_until_terminal(run_id, std::chrono::seconds(95), stop);
-                    collect_chat();
-                    const auto run = chat->get(run_id);
-                    const auto answer = str(run, "answer", str(run, "response"));
-                    if (!answer.empty()) return strip_speaker_prefix(answer, b.name);
-                    if (!finished) throw std::runtime_error("模型响应超时，请稍后再试");
-                    const auto err = str(run, "error");
-                    throw std::runtime_error(err.empty() ? "模型未返回文本回复" : err);
-                }
-                auto cfg = model_for(bot_id, "simple", false);
-                apply_chat_thinking_policy(cfg, 1.0);
-                const auto sys = build_private_chat_prompt(b.name, b.persona, text,
-                                                           current_local_time_anchor(), {}, false);
-                std::vector<ModelMessage> msgs{
-                    {"system", sys, {}, {}},
-                    {"user", inbound_text, {}, {}},
-                };
-                const auto reply = model_with_chat_images("chat", cfg, msgs, {}, {}, stop);
-                return strip_speaker_prefix(reply.text, b.name);
-            };
-            qq_cbs.sandbox_proxy_env = []() { return build_sandbox_proxy_env_overrides(); };
-            qq_bridge = std::make_unique<QqBridgeService>(
-                options.data, options.wsl, options.sandbox_distribution, std::move(relay_script),
-                std::move(qq_cbs), options.node);
-        }
         harvest = std::jthread([this](std::stop_token stop) {
             if (!stop.stop_requested() && meta.boolean("storageAutoClean")) {
                 try { (void)clean_storage_categories({"old_releases", "runtime_caches"}, 14); } catch (...) {}
@@ -2705,10 +2624,6 @@ class Application::Impl {
         // Non-blocking background keep-alive & CLI warmup so Agents & DimensionImage work seamlessly
         cli_warmup_worker = std::jthread([this](std::stop_token stop) {
             std::this_thread::sleep_for(std::chrono::milliseconds(600));
-            if (stop.stop_requested() || stopping.load()) return;
-            try {
-                if (qq_bridge) qq_bridge->maybe_auto_start();
-            } catch (...) {}
             if (stop.stop_requested() || stopping.load()) return;
             // WSL 沙盒保活已彻底取消，不再后台唤醒 WSL 实例。
             try {
@@ -2748,8 +2663,6 @@ class Application::Impl {
     void shutdown() {
         if (stopping.exchange(true))
             return;
-        if (qq_bridge)
-            qq_bridge->shutdown();
         if (applications)
             applications->shutdown();
         if (conversations) conversations->shutdown();
@@ -3932,7 +3845,7 @@ class Application::Impl {
             Json(O{
                 {"type", "object"},
                 {"properties", O{
-                    {"target", O{{"type", "string"}, {"description", "目标本机软件或进程关键词，例如 v2rayN、sing-box、napcat、aseprite"}}},
+                    {"target", O{{"type", "string"}, {"description", "目标本机软件或进程关键词，例如 v2rayN、sing-box、aseprite"}}},
                     {"checks", O{{"type", "array"}, {"items", O{{"type", "string"}, {"enum", A{"software", "processes", "ports", "system_proxy", "logs"}}}}}},
                     {"logLines", O{{"type", "integer"}, {"minimum", 1}, {"maximum", 80}}},
                     {"logPath", O{{"type", "string"}, {"description", "可选：目标软件日志目录内的绝对文件路径（仅允许 .log/.txt/.jsonl/.out，命中敏感路径黑名单会被拒绝）"}}}
@@ -15475,177 +15388,6 @@ HttpResponse Application::Impl::route(const HttpRequest &req) {
             });
         }
         throw ApiError(405, "网络代理设置仅支持 GET 或 PUT");
-    }
-    if (path == "/api/dimension/qq-bridge/status" && method == "GET") {
-        if (!qq_bridge) throw ApiError(503, "QQ / TIM 通道服务未就绪");
-        return json(qq_bridge->status_json());
-    }
-    if (path == "/api/dimension/qq-bridge/config" && method == "PUT") {
-        if (!qq_bridge) throw ApiError(503, "QQ / TIM 通道服务未就绪");
-        if (!body.is_object()) throw ApiError(400, "配置体必须为 JSON 对象");
-        return json(qq_bridge->update_config(body));
-    }
-    if (path == "/api/dimension/qq-bridge/start" && method == "POST") {
-        if (!qq_bridge) throw ApiError(503, "QQ / TIM 通道服务未就绪");
-        return json(qq_bridge->start_gateway());
-    }
-    if (path == "/api/dimension/qq-bridge/stop" && method == "POST") {
-        if (!qq_bridge) throw ApiError(503, "QQ / TIM 通道服务未就绪");
-        return json(qq_bridge->stop_gateway());
-    }
-    if (path == "/api/dimension/qq-bridge/restart" && method == "POST") {
-        if (!qq_bridge) throw ApiError(503, "QQ / TIM 通道服务未就绪");
-        return json(qq_bridge->restart_gateway());
-    }
-    if (path == "/api/dimension/qq-bridge/unbind" && method == "POST") {
-        if (!qq_bridge) throw ApiError(503, "QQ / TIM 通道服务未就绪");
-        const std::string pk = str(body, "peerKey");
-        if (pk.empty()) throw ApiError(400, "缺少 peerKey 参数");
-        return json(qq_bridge->unbind_peer(pk));
-    }
-    if (path == "/api/dimension/qq-bridge/messages" && method == "GET") {
-        if (!qq_bridge) throw ApiError(503, "QQ / TIM 通道服务未就绪");
-        std::size_t limit = 80;
-        if (const auto lstr = str(q, "limit"); !lstr.empty()) {
-            try { limit = static_cast<std::size_t>(std::clamp(std::stoi(lstr), 1, 200)); } catch (...) {}
-        }
-        const std::string scene = str(q, "scene", "all");
-        return json(qq_bridge->list_monitor_messages(limit, scene));
-    }
-    if (path == "/api/dimension/qq-bridge/messages/clear" && method == "POST") {
-        if (!qq_bridge) throw ApiError(503, "QQ / TIM 通道服务未就绪");
-        return json(qq_bridge->clear_monitor_messages());
-    }
-    if (path == "/api/dimension/qq-bridge/whitelist/quick-add" && method == "POST") {
-        if (!qq_bridge) throw ApiError(503, "QQ / TIM 通道服务未就绪");
-        if (!body.is_object()) throw ApiError(400, "请求体必须为 JSON 对象");
-        const std::string scene = str(body, "scene");
-        const std::string target_id = str(body, "id");
-        if (target_id.empty()) throw ApiError(400, "缺少要加入白名单的号码 id");
-        if (scene != "private" && scene != "group") throw ApiError(400, "scene 必须为 private 或 group");
-        return json(qq_bridge->quick_add_whitelist(scene, target_id));
-    }
-    if (path == "/api/dimension/qq-bridge/napcat/scan" && (method == "GET" || method == "POST")) {
-        if (!qq_bridge) throw ApiError(503, "QQ / TIM 通道服务未就绪");
-        std::string root_dir = str(q, "rootDir");
-        int webui_port = 0;
-        if (const auto pstr = str(q, "webuiPort"); !pstr.empty()) {
-            try { webui_port = std::stoi(pstr); } catch (...) {}
-        }
-        if (method == "POST" && body.is_object()) {
-            if (const auto rd = str(body, "rootDir"); !rd.empty()) root_dir = rd;
-            if (const auto* wp = body.find("webuiPort"); wp && wp->is_number()) {
-                webui_port = static_cast<int>(wp->as_number());
-            } else if (const auto wp_s = str(body, "webuiPort"); !wp_s.empty()) {
-                try { webui_port = std::stoi(wp_s); } catch (...) {}
-            }
-        }
-        return json(qq_bridge->scan_napcat_environment(root_dir, webui_port, options.data.parent_path()));
-    }
-    if (path == "/api/dimension/qq-bridge/simulate" && method == "POST") {
-        if (!qq_bridge) throw ApiError(503, "QQ / TIM 通道服务未就绪");
-        if (!body.is_object()) throw ApiError(400, "请求体必须为 JSON 对象");
-        QqInboundMessage msg;
-        msg.req_id = str(body, "requestId", str(body, "reqId"));
-        msg.channel = "simulate";
-        msg.scene = str(body, "scene", "private");
-        msg.user_id = str(body, "userId", "100001");
-        msg.user_name = str(body, "userName", "QQ模拟好友");
-        msg.group_id = str(body, "groupId");
-        msg.group_name = str(body, "groupName");
-        msg.message_id = str(body, "messageId");
-        msg.text = str(body, "text");
-        msg.reply_summary = str(body, "replySummary");
-        msg.voice_text = str(body, "voiceText");
-        msg.forward_count = std::max(0, static_cast<int>(num(body, "forwardCount", 0)));
-        msg.is_at = flag(body, "isAt", true);
-        msg.is_at_all = flag(body, "isAtAll", false);
-        msg.simulated = true;
-        msg.bypass_whitelist = flag(body, "bypassWhitelist", true);
-        if (const auto* imgs = body.find("images"); imgs && imgs->is_array()) {
-            for (const auto& item : imgs->as_array()) {
-                if (!item.is_object()) continue;
-                QqInboundImage img;
-                img.file_id = str(item, "fileId");
-                img.url = str(item, "url");
-                img.mime_type = str(item, "mimeType");
-                img.base64_data = str(item, "base64", str(item, "base64Data"));
-                img.size_bytes = static_cast<std::size_t>(std::max(0.0, num(item, "sizeBytes", 0)));
-                if (!img.base64_data.empty() || !img.url.empty() || !img.file_id.empty()) {
-                    msg.images.push_back(std::move(img));
-                }
-            }
-        }
-        if (msg.text.empty() && msg.images.empty() && msg.voice_text.empty() && msg.forward_count <= 0) {
-            throw ApiError(400, "请输入测试消息内容或附带图片/语音转写");
-        }
-        const auto res = qq_bridge->handle_inbound(msg);
-        return json(O{
-            {"ok", true},
-            {"result", res.to_json()},
-            {"status", qq_bridge->status_json()},
-        });
-    }
-    if (path == "/api/dimension/qq-bridge/inbound" && method == "POST") {
-        if (!qq_bridge) throw ApiError(503, "QQ / TIM 通道服务未就绪");
-        std::string provided_token;
-        if (const auto it = req.headers.find("authorization"); it != req.headers.end()) {
-            const std::string& auth = it->second;
-            if (auth.starts_with("Bearer ") || auth.starts_with("bearer ")) {
-                provided_token = auth.substr(7);
-            } else {
-                provided_token = auth;
-            }
-        }
-        if (provided_token.empty()) {
-            if (const auto it = req.headers.find("x-webhook-token"); it != req.headers.end()) {
-                provided_token = it->second;
-            }
-        }
-        if (provided_token.empty()) {
-            provided_token = str(q, "token");
-        }
-        if (!qq_bridge->verify_webhook_token(provided_token)) {
-            throw ApiError(401, "Webhook Token 校验失败");
-        }
-        if (!body.is_object()) throw ApiError(400, "请求体必须为 JSON 对象");
-        QqInboundMessage msg;
-        msg.req_id = str(body, "reqId", str(body, "requestId"));
-        msg.channel = "webhook";
-        msg.scene = str(body, "scene", "private");
-        msg.user_id = str(body, "userId", str(body, "user_id"));
-        msg.user_name = str(body, "userName", str(body, "user_name", msg.user_id));
-        msg.group_id = str(body, "groupId", str(body, "group_id"));
-        msg.group_name = str(body, "groupName", str(body, "group_name"));
-        msg.message_id = str(body, "messageId", str(body, "message_id"));
-        msg.text = str(body, "text", str(body, "content"));
-        msg.reply_summary = str(body, "replySummary", str(body, "reply_summary"));
-        msg.voice_text = str(body, "voiceText", str(body, "voice_text"));
-        msg.forward_count = std::max(0, static_cast<int>(num(body, "forwardCount", num(body, "forward_count", 0))));
-        msg.is_at = flag(body, "isAt", flag(body, "is_at", msg.scene != "group"));
-        msg.is_at_all = flag(body, "isAtAll", flag(body, "is_at_all", false));
-        if (const auto* imgs = body.find("images"); imgs && imgs->is_array()) {
-            for (const auto& item : imgs->as_array()) {
-                if (!item.is_object()) continue;
-                QqInboundImage img;
-                img.file_id = str(item, "fileId", str(item, "file_id"));
-                img.url = str(item, "url");
-                img.mime_type = str(item, "mimeType", str(item, "mime_type"));
-                img.base64_data = str(item, "base64", str(item, "base64Data"));
-                img.size_bytes = static_cast<std::size_t>(std::max(0.0, num(item, "sizeBytes", 0)));
-                if (!img.base64_data.empty() || !img.url.empty() || !img.file_id.empty()) {
-                    msg.images.push_back(std::move(img));
-                }
-            }
-        }
-        if (msg.user_id.empty() || (msg.text.empty() && msg.images.empty() && msg.voice_text.empty() && msg.forward_count <= 0)) {
-            throw ApiError(400, "缺少必填字段 userId 或消息内容");
-        }
-        const auto res = qq_bridge->handle_inbound(msg);
-        return json(O{
-            {"ok", true},
-            {"result", res.to_json()},
-        });
     }
     if (path == "/api/dimension/isolated-bot-pool" && method == "GET") {
         const bool live_probe = str(q, "probe") == "1";

@@ -274,7 +274,6 @@ kbd {
   .cs-nav-item[data-cs-pane="context"] { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.75 11.5a5.25 5.25 0 1 1 10.5 0'/%3E%3Cpath d='M8 11.5 10.6 7.4'/%3E%3Cpath d='M2.75 11.5h10.5'/%3E%3C/svg%3E"); }
   .cs-nav-item[data-cs-pane="cli-sandbox"] { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='3' width='12' height='10' rx='2'/%3E%3Cpath d='m4.75 6.5 2 1.75-2 1.75'/%3E%3Cpath d='M8.5 10.25h2.75'/%3E%3C/svg%3E"); }
   .cs-nav-item[data-cs-pane="network-proxy"] { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='3.75' cy='8' r='1.5'/%3E%3Ccircle cx='12.25' cy='4' r='1.5'/%3E%3Ccircle cx='12.25' cy='12' r='1.5'/%3E%3Cpath d='M5.2 7.4 10.8 4.6M5.2 8.6l5.6 2.8'/%3E%3C/svg%3E"); }
-  .cs-nav-item[data-cs-pane="qq-bridge"] { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5A2 2 0 0 1 5 2.5h6a2 2 0 0 1 2 2V9a2 2 0 0 1-2 2H7.2L4.4 13.3V11H5a2 2 0 0 1-2-2Z'/%3E%3C/svg%3E"); }
   /* Card icons (extension hub) */
   .pwb-card#sharedSkillsBtn { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 3.5c1.9-.5 3.7-.3 5.5.9 1.8-1.2 3.6-1.4 5.5-.9v8.6c-1.9-.5-3.7-.3-5.5.9-1.8-1.2-3.6-1.4-5.5-.9Z'/%3E%3Cpath d='M8 4.4v8.6'/%3E%3C/svg%3E"); }
   .pwb-card#sharedPluginsBtn { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 2.5v3M10 2.5v3'/%3E%3Cpath d='M4 5.5h8v2.5a4 4 0 0 1-8 0Z'/%3E%3Cpath d='M8 12v1.5'/%3E%3C/svg%3E"); }
@@ -380,18 +379,8 @@ dialog.work-model-dialog legend { padding: 0; font-size: 13px; font-weight: 650;
 .pwb-more-hint { font-size: 12px; color: var(--color-ink-tertiary); }
 .pwb-more[open] .pwb-more-hint { display: none; }
 .pwb-more > .pwb-grid { margin-top: 10px; }
-.pwb-card#sharedQqBridgeBtn { --ui-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5A2 2 0 0 1 5 2.5h6a2 2 0 0 1 2 2V9a2 2 0 0 1-2 2H7.2L4.4 13.3V11H5a2 2 0 0 1-2-2Z'/%3E%3C/svg%3E"); }
 
-/* QQ / TIM dialog (moved out of Settings). */
-dialog.qq-bridge-dialog {
-  width: min(900px, calc(100vw - 32px));
-  height: min(760px, calc(100dvh - 32px));
-  padding: 0;
-  overflow: hidden;
-}
-dialog.qq-bridge-dialog[open] { display: flex; flex-direction: column; }
-dialog.qq-bridge-dialog > .pwb-head { flex: none; padding: 16px 20px; border-bottom: 1px solid var(--color-composer-ring); }
-.qq-bridge-dialog-body { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px 20px; }
+
 
 /* First run: three steps under the welcome wordmark (app.js, only while there are no companions). */
 .welcome-onboarding {

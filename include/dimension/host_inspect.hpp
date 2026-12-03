@@ -16,7 +16,7 @@ struct RedactionResult {
 };
 
 struct HostInspectRequest {
-    std::string target;              // Target application / process keyword, e.g. "v2rayN", "sing-box", "napcat"
+    std::string target;              // Target application / process keyword, e.g. "v2rayN", "sing-box"
     std::vector<std::string> checks; // Allowed: "software", "processes", "ports", "system_proxy", "logs"
     int log_lines = 40;              // Clamped to 1..80
     std::string log_path;            // Optional file within the target application’s identified log directories

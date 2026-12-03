@@ -81,7 +81,6 @@ const COMMANDS = [
   { title: '界面语言切换为中文', keys: 'language chinese 语言 中文', when: () => readSettings().language === 'en', run: setSetting({ language: 'zh-CN' }) },
   { title: '模型路由', keys: 'model routing api key 模型 密钥', run: clickById('sharedWorkModelsBtn') },
   { title: 'CLI 引擎与分工', keys: 'cli engine claude code codex gemini 引擎', run: clickById('sharedStudioWorkstationsBtn') },
-  { title: 'QQ / TIM 通道', keys: 'qq tim bot bridge 机器人', run: clickById('sharedQqBridgeBtn') },
   { title: '消息中心与定时提醒', keys: 'notifications inbox reminders 通知', run: clickById('sharedNotificationsBtn') },
 ];
 const matchCommands = (query) => {

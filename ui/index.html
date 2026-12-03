@@ -16,12 +16,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="author" content="Lzum1Guce">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-7teFggPclhgvx4MAO3C6IXqoCIalYUsY2GzVBebxKbE=' 'sha256-UUEwS7kV043i9hTDV0D3M5CnW1XNtbdSyln8Pgb9T8c='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:* https:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:* wss://127.0.0.1:* ws://localhost:* wss://localhost:* http://127.0.0.1:* http://localhost:*; frame-src 'self' blob: data: http://127.0.0.1:* http://localhost:* https://localhost:*; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-Lt7Z2Qjh6QQ8a6iaSRpEwX6cIBs2l1kWRzJUHqZQ1kA=' 'sha256-UUEwS7kV043i9hTDV0D3M5CnW1XNtbdSyln8Pgb9T8c='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:* https:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:* wss://127.0.0.1:* ws://localhost:* wss://localhost:* http://127.0.0.1:* http://localhost:*; frame-src 'self' blob: data: http://127.0.0.1:* http://localhost:* https://localhost:*; object-src 'none'; base-uri 'self';">
   <title>维度 Agent</title>
-  <script src="/dimension-ui/boot-guard.js?v=212d56e5b5"></script>
-  <script src="/dimension-ui/i18n-en.js?v=4066bb9feb"></script>
-  <script src="/dimension-ui/i18n-en-backend.js?v=a7118c649d"></script>
-  <script src="/dimension-ui/i18n.js?v=c12706b052"></script>
+  <script src="/dimension-ui/boot-guard.js?v=f02cedbb1a"></script>
+  <script src="/dimension-ui/i18n-en.js?v=41b3dcb359"></script>
+  <script src="/dimension-ui/i18n-en-backend.js?v=7230e48934"></script>
+  <script src="/dimension-ui/i18n.js?v=825c419665"></script>
   <style id="bootSplashInlineStyle">
     :root, html[data-theme="paperlight"] {
       --boot-bg: #FAF9F5;
@@ -141,96 +141,95 @@
     .boot-error-actions button.is-primary { background: var(--boot-accent); border-color: var(--boot-accent); color: #fff; }
     .boot-error-actions button:focus-visible { outline: 2px solid var(--boot-accent); outline-offset: 2px; }
   </style>
-  <link rel="stylesheet" href="/dimension-ui/styles.css?v=3b2205a1a8">
-  <link rel="stylesheet" href="/dimension-ui/design-polish.css?v=407fcf93e4">
-  <link rel="stylesheet" href="/dimension-ui/dimension-bot.css?v=a2748300e1">
-  <link rel="stylesheet" href="/dimension-ui/panels-p1.css?v=c1c974c7d7">
-  <link rel="stylesheet" href="/dimension-ui/p1-polish.css?v=cc99c14cf3">
-  <link rel="stylesheet" href="/dimension-ui/motion-fx.css?v=eba62dea2b">
-  <link rel="stylesheet" href="/dimension-ui/codex-theme.css?v=c7cbaa1680">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/app-bridge.css?v=204a7dec61">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/conversation-archive.css?v=eab6626294">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/message-actions.css?v=343d002d3b">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/group-invite.css?v=19fbc3ab90">
+  <link rel="stylesheet" href="/dimension-ui/styles.css?v=a92f73b867">
+  <link rel="stylesheet" href="/dimension-ui/design-polish.css?v=69676ebe68">
+  <link rel="stylesheet" href="/dimension-ui/dimension-bot.css?v=34c1bd2f49">
+  <link rel="stylesheet" href="/dimension-ui/panels-p1.css?v=277b9cb80b">
+  <link rel="stylesheet" href="/dimension-ui/p1-polish.css?v=16464e74bf">
+  <link rel="stylesheet" href="/dimension-ui/motion-fx.css?v=ea2b0a4e9c">
+  <link rel="stylesheet" href="/dimension-ui/codex-theme.css?v=ab27c1f350">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/app-bridge.css?v=c72fa039cf">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/conversation-archive.css?v=7242104f85">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/message-actions.css?v=87073e0faa">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/group-invite.css?v=0686440082">
   <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/work-task-panel.css?v=166bc7b0b5">
   <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/context-usage.css?v=a319ad87e3">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/task-templates.css?v=8a16704da2">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/experience.css?v=f76fd05c1b">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/galgame-stage.css?v=e65f47fd56">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/story-theater-v3.css?v=38ffb9bf14">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/task-templates.css?v=4a6c32c4db">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/experience.css?v=885738c429">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/galgame-stage.css?v=28a6f6fe13">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/story-theater-v3.css?v=6bd7c71c14">
   <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/cli-reception-modal.css?v=6898221190">
-  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/model-canvas.css?v=2ff53ce829">
+  <link rel="stylesheet" media="print" data-defer-css="1" href="/dimension-ui/model-canvas.css?v=c277976794">
   <link rel="stylesheet" href="/dimension-ui/work-pet-companion.css?v=76a5949858">
-  <link rel="stylesheet" href="/dimension-ui/ui-refresh.css?v=776669c4ef">
+  <link rel="stylesheet" href="/dimension-ui/ui-refresh.css?v=d4b8484e15">
   <link rel="icon" type="image/png" href="/dimension-ui/dimensionagent-icon.png?v=e6a9f59f5a">
   <script type="importmap">
   {
     "imports": {
-      "/dimension-ui/anime-fx.js": "/dimension-ui/anime-fx.js?v=3136f592d9",
-      "/dimension-ui/app-bridge-ui.js": "/dimension-ui/app-bridge-ui.js?v=afa35a3e6e",
+      "/dimension-ui/anime-fx.js": "/dimension-ui/anime-fx.js?v=793a66d41e",
+      "/dimension-ui/app-bridge-ui.js": "/dimension-ui/app-bridge-ui.js?v=107465486d",
       "/dimension-ui/app.js": "/dimension-ui/app.js?v=28cd514c47",
-      "/dimension-ui/galgame-bgm.js": "/dimension-ui/galgame-bgm.js?v=e8bac075e3",
-      "/dimension-ui/galgame-stage.js": "/dimension-ui/galgame-stage.js?v=6bc23c74ff",
-      "/dimension-ui/galgame-voice.js": "/dimension-ui/galgame-voice.js?v=b3c6eb8265",
-      "/dimension-ui/story-theater-v3.js": "/dimension-ui/story-theater-v3.js?v=766a860e86",
-      "/dimension-ui/archived-work-ui.js": "/dimension-ui/archived-work-ui.js?v=3f725c27d5",
-      "/dimension-ui/attachment-library-ui.js": "/dimension-ui/attachment-library-ui.js?v=5fa8fe5467",
-      "/dimension-ui/dimension-bot-avatar.js": "/dimension-ui/dimension-bot-avatar.js?v=34d0dd9fc1",
-      "/dimension-ui/motion-fx.js": "/dimension-ui/motion-fx.js?v=f3cb93aead",
-      "/dimension-ui/bot-archive-ui.js": "/dimension-ui/bot-archive-ui.js?v=4983188757",
-      "/dimension-ui/capability-status-ui.js": "/dimension-ui/capability-status-ui.js?v=ba4b611298",
-      "/dimension-ui/change-diff-ui.js": "/dimension-ui/change-diff-ui.js?v=4d5c0950c6",
-      "/dimension-ui/client-settings-ui.js": "/dimension-ui/client-settings-ui.js?v=36bebad72a",
-      "/dimension-ui/cli-engine-catalog.js": "/dimension-ui/cli-engine-catalog.js?v=52e108d87a",
-      "/dimension-ui/cli-reception-modal.js": "/dimension-ui/cli-reception-modal.js?v=03aceb26aa",
-      "/dimension-ui/cli-sandbox-settings-ui.js": "/dimension-ui/cli-sandbox-settings-ui.js?v=406134727a",
-      "/dimension-ui/network-proxy-ui.js": "/dimension-ui/network-proxy-ui.js?v=3d678a2e47",
+      "/dimension-ui/galgame-bgm.js": "/dimension-ui/galgame-bgm.js?v=403bbe7a4e",
+      "/dimension-ui/galgame-stage.js": "/dimension-ui/galgame-stage.js?v=163e66e68b",
+      "/dimension-ui/galgame-voice.js": "/dimension-ui/galgame-voice.js?v=058d7282cb",
+      "/dimension-ui/story-theater-v3.js": "/dimension-ui/story-theater-v3.js?v=df3674cdf5",
+      "/dimension-ui/archived-work-ui.js": "/dimension-ui/archived-work-ui.js?v=958960df56",
+      "/dimension-ui/attachment-library-ui.js": "/dimension-ui/attachment-library-ui.js?v=4842727f65",
+      "/dimension-ui/dimension-bot-avatar.js": "/dimension-ui/dimension-bot-avatar.js?v=7e3effcd23",
+      "/dimension-ui/motion-fx.js": "/dimension-ui/motion-fx.js?v=a6c679101a",
+      "/dimension-ui/bot-archive-ui.js": "/dimension-ui/bot-archive-ui.js?v=0ca2195c37",
+      "/dimension-ui/capability-status-ui.js": "/dimension-ui/capability-status-ui.js?v=208a23e55f",
+      "/dimension-ui/change-diff-ui.js": "/dimension-ui/change-diff-ui.js?v=21401e0229",
+      "/dimension-ui/client-settings-ui.js": "/dimension-ui/client-settings-ui.js?v=137550a0c1",
+      "/dimension-ui/cli-engine-catalog.js": "/dimension-ui/cli-engine-catalog.js?v=e622ce27e6",
+      "/dimension-ui/cli-reception-modal.js": "/dimension-ui/cli-reception-modal.js?v=b3ef28e23c",
+      "/dimension-ui/cli-sandbox-settings-ui.js": "/dimension-ui/cli-sandbox-settings-ui.js?v=dcd73ac5db",
+      "/dimension-ui/network-proxy-ui.js": "/dimension-ui/network-proxy-ui.js?v=ad2ce33cd1",
       "/dimension-ui/context-limits-ui.js": "/dimension-ui/context-limits-ui.js?v=4d282b2fd2",
       "/dimension-ui/context-usage-ui.js": "/dimension-ui/context-usage-ui.js?v=488a644392",
-      "/dimension-ui/conversation-archive-ui.js": "/dimension-ui/conversation-archive-ui.js?v=76f5053cc0",
-      "/dimension-ui/conversation-services-ui.js": "/dimension-ui/conversation-services-ui.js?v=e066681e44",
-      "/dimension-ui/experience-drafts.js": "/dimension-ui/experience-drafts.js?v=d6cc110c03",
-      "/dimension-ui/global-search-ui.js": "/dimension-ui/global-search-ui.js?v=04261ad8df",
-      "/dimension-ui/group-invite-ui.js": "/dimension-ui/group-invite-ui.js?v=7ca1081e8a",
-      "/dimension-ui/group-message-ui.js": "/dimension-ui/group-message-ui.js?v=6d0f995586",
-      "/dimension-ui/group-relay-fx.js": "/dimension-ui/group-relay-fx.js?v=0b6bb8cc76",
-      "/dimension-ui/group-roster.js": "/dimension-ui/group-roster.js?v=e819430a6b",
-      "/dimension-ui/group-stream-state.js": "/dimension-ui/group-stream-state.js?v=c889cecb59",
+      "/dimension-ui/conversation-archive-ui.js": "/dimension-ui/conversation-archive-ui.js?v=69bb777b20",
+      "/dimension-ui/conversation-services-ui.js": "/dimension-ui/conversation-services-ui.js?v=325c97380a",
+      "/dimension-ui/experience-drafts.js": "/dimension-ui/experience-drafts.js?v=1c2bfc47a8",
+      "/dimension-ui/global-search-ui.js": "/dimension-ui/global-search-ui.js?v=ea2c13843e",
+      "/dimension-ui/group-invite-ui.js": "/dimension-ui/group-invite-ui.js?v=6bb95ba45d",
+      "/dimension-ui/group-message-ui.js": "/dimension-ui/group-message-ui.js?v=157caedf9a",
+      "/dimension-ui/group-relay-fx.js": "/dimension-ui/group-relay-fx.js?v=480dc454d6",
+      "/dimension-ui/group-roster.js": "/dimension-ui/group-roster.js?v=9090fcf343",
+      "/dimension-ui/group-stream-state.js": "/dimension-ui/group-stream-state.js?v=8d2706d4ad",
       "/dimension-ui/group-work-ui.js": "/dimension-ui/group-work-ui.js?v=7e5c82be2b",
-      "/dimension-ui/living-memory-ui.js": "/dimension-ui/living-memory-ui.js?v=99d9d27c72",
-      "/dimension-ui/markdown-lite.js": "/dimension-ui/markdown-lite.js?v=e4c3e487f4",
-      "/dimension-ui/message-context-ui.js": "/dimension-ui/message-context-ui.js?v=f0cb1d2f0d",
+      "/dimension-ui/living-memory-ui.js": "/dimension-ui/living-memory-ui.js?v=31cd23dc8b",
+      "/dimension-ui/markdown-lite.js": "/dimension-ui/markdown-lite.js?v=74ca83f0ee",
+      "/dimension-ui/message-context-ui.js": "/dimension-ui/message-context-ui.js?v=4b916c4918",
       "/dimension-ui/model-catalog-view.js": "/dimension-ui/model-catalog-view.js?v=b7dda6c105",
       "/dimension-ui/model-canvas-ui.js": "/dimension-ui/model-canvas-ui.js?v=7a7f09c168",
-      "/dimension-ui/notification-inbox-ui.js": "/dimension-ui/notification-inbox-ui.js?v=8a2334bbd7",
+      "/dimension-ui/notification-inbox-ui.js": "/dimension-ui/notification-inbox-ui.js?v=17c8ed17cd",
       "/dimension-ui/paper-seal.js": "/dimension-ui/paper-seal.js?v=b052b68715",
-      "/dimension-ui/plugin-market-ui.js": "/dimension-ui/plugin-market-ui.js?v=db9bc65d8d",
-      "/dimension-ui/proactive-reminders-ui.js": "/dimension-ui/proactive-reminders-ui.js?v=dc5bd63214",
-      "/dimension-ui/qq-bridge-settings-ui.js": "/dimension-ui/qq-bridge-settings-ui.js?v=c7ac290b6b",
+      "/dimension-ui/plugin-market-ui.js": "/dimension-ui/plugin-market-ui.js?v=fa87aab0eb",
+      "/dimension-ui/proactive-reminders-ui.js": "/dimension-ui/proactive-reminders-ui.js?v=6fa68353bc",
       "/dimension-ui/ratkin-avatar-engine.js": "/dimension-ui/ratkin-avatar-engine.js?v=2fb84209ee",
-      "/dimension-ui/shared-capabilities-ui.js": "/dimension-ui/shared-capabilities-ui.js?v=0822906ac5",
-      "/dimension-ui/sidebar-state-ui.js": "/dimension-ui/sidebar-state-ui.js?v=8292c84421",
-      "/dimension-ui/skill-learning-ui.js": "/dimension-ui/skill-learning-ui.js?v=f9ef02bea1",
-      "/dimension-ui/stickers.js": "/dimension-ui/stickers.js?v=876b9c2369",
-      "/dimension-ui/studio-workstations-ui.js": "/dimension-ui/studio-workstations-ui.js?v=97257979c2",
-      "/dimension-ui/task-templates-ui.js": "/dimension-ui/task-templates-ui.js?v=87ed52a38a",
+      "/dimension-ui/shared-capabilities-ui.js": "/dimension-ui/shared-capabilities-ui.js?v=c0fcfb4cea",
+      "/dimension-ui/sidebar-state-ui.js": "/dimension-ui/sidebar-state-ui.js?v=6da8c5b272",
+      "/dimension-ui/skill-learning-ui.js": "/dimension-ui/skill-learning-ui.js?v=b2464aa36a",
+      "/dimension-ui/stickers.js": "/dimension-ui/stickers.js?v=302fd4f60a",
+      "/dimension-ui/studio-workstations-ui.js": "/dimension-ui/studio-workstations-ui.js?v=e2e6e36bc3",
+      "/dimension-ui/task-templates-ui.js": "/dimension-ui/task-templates-ui.js?v=bbd1d66f42",
       "/dimension-ui/thought-stream.js": "/dimension-ui/thought-stream.js?v=2ee27347a4",
-      "/dimension-ui/transcript-scroll.js": "/dimension-ui/transcript-scroll.js?v=9188ca7c1c",
-      "/dimension-ui/typing-fx.js": "/dimension-ui/typing-fx.js?v=39f849c59f",
-      "/dimension-ui/ui-icons.js": "/dimension-ui/ui-icons.js?v=c2915e91d0",
-      "/dimension-ui/ui-tooltip.js": "/dimension-ui/ui-tooltip.js?v=a1799b015e",
+      "/dimension-ui/transcript-scroll.js": "/dimension-ui/transcript-scroll.js?v=77f81bac44",
+      "/dimension-ui/typing-fx.js": "/dimension-ui/typing-fx.js?v=f4e576e1c0",
+      "/dimension-ui/ui-icons.js": "/dimension-ui/ui-icons.js?v=be2d0b218b",
+      "/dimension-ui/ui-tooltip.js": "/dimension-ui/ui-tooltip.js?v=e1bc287dc6",
       "/dimension-ui/work-artifacts-dock.js": "/dimension-ui/work-artifacts-dock.js?v=12c127d64e",
-      "/dimension-ui/work-cli-picker.js": "/dimension-ui/work-cli-picker.js?v=43d41299a8",
+      "/dimension-ui/work-cli-picker.js": "/dimension-ui/work-cli-picker.js?v=43cc56b049",
       "/dimension-ui/work-github-ui.js": "/dimension-ui/work-github-ui.js?v=9dee8626f1",
       "/dimension-ui/work-model-ui.js": "/dimension-ui/work-model-ui.js?v=f132d607fc",
-      "/dimension-ui/work-pet-detail.js": "/dimension-ui/work-pet-detail.js?v=396798c174",
+      "/dimension-ui/work-pet-detail.js": "/dimension-ui/work-pet-detail.js?v=288f34ee5a",
       "/dimension-ui/work-pet-review.js": "/dimension-ui/work-pet-review.js?v=6f279bb163",
       "/dimension-ui/work-pet-companion.js": "/dimension-ui/work-pet-companion.js?v=4119c31b84",
       "/dimension-ui/work-pet-prompt-fx.js": "/dimension-ui/work-pet-prompt-fx.js?v=b9f2b2be2a",
-      "/dimension-ui/work-rollup-stream.js": "/dimension-ui/work-rollup-stream.js?v=e3ffd1732b",
-      "/dimension-ui/work-roster-tree.js": "/dimension-ui/work-roster-tree.js?v=e89edb47c6",
+      "/dimension-ui/work-rollup-stream.js": "/dimension-ui/work-rollup-stream.js?v=3231be47d0",
+      "/dimension-ui/work-roster-tree.js": "/dimension-ui/work-roster-tree.js?v=153b02d279",
       "/dimension-ui/work-session-ui.js": "/dimension-ui/work-session-ui.js?v=0c1296cbab",
-      "/dimension-ui/work-task-groups.js": "/dimension-ui/work-task-groups.js?v=359acdc1ab"
+      "/dimension-ui/work-task-groups.js": "/dimension-ui/work-task-groups.js?v=7573bfbc4d"
     }
   }
   </script>
@@ -998,7 +997,6 @@
       <section class="pwb-group">
         <h3>连接与自动化</h3>
         <div class="pwb-grid">
-          <button type="button" class="pwb-card" id="sharedQqBridgeBtn"><strong>QQ / TIM 通道</strong><span>让伙伴通过 QQ 或 TIM 收发消息</span></button>
           <button type="button" class="pwb-card" id="workGitHubBtn"><strong>GitHub 连接</strong><span>管理 GitHub 账号与目标仓库连接</span></button>
           <button type="button" class="pwb-card" id="sharedApplicationsBtn"><strong>外部服务桥接</strong><span>连接本机与外部绘图、渲染及工具服务</span></button>
           <button type="button" class="pwb-card" id="sharedProactiveRemindersBtn"><strong>定时与主动提醒</strong><span>按时间或事件触发的后台自动提醒</span></button>
@@ -1057,8 +1055,8 @@
     </div>
   </dialog>
 
-  <script defer src="/dimension-ui/tarot-holo.js?v=b81e64df53"></script>
-  <script defer src="/dimension-ui/ui-refresh.js?v=836e99f844"></script>
+  <script defer src="/dimension-ui/tarot-holo.js?v=3d6612c896"></script>
+  <script defer src="/dimension-ui/ui-refresh.js?v=f6942e5d87"></script>
   <script id="dimensionAppEntry" type="module" src="/dimension-ui/app.js?v=28cd514c47"></script>
 </body>
 </html>

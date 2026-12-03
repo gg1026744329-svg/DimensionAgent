@@ -94,7 +94,6 @@ export function bindClientSettings({ api } = {}) {
   let contextCtrl = null;
   let cliSandboxCtrl = null;
   let networkProxyCtrl = null;
-  let qqBridgeCtrl = null;
   const GROUP_ACT_META = {
     quiet:    { label: '安静', hint: '极简省 Token，仅最相关成员开口，旁观者默认潜水。' },
     balanced: { label: '日常', hint: '自然的群聊节奏，主角稳接对话、旁观适度起哄。推荐日常使用。' },
@@ -233,56 +232,6 @@ export function bindClientSettings({ api } = {}) {
   // Header breadcrumb ("客户端设置 / 外观") and the last section, remembered across restarts.
   const PANE_KEY = 'dimension-settings-pane';
 
-  // QQ / TIM 通道：本身就是一整套功能，放在扩展中枢的独立对话框里。
-  // 模块约 150 KB，首次打开时才加载，不占启动时间。
-  let qqDialog = null;
-  let qqLoading = null;
-  const ensureQqDialog = () => {
-    if (qqDialog) return qqDialog;
-    qqDialog = document.createElement('dialog');
-    qqDialog.className = 'capability-dialog qq-bridge-dialog';
-    qqDialog.setAttribute('aria-labelledby', 'qqBridgeDialogTitle');
-    qqDialog.innerHTML = '<header class="pwb-head"><div><h2 id="qqBridgeDialogTitle">QQ / TIM 通道</h2>'
-      + '<p class="pwb-sub">让伙伴通过 QQ 或 TIM 收发消息</p></div>'
-      + '<button type="button" class="pwb-close">关闭</button></header>'
-      + '<div class="qq-bridge-dialog-body"><div id="csQqBridgeHost"><p class="cs-note">正在加载…</p></div></div>';
-    document.body.append(qqDialog);
-    qqDialog.querySelector('.pwb-close').addEventListener('click', () => qqDialog.close());
-    qqDialog.addEventListener('close', () => qqBridgeCtrl?.pausePolling?.());
-    return qqDialog;
-  };
-  const openQqBridge = async () => {
-    if (!api) return;
-    const dlg = ensureQqDialog();
-    if (!dlg.open) dlg.showModal();
-    const host = dlg.querySelector('#csQqBridgeHost');
-    try {
-      if (!qqBridgeCtrl) {
-        qqLoading ||= import('./qq-bridge-settings-ui.js');
-        const { bindQqBridgeSettings } = await qqLoading;
-        if (!qqBridgeCtrl) {
-          host.replaceChildren();
-          qqBridgeCtrl = bindQqBridgeSettings({
-            api,
-            host,
-            onCloseSettings: () => {
-              dlg.close();
-              document.getElementById('publicWorkbenchDialog')?.close();
-              if (!dialog.hidden) close();
-            },
-          });
-        }
-      }
-      void qqBridgeCtrl.load();
-    } catch (err) {
-      qqLoading = null;
-      const note = document.createElement('p');
-      note.className = 'cs-note';
-      note.textContent = `QQ / TIM 模块加载失败：${err?.message || '未知错误'}`;
-      host.replaceChildren(note);
-    }
-  };
-  document.getElementById('sharedQqBridgeBtn')?.addEventListener('click', () => { void openQqBridge(); });
   const title = dialog.querySelector('#clientSettingsTitle');
   let crumb = title?.querySelector('.cs-crumb');
   if (title && !crumb) {
@@ -298,7 +247,6 @@ export function bindClientSettings({ api } = {}) {
 
   const showPane = (rawName) => {
     // QQ / TIM 通道已移到扩展中枢的独立对话框；旧入口（含记住的分类）直接转过去
-    if (rawName === 'qq-bridge') { void openQqBridge(); return; }
     const name = rawName === 'isolated-bot-pool' ? 'cli-sandbox' : rawName;
     dialog.querySelectorAll('.cs-nav-item').forEach((btn) => btn.classList.toggle('is-active', btn.dataset.csPane === name));
     dialog.querySelectorAll('.cs-pane').forEach((pane) => { pane.hidden = pane.dataset.csPane !== name; });
