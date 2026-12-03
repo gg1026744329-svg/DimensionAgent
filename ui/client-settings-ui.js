@@ -246,7 +246,6 @@ export function bindClientSettings({ api } = {}) {
   window.addEventListener('dimension-language', syncCrumb);
 
   const showPane = (rawName) => {
-    // QQ / TIM 通道已移到扩展中枢的独立对话框；旧入口（含记住的分类）直接转过去
     const name = rawName === 'isolated-bot-pool' ? 'cli-sandbox' : rawName;
     dialog.querySelectorAll('.cs-nav-item').forEach((btn) => btn.classList.toggle('is-active', btn.dataset.csPane === name));
     dialog.querySelectorAll('.cs-pane').forEach((pane) => { pane.hidden = pane.dataset.csPane !== name; });

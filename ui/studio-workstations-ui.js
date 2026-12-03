@@ -164,7 +164,7 @@ export function bindStudioWorkstations({ api, host }) {
       const cardForm = mk('form', '');
       cardForm.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
       cardForm.innerHTML = `
-        <label>工种头衔<input name="roleTag" maxlength="80" placeholder="例如：全栈主程 / Blender建模师 / 豆包视觉美术 / QQ外联助理"></label>
+        <label>工种头衔<input name="roleTag" maxlength="80" placeholder="例如：全栈主程 / Blender建模师 / 豆包视觉美术"></label>
         <label>擅长领域（逗号分隔）<input name="specialties" placeholder="例如：C++20，前端重构，性能优化"></label>
         <label>已挂载工位装备（逗号分隔）<input name="equippedTools" placeholder="例如：claude-code，doubao，blender-headless，windows-native"></label>
         <label>标准交接约定<input name="handoffContract" maxlength="240" placeholder="例如：交付源码后附带构建验证结果与相对路径产物"></label>

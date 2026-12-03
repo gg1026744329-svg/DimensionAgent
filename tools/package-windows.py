@@ -48,7 +48,7 @@ def package():
     work.mkdir(parents=True, exist_ok=True)
     build = Path(tempfile.mkdtemp(prefix="package-", dir=work))
     payload = build/"payload"
-    prefix = Path("app/native-release/public")
+    prefix = Path("app/native-release/public-0.7.36")
     dest = payload/prefix
     config = json.loads((a.install/"native-client.json").read_text(encoding="utf-8-sig"))
     release = (a.install/config["ui"]).resolve().parent
@@ -111,6 +111,15 @@ def package():
     commands=['Delete "$INSTDIR\\'+str(f.relative_to(payload)).replace('$','$$')+'"' for f in files]
     directories=sorted((d for d in payload.rglob("*") if d.is_dir()),key=lambda d:-len(d.parts))
     commands+=['RMDir "$INSTDIR\\'+str(d.relative_to(payload)).replace('$','$$')+'"' for d in directories]
+    # The optional gateway installs an immutable sibling release. Only remove known files.
+    addon = prefix.with_name(prefix.name+"-qq")
+    addon_files = [f.relative_to(dest) for f in files if f.is_relative_to(dest)]
+    addon_files += [Path("runtime/qq-bridge-sandbox.mjs"), Path("ui/qq-bridge-settings-ui.js")]
+    for rel in addon_files:
+        commands.append('Delete "$INSTDIR'+chr(92)+str(addon/rel).replace('$','$$')+'"')
+    addon_dirs = {parent for rel in addon_files for parent in rel.parents}
+    for rel in sorted(addon_dirs,key=lambda d:-len(d.parts)):
+        commands.append('RMDir "$INSTDIR'+chr(92)+str(addon/rel).replace('$','$$')+'"')
     uninstall.write_text("\n".join(commands),encoding="utf-8-sig")
     a.output.parent.mkdir(parents=True,exist_ok=True)
     subprocess.run([a.compiler,"/V2","/INPUTCHARSET","UTF8",f"/DPAYLOAD={payload}",f"/DWEBVIEW={a.webview.resolve()}",

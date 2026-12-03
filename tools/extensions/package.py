@@ -1,0 +1,37 @@
+from pathlib import Path
+import hashlib,json,zipfile
+import argparse
+
+parser = argparse.ArgumentParser(description="Build v0.7.36 optional extensions from verified release payloads.")
+parser.add_argument("--core", required=True, type=Path, help="v0.7.36 release directory containing native, runtime and ui")
+parser.add_argument("--full", required=True, type=Path, help="v0.7.35 gateway-enabled release directory")
+parser.add_argument("--ratkin", required=True, type=Path, help="v0.7.35 Ratkin resource archive")
+parser.add_argument("--output", required=True, type=Path)
+args = parser.parse_args()
+core, full, out = args.core, args.full, args.output
+out.mkdir(exist_ok=True, parents=True)
+scripts = Path(__file__).resolve().parent
+def sha(b):return hashlib.sha256(b).hexdigest()
+def put(z,n,b):
+ z.writestr(n,b)
+def add_scripts(z,name,plan,guide):
+ src='add-'+name+'.ps1'
+ cmd='@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0extension\\'+src+'" %*\r\nif errorlevel 1 (pause & exit /b 1)\r\npause\r\n'
+ put(z,'添加扩展.cmd',cmd.encode('ascii'))
+ put(z,'extension/'+src,(scripts/src).read_bytes())
+ put(z,'extension/files.json',json.dumps(plan,indent=2).encode())
+ put(z,'README.txt',('请先退出 DimensionAgent，解压整个 ZIP，再双击「添加扩展.cmd」。默认检测当前用户的官方安装目录；自定义位置可在命令行执行 添加扩展.cmd "安装目录"。\r\n'+guide).encode('utf-8-sig'))
+with zipfile.ZipFile(out/'DimensionAgent-0.7.36-QQ-Expansion.zip','w',zipfile.ZIP_DEFLATED,compresslevel=7) as z:
+ plan=[]
+ for n in ['native/DImensionagent-native.exe','runtime/qq-bridge-sandbox.mjs']+['ui/'+s for s in ['qq-bridge-settings-ui.js','index.html','client-settings-ui.js','global-search-ui.js','studio-workstations-ui.js','i18n-en.js','i18n-en-backend.js','ui-refresh.css','plugin-market-ui.js']]:
+  b=(full/n).read_bytes(); f=core/n
+  plan.append(dict(path=n,sha256=sha(b),base=sha(f.read_bytes()) if f.exists() else None))
+  put(z,'extension/payload/'+n,b)
+ add_scripts(z,'qq',plan,'本包适用于 v0.7.36。添加后可在扩展中枢配置 QQ / TIM 与 OneBot。')
+with zipfile.ZipFile(args.ratkin) as old,zipfile.ZipFile(out/'DimensionAgent-0.7.36-Ratkin-Expansion.zip','w',zipfile.ZIP_DEFLATED) as z:
+ plan=[]
+ for n in old.namelist():
+  if not n.startswith('ui/'):continue
+  b=old.read(n);assert sha(b)==sha((core/n).read_bytes());plan.append(dict(path=n,sha256=sha(b)));put(z,'extension/'+n,b)
+ add_scripts(z,'ratkin',plan,'鼠族资源已随安装包集成。本扩展可补回对应资源。游戏与 Mod 素材保留原作者权利，不适用客户端源码许可证。')
+

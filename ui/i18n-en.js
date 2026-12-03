@@ -4,6 +4,7 @@
 // time; keep the same placeholders in the English text.
 // To add a string: add "中文原文": "English text" below.
 window.__DIM_I18N_EN = {
+  "例如：全栈主程 / Blender建模师 / 豆包视觉美术": "e.g. full-stack lead / Blender modeler / Doubao visual artist",
   "+{0} 行 / −{1} 行{2}": "+{0} lines / −{1} lines{2}",
   "/ 登录": "/ Sign in",
   "/ 菜单键": "/ Menu key",

@@ -2,22 +2,22 @@
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "LogicLib.nsh"
-Name "DimensionAgent NoQQ"
+Name "DimensionAgent"
 OutFile "${DIST_EXE}"
-InstallDir "$LOCALAPPDATA\Programs\DimensionAgent-NoQQ"
+InstallDir "$LOCALAPPDATA\Programs\DimensionAgent"
 RequestExecutionLevel user
 SetCompressor /FINAL lzma
 SetCompressorDictSize 16
-Icon "${PAYLOAD}\app\native-release\public\ui\DimensionAgent.ico"
-VIProductVersion "0.7.35.0"
-VIAddVersionKey "ProductName" "DimensionAgent NoQQ"
-VIAddVersionKey "FileDescription" "DimensionAgent NoQQ Windows x64 安装程序"
-VIAddVersionKey "FileVersion" "0.7.35"
+Icon "${PAYLOAD}\app\native-release\public-0.7.36\ui\DimensionAgent.ico"
+VIProductVersion "0.7.36.0"
+VIAddVersionKey "ProductName" "DimensionAgent"
+VIAddVersionKey "FileDescription" "DimensionAgent Windows x64 安装程序"
+VIAddVersionKey "FileVersion" "0.7.36"
 VIAddVersionKey "LegalCopyright" "DimensionAgent contributors"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\DImensionagent.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "启动 DimensionAgent NoQQ"
+!define MUI_FINISHPAGE_RUN_TEXT "启动 DimensionAgent"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -29,8 +29,8 @@ Function .onInit
     Abort
   ${EndIf}
 FunctionEnd
-Section "DimensionAgent NoQQ"
-  IfFileExists "$INSTDIR\.dimension-noqq-install" approved
+Section "DimensionAgent"
+  IfFileExists "$INSTDIR\.dimension-public-install" approved
   IfFileExists "$INSTDIR\*.*" 0 approved
   MessageBox MB_OK|MB_ICONSTOP "目标目录已有其他文件。请保留原有安装并使用空目录。" /SD IDOK
   Abort
@@ -55,28 +55,28 @@ Section "DimensionAgent NoQQ"
   SetRegView 64
   SetOutPath "$INSTDIR"
   File /r "${PAYLOAD}\*"
-  FileOpen $0 "$INSTDIR\.dimension-noqq-install" w
+  FileOpen $0 "$INSTDIR\.dimension-public-install" w
   FileWrite $0 "DimensionAgent public installation"
   FileClose $0
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateDirectory "$SMPROGRAMS\DimensionAgent-NoQQ"
-  CreateShortcut "$SMPROGRAMS\DimensionAgent-NoQQ\DimensionAgent.lnk" "$INSTDIR\DImensionagent.exe"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DimensionAgentNoQQ" "DisplayName" "DimensionAgent NoQQ"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DimensionAgentNoQQ" "DisplayVersion" "0.7.35"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DimensionAgentNoQQ" "DisplayIcon" "$INSTDIR\DImensionagent.exe"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DimensionAgentNoQQ" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  CreateDirectory "$SMPROGRAMS\DimensionAgent"
+  CreateShortcut "$SMPROGRAMS\DimensionAgent\DimensionAgent.lnk" "$INSTDIR\DImensionagent.exe"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DimensionAgentPublic" "DisplayName" "DimensionAgent"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DimensionAgentPublic" "DisplayVersion" "0.7.36"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DimensionAgentPublic" "DisplayIcon" "$INSTDIR\DImensionagent.exe"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DimensionAgentPublic" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 SectionEnd
 Section "Uninstall"
   SetRegView 64
-  IfFileExists "$INSTDIR\.dimension-noqq-install" +2
+  IfFileExists "$INSTDIR\.dimension-public-install" +2
   Abort
   !include "${REMOVE_LIST}"
   IfFileExists "$INSTDIR\data\*.*" keep_profile
-  Delete "$INSTDIR\.dimension-noqq-install"
+  Delete "$INSTDIR\.dimension-public-install"
   keep_profile:
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
-  Delete "$SMPROGRAMS\DimensionAgent-NoQQ\DimensionAgent.lnk"
-  RMDir "$SMPROGRAMS\DimensionAgent-NoQQ"
-  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DimensionAgentNoQQ"
+  Delete "$SMPROGRAMS\DimensionAgent\DimensionAgent.lnk"
+  RMDir "$SMPROGRAMS\DimensionAgent"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DimensionAgentPublic"
 SectionEnd
