@@ -8,11 +8,11 @@ InstallDir "$LOCALAPPDATA\Programs\DimensionAgent"
 RequestExecutionLevel user
 SetCompressor /FINAL lzma
 SetCompressorDictSize 16
-Icon "${PAYLOAD}\app\native-release\public-0.7.36\ui\DimensionAgent.ico"
-VIProductVersion "0.7.36.0"
+Icon "${PAYLOAD}\app\native-release\public-0.7.37\ui\DimensionAgent.ico"
+VIProductVersion "0.7.37.0"
 VIAddVersionKey "ProductName" "DimensionAgent"
 VIAddVersionKey "FileDescription" "DimensionAgent Windows x64 安装程序"
-VIAddVersionKey "FileVersion" "0.7.36"
+VIAddVersionKey "FileVersion" "0.7.37"
 VIAddVersionKey "LegalCopyright" "DimensionAgent contributors"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
@@ -62,7 +62,7 @@ Section "DimensionAgent"
   CreateDirectory "$SMPROGRAMS\DimensionAgent"
   CreateShortcut "$SMPROGRAMS\DimensionAgent\DimensionAgent.lnk" "$INSTDIR\DImensionagent.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DimensionAgentPublic" "DisplayName" "DimensionAgent"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DimensionAgentPublic" "DisplayVersion" "0.7.36"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DimensionAgentPublic" "DisplayVersion" "0.7.37"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DimensionAgentPublic" "DisplayIcon" "$INSTDIR\DImensionagent.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DimensionAgentPublic" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 SectionEnd

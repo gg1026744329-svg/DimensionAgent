@@ -12,7 +12,7 @@ export function sourceReference(value) {
 export function contextElement(context, nameOf = value => value) {
   if (context?.version !== 1 || !['quote', 'forward'].includes(context.kind) || !Array.isArray(context.sources)) return null;
   const node = document.createElement('details'); node.className = 'message-context';
-  node.style.cssText = 'border-left:3px solid var(--color-edge, #b8b0a4);padding:6px 10px;margin:6px 0;font-size:13px;white-space:normal';
+  node.style.cssText = 'border-left:3px solid var(--color-edge, #b8b0a4);padding:6px 10px;margin:6px 0;font-size:var(--fs-13);white-space:normal';
   const summary = document.createElement('summary');
   summary.textContent = (context.kind === 'forward' ? '转发来源' : '引用来源') + ' · ' + context.sources.length + ' 条';
   node.append(summary);

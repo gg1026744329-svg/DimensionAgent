@@ -87,6 +87,13 @@ void validation() {
         CHECK(info.mime == mime); CHECK(info.width == 2); CHECK(info.height == 2);
         CHECK(info.frames == ((bytes == &gif || bytes == &webp_animated) ? 2U : 1U));
         CHECK(info.animated == (bytes == &gif || bytes == &webp_animated));
+        const auto frame=image_preview(*bytes,info.frames-1);
+        CHECK(frame.source==info); CHECK(frame.width==2); CHECK(frame.height==2);
+        CHECK(inspect_image(frame.png).mime=="image/png");
+        const auto one=image_preview(*bytes,0,1);
+        CHECK(inspect_image(one.png).width==1); CHECK(one.height==1);
+        rejected([&] { (void)image_preview(*bytes,info.frames); },400);
+        rejected([&] { (void)image_preview(*bytes,0,1025); },400);
         for (std::size_t length = 0; length < bytes->size(); ++length)
             rejected([&] { (void)inspect_image(std::string_view(*bytes).substr(0, length)); });
         rejected([&] { (void)inspect_image(*bytes + "trailing data"); });

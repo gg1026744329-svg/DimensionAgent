@@ -99,6 +99,14 @@ void catalog_concurrency() {
     release.set_value(); CHECK(first.get().status == "ready");
 }
 void routing_policy() {
+    ModelConfig account;
+    account.provider_id="fixture";account.model="model";account.base_url="http://localhost:1/v1";account.api_key="fixture-key";
+    const auto identity=work_trace_route_key(account);
+    CHECK(!identity.empty()&&identity==work_trace_route_key(account)&&identity.find("fixture")==std::string::npos);
+    auto alternate=account;alternate.api_key="replacement";CHECK(identity!=work_trace_route_key(alternate));
+    alternate=account;alternate.base_url+="b";CHECK(identity!=work_trace_route_key(alternate));
+    alternate=account;alternate.model+="b";CHECK(identity!=work_trace_route_key(alternate));
+    alternate=account;alternate.protocol="cli-reception";CHECK(work_trace_route_key(alternate).empty());
     for (int code : {408, 429, 500, 503, 599})
         CHECK(!model_upgrade_reason(std::make_exception_ptr(ModelError(ModelFailure::Http, "secret", code))).empty());
     for (int code : {400, 401, 403, 404})
@@ -318,8 +326,44 @@ void unlimited_rounds(const fs::path& root, bool cancel) {
     CHECK(calls == 111 && reads == 110);
     CHECK(events(service, id, "run_interrupted").empty());
 }
+void invalid_batch_after_write(const fs::path& root, bool uncertain) {
+    int requests = 0, writes = 0;
+    std::string prefix;
+    RunCallbacks callbacks;
+    callbacks.tools = [](const auto&) { return std::vector<ModelTool>{{"write", "Test write", Json::Object{{"type", "object"}}}}; };
+    callbacks.repeat_completed_tool = [](std::string_view) { return true; };
+    callbacks.execute_tool = [&](const auto&, const auto&, auto) {
+        ++writes;
+        if (uncertain) return ToolExecution{"Unknown write outcome", true};
+        return ToolExecution{"Written", false, {}, {"artifact:fixture"}, "verified write"};
+    };
+    callbacks.model = [&](const auto&, const auto& messages, const auto&, ModelChunk, auto) {
+        switch (++requests) {
+        case 1: return tool("first", "write");
+        case 2: {
+            prefix=messages.front().content;
+            auto batch = tool("next", "write");
+            batch.tool_calls.push_back({{}, "write", "{}"});
+            return batch;
+        }
+        case 3:
+            CHECK(messages.front().content==prefix);
+            CHECK(messages.back().role=="system" && messages.back().content.find("call ID must be") != std::string::npos);
+            return tool("same-write-new-id", "write");
+        default:
+            return tool("finish", "task_finish", R"({"summary":"Verified delivery","artifacts":["artifact:fixture"],"verification":"verified write"})");
+        }
+    };
+    RunOptions options; options.max_tool_rounds = 3;
+    RunService service(root, callbacks, options);
+    const auto id = service.submit("bot", "", "Exercise write receipts", "request").run_id;
+    CHECK(settled(service, id).at("status").as_string() == (uncertain ? "interrupted" : "completed"));
+    CHECK(writes == 1 && requests == (uncertain ? 2 : 4));
+    CHECK(events(service, id, "tool_reused").size() == (uncertain ? 0U : 1U));
+}
 void independent_model_and_tool_bounds(const fs::path& root, const std::string& scenario) {
     int calls = 0, executions = 0;
+    std::string prefix;
     RunCallbacks callbacks;
     callbacks.configuration = [](const auto&) { auto config = route("simple", "small").config; config.max_output_tokens = 256000; return config; };
     callbacks.tools = [](const auto&) { return std::vector<ModelTool>{{"write", "Synthetic action", Json::Object{{"type", "object"}}}}; };
@@ -332,6 +376,7 @@ void independent_model_and_tool_bounds(const fs::path& root, const std::string& 
     callbacks.model = [&](const auto& config, const auto& messages, const auto&, ModelChunk chunk, auto) {
         ++calls; CHECK(config.max_output_tokens == 256000);
         if (calls == 1) {
+            prefix=messages.front().content;
             auto result = tool("write", "write");
             if (scenario == "text") {
                 result.text = std::string(300000, 'x'); // Exceeds old text AND mixed tool-batch bounds.
@@ -340,8 +385,15 @@ void independent_model_and_tool_bounds(const fs::path& root, const std::string& 
             } else if (scenario == "tool-arguments") result.tool_calls.front().arguments = "{\"value\":\"" + std::string(70000, 'a') + "\"}";
             return result;
         }
-        if (scenario == "text") {
-            CHECK(std::any_of(messages.begin(), messages.end(), [](const auto& row) { return row.role == "assistant" && row.content.size() == 300000; }));
+        if (scenario == "tool-arguments" && calls == 2) {
+            CHECK(executions == 0);
+            CHECK(messages.front().role=="system" && messages.front().content==prefix);
+            CHECK(messages.back().role=="system" && messages.back().content.find("70012 bytes (maximum 65536)")!=std::string::npos);
+            return tool("write-fixed", "write");
+        }
+        if (scenario != "tool-result") {
+            if (scenario == "text")
+                CHECK(std::any_of(messages.begin(), messages.end(), [](const auto& row) { return row.role == "assistant" && row.content.size() == 300000; }));
             return tool("finish", "task_finish", R"({"summary":"Verified delivery","artifacts":["artifact:fixture"],"verification":"verified write"})");
         }
         return ModelReply{"Tool limit was enforced", {}, 1, 1};
@@ -349,8 +401,8 @@ void independent_model_and_tool_bounds(const fs::path& root, const std::string& 
     RunOptions options; options.max_context_chars = 1500000; options.max_model_reply_chars = 1024U * 1024U;
     RunService service(root, callbacks, options);
     const auto id = service.submit("bot", "", "Synthetic independent bounds", "request").run_id;
-    CHECK(settled(service, id).at("status").as_string() == (scenario == "text" ? "completed" : "failed"));
-    CHECK(executions == (scenario == "tool-arguments" ? 0 : 1));
+    CHECK(settled(service, id).at("status").as_string() == (scenario == "tool-result" ? "failed" : "completed"));
+    CHECK(executions == 1);
     if (scenario == "text") {
         const auto replies = events(service, id, "model_reply");
         CHECK(replies.front().at("data").at("text").as_string().size() == 300000);
@@ -537,6 +589,8 @@ int wmain(int argc, wchar_t** argv) {
         round_budget_resume(root / "round-budget");
         unlimited_rounds(root / "unlimited-complete", false);
         unlimited_rounds(root / "unlimited-cancel", true);
+        invalid_batch_after_write(root / "repair-after-write", false);
+        invalid_batch_after_write(root / "repair-uncertain", true);
         for (const auto* scenario : {"text", "tool-arguments", "tool-result"})
             independent_model_and_tool_bounds(root / (std::string("bounds-") + scenario), scenario);
         large_work_roundtrip(root / "large-text", false);

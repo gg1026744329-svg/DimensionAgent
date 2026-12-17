@@ -154,6 +154,12 @@ async function main() {
   let sideChatRound = 0;
   let observedResults = [];
   let sawExpectedToolSpecs = false;
+  let fileProbe = false;
+  let fileResults = [];
+  let previousReadEvidence='';
+  const directAnswer='没有，最后一行是空行。';
+  const verboseAnswer=directAnswer+'此前的记录保存在同一份文件里，读到的片段还含有上一行，不过那是另一次登记的编号。';
+  let excerptCalls=0;
 
   const mockModel = http.createServer(async (req, res) => {
     let raw = '';
@@ -162,8 +168,36 @@ async function main() {
     const messages = body.messages || [];
     const toolNames = (body.tools || []).map(t => t.function?.name || t.name);
     const toolMsgs = messages.filter(m => m.role === 'tool');
+    if(String(messages[0]?.content).includes('逐字摘取')){
+      excerptCalls++;
+      sendSse(res,[{choices:[{index:0,delta:{content:fileProbe==='excerpt'?directAnswer:'另一份文件也没有。'},finish_reason:'stop'}]}]);
+      return;
+    }
 
     if (toolNames.includes('propose_work_intervention')) {
+      if (fileProbe) {
+        if (fileProbe==='recall') {
+          previousReadEvidence=messages.filter(m=>m.role==='assistant').map(m=>m.content).join('\n');
+          sendSse(res,[{choices:[{index:0,delta:{content:'已核对上次读取范围。'},finish_reason:'stop'}]}]);
+          return;
+        }
+        if (!toolMsgs.length) {
+          const reads = ['excerpt','invalid-excerpt'].includes(fileProbe) ? [{path:'mixed.txt',line:-1}] : fileProbe==='lines' ? [
+            {path:'mixed.txt',line:1},{path:'mixed.txt',line:-1},{path:'mixed.txt',line:-2},
+            {path:'mixed.txt',line:4},{path:'mixed.txt',line:0},{path:'mixed.txt',line:1,offset:0},
+            {line:1},{path:'empty.txt',line:-1}
+          ] : [{}, {tailBytes:10}, {offset:0,tailBytes:10}, {path:'README.md'}, {tailBytes:5}];
+          sendSse(res,[{choices:[{index:0,delta:{tool_calls:reads.map((args,index)=>({
+            index,id:'file-'+index,type:'function',function:{name:'read_file',
+            arguments:JSON.stringify({scope:'project',path:'audit.txt',...args})}
+          }))},finish_reason:'tool_calls'}]}]);
+        } else {
+          fileResults=toolMsgs.map(m=>JSON.parse(m.content));
+          const answer=['excerpt','invalid-excerpt'].includes(fileProbe)?verboseAnswer:'已检查文件。';
+          sendSse(res,[{choices:[{index:0,delta:{content:answer},finish_reason:'stop'}]}]);
+        }
+        return;
+      }
       sideChatRound++;
       if (toolMsgs.length === 0) {
         assert(toolNames.includes('list_plugin_tools'), `missing list_plugin_tools: ${toolNames}`);
@@ -348,6 +382,55 @@ async function main() {
     assert.equal(reply.reply, '只读插件和外部 MCP 状态都查到了，写操作已被安全拦下。');
 
     console.log('PASS native pet read-only plugin/MCP/git E2E (8 tool assertions, 0 side effects)');
+    fileProbe=true;
+    const source='a'.repeat(80000)+'🐭END-042\n';
+    await writeFile(path.join(projDir,'audit.txt'),source);
+    await api(`/api/dimension/work/runs/${runId}/side-chat/message`,{botId,text:'检查 audit.txt 的开头和结尾'});
+    assert.equal(fileResults.length,5);
+    assert.match(fileResults[0].result,/^\[read_file offset=0 nextOffset=16000 sha256=[0-9a-f]{64}\]\na{16000}$/);
+    assert.match(fileResults[1].result,/^\[read_file offset=80004 nextOffset=EOF sha256=[0-9a-f]{64}\]\nEND-042\n$/);
+    assert.equal(fileResults[2].ok,false);
+    assert.deepEqual(fileResults[0].fileRange,{startByte:0,endByteExclusive:16000,totalBytes:80012,wholeFile:false});
+    assert.deepEqual(fileResults[1].fileRange,{startByte:80004,endByteExclusive:80012,totalBytes:80012,wholeFile:false});
+    assert.equal(fileResults[2].fileRange,undefined);
+    const readmeSize=Buffer.byteLength('Pet E2E project\n');
+    assert.deepEqual(fileResults[3].fileRange,{startByte:0,endByteExclusive:readmeSize,totalBytes:readmeSize,wholeFile:true});
+    assert.equal(await readFile(path.join(projDir,'audit.txt'),'utf8'),source);
+    fileProbe='recall';
+    await api(`/api/dimension/work/runs/${runId}/side-chat/message`,{botId,text:'刚才看到的范围是多少？'});
+    assert(previousReadEvidence.includes('"startByte":80004'));
+    assert(previousReadEvidence.includes('"wholeFile":false'));
+    assert(previousReadEvidence.includes('"path":"audit.txt"'));
+    assert(previousReadEvidence.includes('"wholeFile":true'));
+    const totals=previousReadEvidence.split('\n').filter(line=>line.startsWith('【该轮同一版本多次读取合计'))
+      .map(line=>JSON.parse(line.slice(line.indexOf('】')+1)));
+    assert.equal(totals.length,1);
+    assert.deepEqual(totals[0],{scope:'project',path:'audit.txt',sha256:fileResults[0].sha256,totalBytes:80012,
+      readCount:3,returnedBytes:16013,uniqueBytes:16008,duplicateBytes:5,coveredWholeFile:false});
+    console.log('PASS side-chat reads a bounded first page and UTF-8-safe tail; conflicting offsets rejected; file unchanged');
+    fileProbe='lines';
+    await writeFile(path.join(projDir,'mixed.txt'),'首行🐭\r\n中间\r\r末行\n');
+    await writeFile(path.join(projDir,'empty.txt'),'');
+    await api(`/api/dimension/work/runs/${runId}/side-chat/message`,{botId,text:'核对指定行'});
+    assert.deepEqual(fileResults.map(r=>r.ok),[true,true,true,true,false,false,false,false]);
+    assert.deepEqual(fileResults.slice(0,4).map(r=>r.result),['首行🐭\r\n','末行\n','\r','末行\n']);
+    assert.deepEqual(fileResults.slice(0,4).map(r=>r.blankLine),[false,false,true,false]);
+    assert.deepEqual(fileResults.slice(0,4).map(r=>r.lineNumberRequested),[1,-1,-2,4]);
+    assert.match(fileResults[6].result,/offset=0/);
+    assert.match(fileResults[7].result,/文件为空/);
+    console.log('PASS exact lines, reverse indexing, blank and empty input, long-line paging and invalid arguments');
+    await writeFile(path.join(projDir,'mixed.txt'),'登记批次 AB-1\r\n\r\n');
+    for(const [probe,text,want] of [
+      ['excerpt','最后一行有编号吗？',directAnswer],
+      ['invalid-excerpt','最后一行有编号吗？',verboseAnswer],
+      ['excerpt','请详细解释最后一行。',verboseAnswer]
+    ]){
+      fileProbe=probe;
+      const answered=await api(`/api/dimension/work/runs/${runId}/side-chat/message`,{botId,text});
+      assert.equal(answered.reply,want);
+    }
+    assert.equal(excerptCalls,2);
+    console.log('PASS focused answer, altered excerpt fallback, and detailed-answer preservation');
   } finally {
     if (child && child.exitCode === null) {
       try { child.stdin.end(); } catch {}

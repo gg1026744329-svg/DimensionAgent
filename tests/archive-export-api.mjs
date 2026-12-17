@@ -64,6 +64,7 @@ export function assertPackage(value) {
 export function rebindPackage(value) { const { packageSha256, ...unsignedPackage } = value; return { ...unsignedPackage, packageSha256: digest(canonical(unsignedPackage)) }; }
 export async function startNative({ label, executable, ui, data, output, processes = [], traces = [], extraArgs = [] }) {
     assert(path.isAbsolute(output) && output !== path.parse(output).root, 'Synthetic native output must be a non-root absolute directory'); const relative = path.relative(output, data); assert(relative && !relative.startsWith('..') && !path.isAbsolute(relative));
+    await mkdir(path.join(output,'temp'),{recursive:true});
     const child = spawn(executable, ['--data', data, '--ui', ui, '--port', '0', ...extraArgs], { cwd: output, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, TEMP: path.join(output, 'temp'), TMP: path.join(output, 'temp') } });
     const entry = { label, child, data, stdout: '', stderr: '', tokens: new Set(), origin: null }; processes.push(entry);
     child.stdout.on('data', bytes => { entry.stdout += bytes; for (const line of entry.stdout.split(/\r?\n/)) { try { const value = JSON.parse(line); if (value.ready) entry.origin = `http://127.0.0.1:${value.port}`; } catch {} } });

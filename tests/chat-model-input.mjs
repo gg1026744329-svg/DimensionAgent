@@ -15,7 +15,7 @@ let pending = 0, releaseReplies;
 const together = new Promise(resolve => { releaseReplies = resolve; });
 const clients = [];
 const fullReply = "第一句。第二句！\n\n行内代码 `a || b`\n```js\nreturn a || b;\n```";
-const fixture = await startFixture({chatReply: async ({tag}) => {
+const fixture = await startFixture({models:['deepseek-flash'],chatReply: async ({tag}) => {
   if (tag === 'singlebubble') return {text:fullReply};
   if (!tag.startsWith('parallel')) return {text:'fixture reply'};
   if (++pending === 4) releaseReplies();
@@ -29,8 +29,8 @@ try {
   const botId = 'input-fixture';
   await app.api('/api/dimension/bots', {id:botId,name:'Input fixture',persona:'Test'});
   await app.api('/api/providers/fixture/save', {name:'fixture',entry:{kind:'openai-chat-compat',baseUrl:fixture.baseUrl,
-    spec:{model:'fixture-flash',maxTokens:1024}},secretValue:'synthetic-key'});
-  await app.api('/api/dimension/bots/'+botId+'/conversation-model',{modelSelection:{providerId:'fixture',model:'fixture-flash'}});
+    spec:{model:'deepseek-flash',maxTokens:1024}},secretValue:'synthetic-key'});
+  await app.api('/api/dimension/bots/'+botId+'/conversation-model',{modelSelection:{providerId:'fixture',model:'deepseek-flash'}});
   socket = new WebSocket(app.origin.replace('http:', 'ws:')+'/ws/providers/world:console/panels/chat');
   const frames = [];
   socket.addEventListener('message',e=>frames.push(JSON.parse(e.data)));
@@ -42,6 +42,7 @@ try {
     await until(()=>frames.slice(begin).some(f=>!f.history&&f.role==='assistant'&&f.text==='fixture reply'),'chat reply');
     return fixture.records.slice(firstRecord).find(record=>!record.work).body.messages;
   }
+  await app.api('/api/dimension/chat/thinking',{enabled:false},'PUT');
   const plain = await submit('第一轮：请记住蓝色。','text');
   assert(plain.some(m=>m.role==='user'&&typeof m.content==='string'&&m.content.includes('请记住蓝色')));
   const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGNkYPjPwMDAxAAGAAsfAQMU4wsAAAAAAElFTkSuQmCC','base64');
@@ -63,10 +64,21 @@ try {
   assert.equal(recent.messages.filter(m=>m.messageId===replies[0].messageId && m.text===fullReply).length,1);
   console.log('PASS single private bubble preserves paragraphs and code in live events and history');
   await app.api('/api/dimension/chat/thinking',{enabled:true},'PUT');
+  const off=fixture.records.findLast(r=>r.tag==='singlebubble').body;
+  assert.deepEqual(off.thinking,{type:'disabled'});
+  await submit('/work new -- 今天想聊聊下班怎么放松。 APPTEST:casual_deep','casual-deep');
+  const on=fixture.records.at(-1).body;
+  assert.equal(on.model,off.model);
+  assert.deepEqual(on.thinking,{type:'enabled'});
+  assert.equal(on.reasoning_effort,'high');
+  assert.deepEqual(on.tools,off.tools);
+  assert(!on.tools?.some(t=>t.function?.name==='work_status'));
+  assert.equal((await app.api('/api/dimension/work/sessions?botId='+botId)).runs.length,0);
+  console.log('PASS private chat stays conversational at high effort and creates no Work session');
   for (let i=0;i<4;i++) {
     const id='parallel'+i;
     await app.api('/api/dimension/bots',{id,name:id,persona:'Test'});
-    await app.api('/api/dimension/bots/'+id+'/conversation-model',{modelSelection:{providerId:'fixture',model:'fixture-flash'}});
+    await app.api('/api/dimension/bots/'+id+'/conversation-model',{modelSelection:{providerId:'fixture',model:'deepseek-flash'}});
     const ws=new WebSocket(socket.url);
     clients.push(ws);
     await once(ws,'open');

@@ -102,6 +102,69 @@ function unlockByUser(el, st) {
   }
 }
 
+// A long answer may be a single DOM node. Retain a text position rather than
+// scrollTop or the top of the message when opening a pane changes line wrapping.
+function observeReadingPosition(el, st) {
+  if (typeof ResizeObserver === 'undefined') return;
+  let width = el.clientWidth, height = el.clientHeight;
+  let anchor = null, restoredTop = null;
+  function remember() {
+    anchor = null;
+    if (st.pinned || !el.scrollTop || !width || !height) return;
+    const box = el.getBoundingClientRect();
+    const x = box.left + width * 0.25;
+    for (const dy of [48, 20, 80]) {
+      if (dy >= height) continue;
+      const range = document.caretRangeFromPoint?.(x, box.top + dy);
+      const text = range?.startContainer;
+      if (text?.nodeType !== Node.TEXT_NODE || !el.contains(text)) continue;
+      const rect = range.getBoundingClientRect();
+      if (!rect.height || rect.bottom < box.top || rect.top >= box.bottom) continue;
+      anchor = { text, offset: range.startOffset, y: rect.top - box.top };
+      break;
+    }
+  }
+  st.clearReadingPosition = () => { anchor = null; restoredTop = null; };
+  st.readingPosition = () => {
+    if (atTranscriptEnd(el)) return null;
+    remember();
+    return { anchor, top: el.scrollTop };
+  };
+  st.onReadingScroll = () => {
+    if (el.clientWidth !== width || el.clientHeight !== height) return;
+    if (restoredTop !== null && Math.abs(restoredTop - el.scrollTop) < 1) return;
+    restoredTop = null;
+    remember();
+  };
+  st.restorePosition = (position) => {
+    anchor = position?.anchor;
+    if (position && el.scrollTop !== position.top) el.scrollTop = position.top;
+    if (anchor && el.contains(anchor.text) && anchor.offset <= anchor.text.length) {
+      const range = document.createRange();
+      range.setStart(anchor.text, anchor.offset);
+      range.collapse(true);
+      const rect = range.getBoundingClientRect();
+      if (rect.height) el.scrollTop += rect.top - el.getBoundingClientRect().top - anchor.y;
+    } else {
+      remember();
+    }
+    restoredTop = el.scrollTop;
+  };
+  const observer = new ResizeObserver(() => {
+    if (el.clientWidth === width && el.clientHeight === height) return;
+    width = el.clientWidth;
+    height = el.clientHeight;
+    if (!width || !height) { anchor = null; return; }
+    if (st.pinned) {
+      anchor = null;
+      el.scrollTop = el.scrollHeight;
+    } else {
+      st.restorePosition({ anchor, top: el.scrollTop });
+    }
+  });
+  observer.observe(el);
+}
+
 function ensureBound(el, jumpBtn = null) {
   if (!el) return null;
   const st = getState(el);
@@ -110,6 +173,7 @@ function ensureBound(el, jumpBtn = null) {
 
   if (st.bound) return st;
   st.bound = true;
+  observeReadingPosition(el, st);
 
   // 用户手动滚动：向上抬离最下方超过容差立即锁定当前位置；滑回最下方自动恢复跟随。
   const onScroll = () => {
@@ -117,6 +181,7 @@ function ensureBound(el, jumpBtn = null) {
     const now = performance.now();
     const atEnd = atTranscriptEnd(el);
     if (atEnd) {
+      st.clearReadingPosition?.();
       st.pinned = true;
       if (st.unreadCount || st.hasNewContent) {
         st.unreadCount = 0;
@@ -127,6 +192,7 @@ function ensureBound(el, jumpBtn = null) {
     }
     if (now >= st.programmaticUntil) {
       unlockByUser(el, st);
+      st.onReadingScroll?.();
     }
   };
 
@@ -185,6 +251,33 @@ export function initTranscriptFollow(el, jumpBtn) {
     });
   }
   renderJumpButton(el, st);
+}
+
+// Positions live only as long as the corresponding mounted or cached Work view.
+const readingPositions = new WeakMap();
+
+export function saveWorkReadingPosition(el) {
+  const root = el?.querySelector(':scope > .work-run');
+  if (!root) return;
+  const st = ensureBound(el);
+  const position = st.readingPosition?.();
+  st.clearReadingPosition?.();
+  if (position) readingPositions.set(root, position);
+  else readingPositions.delete(root);
+}
+
+export function mountWorkTranscript(el, root) {
+  saveWorkReadingPosition(el);
+  el.replaceChildren(root);
+  const position = readingPositions.get(root);
+  if (!position) {
+    pinTranscriptToBottom(el);
+    return;
+  }
+  resetTranscriptFollow(el);
+  const st = ensureBound(el);
+  st.pinned = false;
+  st.restorePosition(position);
 }
 
 export function resetTranscriptFollow(el) {

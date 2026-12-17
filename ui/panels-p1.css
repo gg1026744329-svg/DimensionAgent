@@ -20,7 +20,7 @@ html .sticker-dialog.sticker-p1 .sticker-p1-head {
   justify-content: space-between;
   gap: 12px;
 }
-html .sticker-dialog.sticker-p1 .sticker-p1-head strong { font-size: 16px; }
+html .sticker-dialog.sticker-p1 .sticker-p1-head strong { font-size: var(--fs-16); }
 
 html .sticker-dialog.sticker-p1 button {
   font: inherit;
@@ -42,7 +42,7 @@ html .sticker-dialog.sticker-p1 button.close:hover { background: var(--color-men
 
 html .sticker-dialog.sticker-p1 .sticker-p1-sub {
   margin: 6px 0 14px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--color-ink-secondary);
 }
 
@@ -66,7 +66,7 @@ html .sticker-dialog.sticker-p1 button.sticker-add:hover { filter: brightness(1.
 html .sticker-dialog.sticker-p1 button.sticker-add:disabled { opacity: .6; cursor: progress; }
 html .sticker-dialog.sticker-p1 .sticker-file { display: none !important; }
 html .sticker-dialog.sticker-p1 .sticker-p1-status {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--color-ink-secondary);
 }
 html .sticker-dialog.sticker-p1 .sticker-p1-status[data-level="error"] { color: var(--color-danger); }
@@ -106,7 +106,7 @@ html .sticker-dialog.sticker-p1 .sticker-pick span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--color-ink-secondary);
 }
 
@@ -125,7 +125,7 @@ html .sticker-dialog.sticker-p1 button.sticker-remove {
   border-radius: 999px;
   background: var(--color-raised);
   color: var(--color-ink-secondary);
-  font-size: 14px;
+  font-size: var(--fs-14);
   line-height: 1;
   box-shadow: var(--shadow-lg);
   opacity: 0;
@@ -151,7 +151,7 @@ html .sticker-dialog.sticker-p1 .sticker-loading {
   grid-column: 1 / -1;
   margin: 24px 0;
   text-align: center;
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: var(--color-ink-tertiary);
 }
 html .sticker-dialog.sticker-p1 .sticker-empty {
@@ -164,8 +164,8 @@ html .sticker-dialog.sticker-p1 .sticker-empty {
   border-radius: 14px;
   background: var(--color-inset);
   text-align: center;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--color-ink-secondary);
 }
-html .sticker-dialog.sticker-p1 .sticker-empty strong { font-size: 14px; color: var(--color-ink); }
-html .sticker-dialog.sticker-p1 .sticker-empty-icon { font-size: 22px; color: var(--color-accent); }
+html .sticker-dialog.sticker-p1 .sticker-empty strong { font-size: var(--fs-14); color: var(--color-ink); }
+html .sticker-dialog.sticker-p1 .sticker-empty-icon { font-size: var(--fs-22); color: var(--color-accent); }

@@ -154,6 +154,7 @@ struct WebPageSession {
     bool ready = false;
     bool loading = false;
     bool manual_control = false;
+    bool preview_portrait = false;
     std::shared_ptr<std::promise<std::pair<bool, std::string>>> nav_promise;
 };
 #endif
@@ -573,6 +574,7 @@ struct NativeBrowserEngine::Impl {
                         settings->put_IsStatusBarEnabled(FALSE);
                         settings->put_IsWebMessageEnabled(FALSE);
                         settings->put_AreHostObjectsAllowed(FALSE);
+                        settings->put_AreDefaultScriptDialogsEnabled(FALSE);
                     }
                     RECT bounds{0, 0, kViewportWidth, kViewportHeight};
                     s.controller->put_Bounds(bounds);
@@ -655,7 +657,7 @@ struct NativeBrowserEngine::Impl {
                                     std::string err;
                                     ComPtr<ICoreWebView2NavigationCompletedEventArgs2> http;
                                     int status = 0;
-                                    if (options.consultation && SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&http))))
+                                    if ((options.consultation || f->second->current_url.ends_with("?shim=1&inspect=1")) && SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&http))))
                                         http->get_HttpStatusCode(&status);
                                     if (status >= 400) {
                                         ok = FALSE;
@@ -716,7 +718,7 @@ struct NativeBrowserEngine::Impl {
             const bool embedded = (id == pane_session_id);
             s->controller->put_IsVisible(active || embedded);
             if (active && !embedded) {
-                RECT bounds{0, 0, kViewportWidth, kViewportHeight};
+                RECT bounds{0, 0, s->preview_portrait ? 390 : kViewportWidth, s->preview_portrait ? 844 : kViewportHeight};
                 s->controller->put_Bounds(bounds);
             }
         }
@@ -747,10 +749,37 @@ struct NativeBrowserEngine::Impl {
            << "  tag: el.tagName.toLowerCase(),"
            << "  type: el.getAttribute('type') || '',"
            << "  selector: makeSel(el),"
-           << "  text: (el.innerText || el.value || el.getAttribute('placeholder') || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 80)"
+           << "  text: (el.innerText || (el.type==='password' ? '' : el.value) || el.getAttribute('placeholder') || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 80)"
            << "}));"
            << "const selection = String(window.getSelection() || '').trim().slice(0,maxC);"
-           << "return { ok: true, url: String(location.href || ''), title: String(document.title || ''), readyState: document.readyState, text, selection, links, interactive };"
+           << R"JS(
+            let geometry;
+            if (sel) {
+              const round=v=>Math.round(v*100)/100;
+              const box=b=>[b.x,b.y,b.width,b.height].map(round);
+              function inspect(el) {
+                const info={tag:el.localName.slice(0,32),id:String(el.id||'').slice(0,64),
+                            screen:box(el.getBoundingClientRect())};
+                try {
+                  if(typeof el.getBBox==='function'){
+                    info.local=box(el.getBBox());
+                    const m=el.getScreenCTM();
+                    if(m)info.toScreen=[m.a,m.b,m.c,m.d,m.e,m.f].map(v=>Math.round(v*10000)/10000);
+                  }
+                }catch{}
+                return info;
+              }
+              const nodes=document.querySelectorAll(sel);
+              geometry={matches:nodes.length,viewport:[innerWidth,innerHeight],
+                elements:Array.from(nodes).slice(0,12).map(inspect)};
+              if(root&&nodes.length===1&&root.namespaceURI==='http://www.w3.org/2000/svg'){
+                geometry.childCount=root.children.length;
+                geometry.children=Array.from(root.children).slice(0,32).map(inspect);
+              }
+            }
+            return {ok:true,url:String(location.href||''),title:String(document.title||''),readyState:document.readyState,
+                    text,selection,links,interactive,geometry};
+           )JS"
            << "} catch (e) { return { ok: false, error: String(e && e.message || e) }; } })()";
         return js.str();
     }
@@ -1073,6 +1102,28 @@ BrowserScreenshotResult NativeBrowserEngine::screenshot(const std::string& sessi
 #endif
 }
 
+bool NativeBrowserEngine::preview_viewport(const std::string& sid, bool portrait) {
+#ifdef _WIN32
+    if (!impl_->ensure_started()) return false;
+    return impl_->run_sta_wait<bool>([this, sid, portrait](std::shared_ptr<std::promise<bool>> done) {
+        const auto it=impl_->sessions.find(sid);
+        if (it==impl_->sessions.end() || !it->second->controller) { done->set_value(false); return; }
+        auto& page=*it->second;
+        if (page.manual_control || impl_->pane_session_id==sid) {
+            if (!portrait) page.preview_portrait=false;
+            done->set_value(false);
+            return;
+        }
+        const RECT bounds{0,0,portrait ? 390 : kViewportWidth,portrait ? 844 : kViewportHeight};
+        const auto ok=SUCCEEDED(page.controller->put_Bounds(bounds));
+        page.preview_portrait=portrait && ok;
+        done->set_value(ok);
+    },4,{},false);
+#else
+    return false;
+#endif
+}
+
 Json NativeBrowserEngine::set_takeover_visible(const std::string& session_id, bool visible) {
     return pane_command(session_id, visible ? "takeover" : "release");
 }
@@ -1102,6 +1153,8 @@ Json NativeBrowserEngine::pane_command(const std::string& session_id, std::strin
             auto& session = *it->second;
             if (action == "release") {
                 session.manual_control = false;
+                ComPtr<ICoreWebView2Settings> settings;
+                if (SUCCEEDED(session.webview->get_Settings(&settings)) && settings) settings->put_AreDefaultScriptDialogsEnabled(FALSE);
             } else if (action == "attach") {
                 if (!impl_->attach_pane(session)) {
                     prom->set_value(O{{"ok", false}, {"error", "无法将网页显示在浏览器面板内"}});
@@ -1123,6 +1176,8 @@ Json NativeBrowserEngine::pane_command(const std::string& session_id, std::strin
                     return;
                 }
                 session.manual_control = true;
+                ComPtr<ICoreWebView2Settings> settings;
+                if (SUCCEEDED(session.webview->get_Settings(&settings)) && settings) settings->put_AreDefaultScriptDialogsEnabled(TRUE);
             } else if (action != "state") {
                 HRESULT result = E_INVALIDARG;
                 auto& page = session.webview;

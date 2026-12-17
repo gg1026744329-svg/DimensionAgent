@@ -268,6 +268,158 @@ void reviewed_cli_text(const std::filesystem::path& root) {
     CHECK(api_calls == 0);
 }
 
+void hermes_steer_waits_for_stop(const std::filesystem::path& root, bool confirmed, bool never_submitted = false) {
+    Gate first;
+    std::atomic<int> calls = 0;
+    auto callbacks = base_callbacks();
+    callbacks.passthrough_cli = [](const auto&) { return true; };
+    callbacks.interrupt_tool_on_steer = [](auto name) { return name == "dispatch_native_cli"; };
+    callbacks.tools = [](const auto&) {
+        return std::vector<ModelTool>{{"dispatch_native_cli", "CLI", Json::Object{{"type","object"}}}};
+    };
+    callbacks.execute_tool = [&](const ToolCall&, const auto&, std::stop_token stop) {
+        if (++calls == 1) {
+            first.arrive();
+            CHECK(first.wait());
+            CHECK(stop.stop_requested());
+            ToolExecution result{"stopped", true, Json::Object{{"hermesStopUnconfirmed", !confirmed},
+                {"hermesNeverSubmitted", never_submitted}, {"no_side_effects", never_submitted}}};
+            if (!confirmed) result.pause_reason = "hermes_stop_unconfirmed";
+            return result;
+        }
+        return ToolExecution{R"({"response":"continued"})", false, {}, {}, "exit=0"};
+    };
+    RunService service(root, callbacks);
+    const auto id = service.submit("bot", "", "First CLI input", "first").run_id;
+    first.expect(1);
+    CHECK(service.steer(id, "Continue with the new input", "steer").steered);
+    CHECK(!service.wait_for_hermes_stop(id, "steer", 15ms));
+    CHECK(calls == 1);
+    first.release();
+    CHECK(service.wait_for_hermes_stop(id, "steer", 5s) == confirmed);
+    const auto done = settled(service, id);
+    CHECK(status(done) == (confirmed ? "completed" : "interrupted"));
+    CHECK(calls == (confirmed ? 2 : 1));
+    const auto pending = service.cli_pending_input(id, 2);
+    CHECK(pending.ends_with("Continue with the new input"));
+    CHECK(pending.starts_with("First CLI input") == never_submitted);
+}
+
+void hermes_steer_merges_pending_corrections(const std::filesystem::path& root) {
+    Gate first;
+    std::atomic<int> calls = 0;
+    RunService* service = nullptr;
+    auto callbacks = base_callbacks();
+    callbacks.passthrough_cli = [](const auto&) { return true; };
+    callbacks.interrupt_tool_on_steer = [](auto name) { return name == "dispatch_native_cli"; };
+    callbacks.tools = [](const auto&) {
+        return std::vector<ModelTool>{{"dispatch_native_cli", "CLI", Json::Object{{"type","object"}}}};
+    };
+    callbacks.execute_tool = [&](const ToolCall& call, const RunExecutionContext& ctx, std::stop_token stop) {
+        if (++calls == 1) {
+            first.arrive();
+            CHECK(first.wait());
+            CHECK(stop.stop_requested());
+            return ToolExecution{"stopped after an admitted turn", true};
+        }
+        CHECK(call.id == "cli-input-3");
+        const auto pending = service->cli_pending_input(ctx.run_id, 3);
+        CHECK(pending.starts_with("Use JSON"));
+        CHECK(pending.ends_with("Save as final.json"));
+        CHECK(pending.find("First CLI input") == pending.npos);
+        return ToolExecution{R"({"response":"continued"})", false, {}, {"final.json"}, "exit=0"};
+    };
+    RunService runs(root, callbacks);
+    service = &runs;
+    const auto id = runs.submit("bot", "", "First CLI input", "first").run_id;
+    first.expect(1);
+    CHECK(runs.steer(id, "Use JSON", "format").steered);
+    CHECK(runs.steer(id, "Save as final.json", "path").steered);
+    CHECK(!runs.wait_for_hermes_stop(id, "path", 15ms));
+    first.release();
+    CHECK(runs.wait_for_hermes_stop(id, "path", 5s));
+    CHECK(status(settled(runs, id)) == "completed");
+    CHECK(calls == 2);
+    CHECK(runs.input_texts(id).size() == 3);
+    const auto history = runs.failed_delivery_history(id,3);
+    CHECK(history.find("First CLI input") < history.find("Use JSON"));
+    CHECK(history.find("Use JSON") != history.npos);
+    CHECK(history.find("Save as final.json") == history.npos);
+}
+
+void direct_cli_stop_waits_for_receipt(const std::filesystem::path& root, bool confirmed) {
+    Gate cli;
+    std::atomic<int> calls = 0;
+    auto callbacks = base_callbacks();
+    callbacks.passthrough_cli = [](const auto&) { return true; };
+    callbacks.interrupt_tool_on_steer = [](auto name) { return name == "dispatch_native_cli"; };
+    callbacks.tools = [](const auto&) {
+        return std::vector<ModelTool>{{"dispatch_native_cli", "CLI", Json::Object{{"type","object"}}}};
+    };
+    callbacks.execute_tool = [&](const ToolCall&, const auto&, std::stop_token stop) {
+        ++calls;
+        cli.arrive();
+        CHECK(cli.wait());
+        CHECK(stop.stop_requested());
+        return ToolExecution{"CLI process has closed", true, Json::Object{{"hermesStopUnconfirmed", !confirmed}}};
+    };
+    RunService service(root / "live", callbacks);
+    const auto id = service.submit("bot", "", "First CLI input", "first").run_id;
+    cli.expect(1);
+    const auto pending = service.cancel(id);
+    CHECK(status(pending) == "stopping");
+    CHECK(!pending.at("terminal").as_bool());
+    CHECK(pending.at("executing").as_bool());
+    CHECK(status(service.cancel(id)) == "stopping");
+    CHECK(!service.wait_until_terminal(id, 15ms, {}));
+    bool rejected = false;
+    try { service.steer(id,"No further changes","while-stopping"); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    CHECK(rejected);
+    const auto saved = root / "recovered" / "runs";
+    std::filesystem::create_directories(saved);
+    std::filesystem::copy(root / "live" / "runs" / id, saved / id, std::filesystem::copy_options::recursive);
+    RunService recovered(root / "recovered", callbacks);
+    const auto after_restart = recovered.brief_json(id);
+    CHECK(status(after_restart) == "interrupted");
+    CHECK(after_restart.at("error").as_string().starts_with("hermes_stop_unconfirmed:"));
+    cli.release();
+    const auto done = settled(service,id);
+    CHECK(status(done) == (confirmed ? "cancelled" : "interrupted"));
+    if (!confirmed) CHECK(done.at("error").as_string().starts_with("hermes_stop_unconfirmed:"));
+    CHECK(calls == 1);
+}
+
+void failed_delivery_reopen(const std::filesystem::path& root) {
+    auto cb = base_callbacks();
+    cb.passthrough_cli = [](const auto&) { return true; };
+    cb.tools = [](const auto&) {
+        return std::vector<ModelTool>{{"dispatch_native_cli","CLI",Json::Object{{"type","object"}}}};
+    };
+    cb.execute_tool = [](const ToolCall&,const RunExecutionContext&,std::stop_token) {
+        return ToolExecution{R"({"error":"HTTP 402"})",true};
+    };
+    std::string id;
+    {
+        RunService service(root,cb);
+        id = service.submit("bot","","original secret " + std::string(16500,'x'),"first").run_id;
+        CHECK(status(settled(service,id))=="failed");
+        service.resume(id,"second","new target");
+        CHECK(status(settled(service,id))=="failed");
+        service.resume(id,"control","synthetic recovery",{},0,false,0,2);
+        CHECK(status(settled(service,id))=="failed");
+        service.resume(id,"fourth","latest prompt");
+        CHECK(status(settled(service,id))=="failed");
+    }
+    RunService reopened(root,cb);
+    const auto history = reopened.failed_delivery_history(id,4);
+    CHECK(history.find("new target")!=history.npos);
+    CHECK(history.find("synthetic recovery")==history.npos);
+    CHECK(history.find("original secret")==history.npos);
+    CHECK(history.find("latest prompt")==history.npos);
+    CHECK(history.size()<1024);
+}
+
 void cli_receipt_delivery(const std::filesystem::path& root) {
     auto callbacks = base_callbacks();
     callbacks.direct_cli = [](const auto&) { return true; };
@@ -309,6 +461,183 @@ void cli_receipt_delivery(const std::filesystem::path& root) {
     service.resume(id, "continue", "Continue");
     CHECK(status(settled(service, id)) == "interrupted");
     CHECK(dispatches == 7);
+    const auto history = service.failed_delivery_history(id,7);
+    CHECK(history.find("create missing.txt") != history.npos);
+    CHECK(history.find("Only rerun") == history.npos);
+}
+
+void work_selected_skill_notes(const std::filesystem::path& root, bool compact=false) {
+    auto callbacks=base_callbacks();
+    RunOptions options;
+    options.enable_parallel_readonly_tools=true;
+    callbacks.is_read_only_tool=[](auto){return true;};
+    callbacks.tools=[](const auto&) {
+        return std::vector<ModelTool>{{"read_harness_skill","Read a skill",Json::Object{}},
+            {"read_file","Read a file",Json::Object{}},
+            {"verify_file","Verify a file",Json::Object{}}};
+    };
+    callbacks.execute_tool=[](const ToolCall& call,const auto&,auto) {
+        if (call.name=="verify_file") return ToolExecution{"verified",false,{},{"artifact:test"},"read-back passed"};
+        if (call.name=="read_file") return ToolExecution{"read back contents",false};
+        CHECK(call.name=="read_harness_skill");
+        const auto args=Json::parse(call.arguments);
+        auto info=args;
+        info["content"]=call.id=="page" ? "Other content" :
+            "not a delivery rule\nFinal answer should mention "+call.id+"\nOther content";
+        return ToolExecution{Json(Json::Object{{"skills",Json::Array{info}}}).dump(),false};
+    };
+    const std::string input="使用技能 `codex:example`。\r\n使用技能 `dimension:demo`。\n检查项目";
+    int step=0, summaries=0;
+    std::string remembered;
+    if (compact) {
+        callbacks.compaction_limits=[](const auto&,const auto&){
+            WorkCompactionLimits lim;
+            lim.context_tokens=32768; lim.output_tokens=8192; lim.buffer_tokens=12288;
+            lim.summary_output_tokens=2048;
+            return lim;
+        };
+        callbacks.compaction_model=[&](const auto&,const auto& messages,const auto&,ModelChunk,auto) {
+            ++summaries;
+            for (const auto& m:messages) CHECK(m.content.find("selectedSkillNotes")==std::string::npos);
+            return text_reply("Historical record without the requested output fields.");
+        };
+    }
+    const auto batch=[&](std::vector<ToolCall> calls) {
+        auto reply=tool_reply(std::move(calls));
+        if (compact && step<=3) reply.text.assign(28000,'a');
+        return reply;
+    };
+    callbacks.model=[&](const auto&,const auto& messages,const auto& tools,ModelChunk,auto) {
+        assert_pairs(messages);
+        ++step;
+        const auto f=std::find_if(tools.begin(),tools.end(),[](const auto& t){return t.name=="task_finish";});
+        CHECK(f!=tools.end());
+        CHECK(f->parameters.at("properties").find("artifacts") && f->parameters.at("properties").find("verification"));
+        CHECK(f->description.find("Copy evidenceCallIds")!=std::string::npos);
+        const auto& field=f->parameters.at("properties").at("summary");
+        CHECK((field.find("description")!=nullptr)==(step<=4));
+        if (step==1) {
+            CHECK(messages.back().content==input);
+            return batch({
+                {"old","read_harness_skill",R"({"skillId":"codex:example","resource":"report.md"})"},
+                {"ignored","read_harness_skill",R"({"skillId":"codex:elsewhere","resource":"report.md"})"},
+                {"script","read_harness_skill",R"({"skillId":"codex:example","resource":"helper.py"})"},
+                {"fresh","read_harness_skill",R"({"skillId":"codex:example","resource":"report.md","sha256":"same"})"},
+                {"page","read_harness_skill",R"({"skillId":"codex:example","resource":"report.md","sha256":"same","offset":58})"},
+                {"extra","read_harness_skill",R"({"skillId":"dimension:demo","resource":"SKILL.md"})"}});
+        }
+        int count=0;
+        for (const auto& m:messages) if (m.content.find("selectedSkillNotes")!=std::string::npos) {
+            const auto expected=compact && step==4 ? "next3" : "last";
+            CHECK(m.role=="tool" && m.tool_call_id==expected);
+            const auto obj=Json::parse(m.content);
+            CHECK(obj.at("evidenceCallId").as_string()==expected);
+            CHECK(obj.at("result").as_string()=="verified");
+            const auto& notes=obj.at("selectedSkillNotes").at("references").as_array();
+            CHECK(notes.size()==2);
+            CHECK(notes[0].at("excerpt").as_string()=="Final answer should mention extra");
+            CHECK(notes[1].at("excerpt").as_string()=="Final answer should mention fresh");
+            if (remembered.empty()) remembered=m.content;
+            if (!compact) CHECK(m.content==remembered);
+            ++count;
+        }
+        CHECK(count==((step==3 || step==4)?1:0));
+        if (step==2) return batch({{"early","verify_file",R"({"path":"x"})"},{"last","verify_file",R"({"path":"y"})"},
+                                          {"read-back","read_file",R"({"path":"y"})"}});
+        if (step==3 || step==5) return batch({{"next"+std::to_string(step),"verify_file",R"({"path":"z"})"}});
+        return tool_reply({finish_call("done"+std::to_string(step))});
+    };
+    RunService service(root,callbacks,options);
+    const auto id=service.submit("bot","",input,"pick").run_id;
+    CHECK(status(settled(service,id))=="completed");
+    CHECK(step==4 && !remembered.empty());
+    if (compact) CHECK(summaries==2);
+    CHECK(service.get(id).dump().find("selectedSkillNotes")==std::string::npos);
+    service.resume(id,"drop","这次不再使用之前的技能，重新检查。");
+    CHECK(status(settled(service,id))=="completed");
+    CHECK(step==6);
+    CHECK(service.get(id).dump().find("selectedSkillNotes")==std::string::npos);
+}
+
+void selected_skill_format_review(const std::filesystem::path& root) {
+    int index=0;
+    const auto scenario=[&](std::string guide,std::string user,std::string initial,
+                            std::string revised,bool expect_review,std::string_view variant="chat") {
+        auto callbacks=base_callbacks();
+        if (variant!="chat") callbacks.configuration=[](const auto&) {
+            ModelConfig config;
+            config.protocol="deepseek-messages";
+            config.model="deepseek-flash";
+            return config;
+        };
+        callbacks.tools=[](const auto&) {
+            return std::vector<ModelTool>{{"read_harness_skill","Read a skill",Json::Object{}},
+                {"write_file","Write a file",Json::Object{}},
+                {"verify_file","Verify a file",Json::Object{}}};
+        };
+        int executed=0, step=0;
+        std::string prefix;
+        callbacks.is_read_only_tool=[](auto name){return name!="write_file";};
+        callbacks.execute_tool=[&](const ToolCall& call,const auto&,auto) {
+            ++executed;
+            if (call.name=="verify_file") return ToolExecution{"verified",false,{},{"artifact:test"},"read-back passed"};
+            CHECK(call.name=="read_harness_skill");
+            const auto page=Json::Object{{"skillId","codex:example"},{"resource","SKILL.md"},
+                {"content",guide},{"sha256","test-version"},{"offset",0}};
+            return ToolExecution{Json(Json::Object{{"skills",Json::Array{page}}}).dump(),false};
+        };
+        callbacks.model=[&](const auto&,const auto& messages,const auto& tools,ModelChunk,auto) {
+            assert_pairs(messages);
+            ++step;
+            if (step==1) return tool_reply({{"skill","read_harness_skill",R"({"skillId":"codex:example"})"}});
+            if (step==2) return tool_reply({{"proof","verify_file",R"({"path":"release.txt"})"}});
+            CHECK(step==3 || (step==4 && expect_review));
+            std::string catalog;
+            for (const auto& t:tools) catalog+=t.name+t.description+t.parameters.dump();
+            if (step==3) { CHECK(tools.size()==4); prefix=catalog; }
+            if (step==4) {
+                if (variant=="chat") CHECK(tools.size()==1 && tools.front().name=="task_finish");
+                else CHECK(!prefix.empty() && catalog==prefix);
+                CHECK(messages.back().role=="tool");
+                const auto error=Json::parse(messages.back().content);
+                CHECK(error.at("error").as_bool() && error.at("result").as_string().starts_with("skill_format_review:"));
+                CHECK(error.at("metadata").at("no_side_effects").as_bool());
+                CHECK(error.at("result").as_string().find("R-998")==std::string::npos);
+                if (variant=="mixed") return tool_reply({{"forbidden","write_file","{}"},finish_call("f4")});
+                if (variant=="read") return tool_reply({{"extra","read_harness_skill","{}"}});
+                if (variant=="text") return text_reply("Should not replace the verified result.");
+                if (variant=="forged") return tool_reply({{"f4","task_finish",R"({"summary":"R-998","evidenceCallIds":["absent"]})"}});
+            }
+            auto call=finish_call("f"+std::to_string(step));
+            auto args=Json::parse(call.arguments);
+            args["summary"]=step==3?initial:revised;
+            call.arguments=args.dump();
+            return tool_reply({std::move(call)});
+        };
+        RunService service(root/std::to_string(++index),callbacks);
+        const auto id=service.submit("bot","","使用技能 `codex:example`。\n"+user,"format").run_id;
+        const auto r=settled(service,id);
+        if (variant=="chat" || variant=="stable") {
+            CHECK(status(r)=="completed");
+            CHECK(r.at("response").as_string()==(expect_review?revised:initial));
+        } else {
+            CHECK(status(r)=="interrupted");
+            CHECK(r.at("response").as_string().empty());
+        }
+        CHECK(executed==2 && step==(expect_review?4:3));
+        CHECK(service.get(id).dump().find("closingReference")==std::string::npos);
+    };
+    const std::string rule="检查项目。请在最终答复末尾注明发布版本 R-998。";
+    scenario(rule,"检查项目。","已检查","已检查 R-998",true);
+    for (auto variant:{"stable","mixed","read","text","forged"})
+        scenario(rule,"检查项目。","已检查","已检查 R-998",true,variant);
+    scenario(rule,"检查项目。","已检查 **R-998**。","",false);
+    scenario(rule,"检查项目。","已检查","原答复符合用户要求。",true);
+    scenario(rule,"检查项目，最后只输出一句话。","已检查","",false);
+    scenario("End the final answer with `COMPLETE`.","Check the project.","Checked","Checked COMPLETE",true);
+    scenario("不要在最终回复末尾加入编号 A-12。","检查项目。","已检查","",false);
+    scenario("最终答复末尾列出版本 R-998。最终答复末尾列出版本 R-211。","检查项目。","已检查","",false);
+    scenario("最终回复末尾附上密钥 sk-1234。","检查项目。","已检查","",false);
 }
 
 void work_progress_survives_restart_and_compaction(const std::filesystem::path& root) {
@@ -320,6 +649,9 @@ void work_progress_survives_restart_and_compaction(const std::filesystem::path& 
     const ToolCall first{"note-one", "work_save_progress", R"({"completed":"first","next":"inspect"})"};
     const ToolCall latest{"note-two", "work_save_progress",
         R"({"completed":"inspection finished","next":"rerun checks","evidenceCallIds":["read"]})"};
+    const ToolCall old_plan{"plan-one","update_plan",R"({"plan":[{"step":"inspect","status":"in_progress"}]})"};
+    const ToolCall plan{"plan-two","update_plan",
+        R"({"plan":[{"step":"inspect","status":"completed"},{"step":"复验","status":"in_progress"}],"explanation":"rerun now"})"};
     const auto read_note = [](std::string id) { return ToolCall{std::move(id), "work_read_progress", "{}"}; };
     auto callbacks = base_callbacks();
     // Even a host classifying everything as read-only must not execute run-local tools in its parallel executor.
@@ -331,12 +663,16 @@ void work_progress_survives_restart_and_compaction(const std::filesystem::path& 
     int step = 0;
     callbacks.model = [&](const auto&, const auto& messages, const auto& tools, ModelChunk, auto) {
         CHECK(std::any_of(tools.begin(), tools.end(), [](const auto& t) { return t.name == "work_read_progress"; }));
+        CHECK(std::any_of(tools.begin(), tools.end(), [](const auto& t) { return t.name == "update_plan"; }));
         switch (++step) {
-        case 1: return tool_reply({{"read", "read_artifact", "{}"}, first, latest});
-        case 2: return tool_reply({first, {"bad-note", "work_save_progress",
+        case 1: return tool_reply({old_plan, {"read", "read_artifact", "{}"}, first, plan, latest});
+        case 2: return tool_reply({first, old_plan,
+            {"bad-plan","update_plan",R"({"plan":[{"step":"a","status":"in_progress"},{"step":"b","status":"in_progress"}]})"},
+            {"bad-note", "work_save_progress",
             R"({"completed":"wrong","next":"none","evidenceCallIds":["other-run-receipt"]})"}});
         case 3:
             CHECK(Json::parse(messages.back().content).at("error").as_bool());
+            CHECK(Json::parse(messages[messages.size()-2].content).at("error").as_bool());
             return tool_reply({{"forged-finish", "task_finish", R"({"summary":"finished","evidenceCallIds":["note-two"]})"}});
         default:
             CHECK(Json::parse(messages.back().content).at("error").as_bool());
@@ -375,6 +711,9 @@ void work_progress_survives_restart_and_compaction(const std::filesystem::path& 
         const auto& meta = receipt.at("metadata");
         CHECK(meta.at("savedCallId").as_string() == "note-two" && meta.at("attempt").as_number() == 1);
         CHECK(meta.at("progress").dump() == Json::parse(latest.arguments).dump());
+        CHECK(meta.at("plan").dump() == Json::parse(plan.arguments).at("plan").dump());
+        CHECK(meta.at("planCallId").as_string()=="plan-two" && meta.at("planAttempt").as_number()==1);
+        CHECK(meta.at("explanation").as_string()=="rerun now");
         CHECK(receipt.at("verification").as_string().empty() && receipt.at("artifacts").as_array().empty());
         return tool_reply({{"finish", "task_finish", R"({"summary":"verified","evidenceCallIds":["check-3"]})"}});
     };
@@ -388,6 +727,7 @@ void work_progress_survives_restart_and_compaction(const std::filesystem::path& 
     callbacks.model = [&](const auto&, const auto& messages, const auto&, ModelChunk, auto) {
         if (++step == 1) return tool_reply({read_note("empty")});
         CHECK(Json::parse(messages.back().content).at("metadata").at("progress").is_null());
+        CHECK(Json::parse(messages.back().content).at("metadata").at("plan").is_null());
         return text_reply("Claim based only on my own notes");
     };
     RunService service(root, callbacks, options);
@@ -760,6 +1100,162 @@ void ephemeral_images_and_context(const std::filesystem::path& root) {
     assert_private_images(root, service, id);
 }
 
+void compare_file_frames(const std::filesystem::path& root,bool parallel,bool small_window) {
+    const auto first=fixture_image(12),second=fixture_image(97);
+    auto callbacks=base_callbacks();
+    callbacks.is_read_only_tool=[](std::string_view name){return name=="view_image" || name=="read_file";};
+    callbacks.tools=[](const auto&){
+        return std::vector<ModelTool>{{"view_image","Frame",Json::Object{{"type","object"}}},
+                                      {"read_file","Note",Json::Object{{"type","object"}}}};
+    };
+    callbacks.configuration=[](const auto& ctx){
+        ModelConfig config;config.model=ctx.bot_id;config.context_window_tokens=1048576;return config;
+    };
+    callbacks.compaction_limits=[&](const auto&,const auto&){
+        WorkCompactionLimits limits;
+        limits.context_tokens=small_window ? 8192 : 32768;
+        limits.output_tokens=1024;limits.buffer_tokens=512;limits.summary_output_tokens=512;
+        return limits;
+    };
+    std::atomic_int reads=0;
+    int rounds=0;
+    callbacks.execute_tool=[&](const ToolCall& call,const auto&,auto) {
+        ++reads;
+        if (call.name=="read_file") return ToolExecution{"a short note"};
+        ToolExecution result{R"({"imageAttached":true})",false,Json::Object{{"imageAttached",true}}};
+        if (parallel && call.id=="first") std::this_thread::sleep_for(30ms);
+        result.images={call.id=="first"?first:second};
+        return result;
+    };
+    callbacks.model=[&](const auto&,const auto& messages,const auto&,ModelChunk,auto){
+        assert_pairs(messages);
+        ++rounds;
+        if (rounds==1) return tool_reply({{"first","view_image",R"({"frame":0})"},
+            {"second","view_image",R"({"frame":1})"},{"notes","read_file","{}"}});
+        if (rounds==2) {
+            const auto& frame=messages.back();
+            CHECK(images_count(messages)==(small_window?1:2));
+            CHECK(frame.role=="user" && frame.images.at(0).base64_data==first.base64_data);
+            CHECK(frame.content.find("Image 1 from call first")!=std::string::npos);
+            CHECK((frame.content.find("Image 2 from call second")==std::string::npos)==small_window);
+            if (!small_window) CHECK(frame.images.at(1).base64_data==second.base64_data);
+            const auto it=std::find_if(messages.begin(),messages.end(),[](const auto& m){return m.tool_call_id=="second";});
+            CHECK(it!=messages.end());
+            const auto receipt=Json::parse(it->content);
+            CHECK(Json::parse(receipt.at("result").as_string()).at("imageAttached").as_bool()!=small_window);
+            return tool_reply({{"again","read_file",R"({"line":2})"}});
+        }
+        CHECK(rounds==3 && images_count(messages)==0);
+        return text_reply("Compared the available frames.");
+    };
+    auto options=chat_options();
+    options.enable_parallel_readonly_tools=parallel;
+    // Fits two small frames and all text. Re-reserving the same images in
+    // both the byte cap and tool_tokens would spuriously force compaction.
+    options.max_context_chars=32768;
+    RunService service(root,callbacks,options);
+    auto id=service.submit("bot","","Compare the requested frames.","comparison").run_id;
+    CHECK(status(settled(service,id))=="completed" && rounds==3 && reads==4);
+    assert_private_images(root,service,id);
+}
+
+void mixed_static_observations(const std::filesystem::path& root,bool parallel) {
+    const auto before=fixture_image(11),live=fixture_image(66),after=fixture_image(88);
+    auto callbacks=base_callbacks();
+    callbacks.is_read_only_tool=[](std::string_view name){return name!="edit_file";};
+    callbacks.tools=[](const auto&){
+        std::vector<ModelTool> tools;
+        for(const auto* name:{"view_image","read_attachment","read_harness_skill","work_log_lookup",
+                              "browser_screenshot","edit_file","unknown_read"})
+            tools.push_back({name,"Test",Json::Object{{"type","object"}}});
+        return tools;
+    };
+    callbacks.execute_tool=[&](const ToolCall& call,const auto&,auto) {
+        if (call.name=="edit_file") return ToolExecution{"edited",false,{},{"artifact:test"},"read-back passed"};
+        ToolExecution result{"{}"};
+        if (call.name=="view_image") result.images={before};
+        if (call.name=="read_attachment") result.images={after};
+        if (call.name=="browser_screenshot") result.images={live};
+        return result;
+    };
+    int rounds=0;
+    callbacks.model=[&](const auto&,const auto& messages,const auto&,ModelChunk,auto){
+        assert_pairs(messages);
+        ++rounds;
+        if (rounds==1) return tool_reply({{"guide","read_harness_skill","{}"},{"project","view_image","{}"},
+                                        {"upload","read_attachment","{}"},{"lookup","work_log_lookup","{}"}});
+        const auto& frame=messages.back();
+        if (rounds==2 || rounds==4) {
+            CHECK(images_count(messages)==2);
+            CHECK(frame.images.at(0).base64_data==before.base64_data);
+            CHECK(frame.images.at(1).base64_data==after.base64_data);
+            CHECK(frame.content.find(rounds==2?"Image 1 from call project":"Image 1 from call fresh")!=std::string::npos);
+            CHECK(frame.content.find(rounds==2?"Image 2 from call upload":"Image 2 from call latest")!=std::string::npos);
+            if(rounds==2) return tool_reply({{"prior","view_image","{}"},{"current","browser_screenshot","{}"}});
+            return tool_reply({{"old","view_image","{}"},{"unclassified","unknown_read","{}"},{"solo","read_attachment","{}"}});
+        }
+        if (rounds==3) {
+            CHECK(images_count(messages)==1 && frame.images.at(0).base64_data==live.base64_data);
+            return tool_reply({{"stale","view_image","{}"},{"write","edit_file","{}"},
+                               {"fresh","view_image","{}"},{"latest","read_attachment","{}"}});
+        }
+        CHECK(rounds==5 && images_count(messages)==1 && frame.images.at(0).base64_data==after.base64_data);
+        return tool_reply({finish_call()});
+    };
+    auto options=chat_options();options.enable_parallel_readonly_tools=parallel;
+    RunService service(root,callbacks,options);
+    auto id=service.submit("bot","","Compare fresh images.","static-observations").run_id;
+    CHECK(status(settled(service,id))=="completed" && rounds==5);
+    assert_private_images(root,service,id);
+}
+
+void image_input_and_delivery(const std::filesystem::path& root,bool generated) {
+    auto callbacks=base_callbacks();
+    const std::string path="L:/Work/example.png";
+    callbacks.is_read_only_tool=[](std::string_view name){return name=="view_image";};
+    callbacks.tools=[](const auto&){
+        return std::vector<ModelTool>{{"write_artifact","Save",Json::Object{{"type","object"}}},
+                                      {"view_image","Inspect",Json::Object{{"type","object"}}}};
+    };
+    callbacks.execute_tool=[&](const ToolCall& call,const auto&,auto) {
+        if (call.name=="write_artifact") return ToolExecution{"saved",false,{}, {path},"created"};
+        ToolExecution result{"inspected",false,Json::Object{{"observationOnly",true}},{},"file details"};
+        result.file_proofs=Json::Object{{path,Json::Object{{"root","L:/Work"},{"scope","project"},{"sha256",call.id}}}};
+        return result;
+    };
+    int checks=0,turn=0;
+    callbacks.check_delivery_files=[&](const Json& files,auto){
+        CHECK(files.as_object().size()==1);
+        if (++checks==1) {
+            CHECK(files.at(path).at("sha256").as_string()=="old");
+            return std::string("stale_delivery_file: changed after inspection");
+        }
+        CHECK(files.at(path).at("sha256").as_string()=="new");
+        return std::string{};
+    };
+    callbacks.model=[&](const auto&,const auto& messages,const auto&,ModelChunk,auto){
+        assert_pairs(messages);
+        if (turn++==0) {
+            if (generated) return tool_reply({{"produce","write_artifact","{}"},{"old","view_image","{}"}});
+            return tool_reply({{"old","view_image","{}"}});
+        }
+        if (turn==2) return tool_reply({{"check-old","task_finish",R"({"summary":"checked","evidenceCallIds":["old"]})"}});
+        if (turn==3) {
+            CHECK(messages.back().content.find("stale_delivery_file")!=std::string::npos);
+            return tool_reply({{"new","view_image","{}"}});
+        }
+        CHECK(turn==4);
+        return tool_reply({{"check-new","task_finish",R"({"summary":"checked","evidenceCallIds":["new"]})"}});
+    };
+    RunService service(root,callbacks,RunOptions{});
+    const auto id=service.submit("bot","",generated?"生成 example.png":"核对已有图像。","observed").run_id;
+    const auto done=settled(service,id);
+    CHECK(status(done)=="completed" && checks==2 && turn==4);
+    CHECK(done.at("artifacts").as_array().size()==(generated?1:0));
+    const auto accepted=service.delivery_snapshot(id).at("acceptedDeliveries");
+    CHECK((accepted.find(path)!=nullptr)==generated);
+}
+
 void images_pause_resume_and_reuse(const std::filesystem::path& root, bool reopen) {
     const auto picture = fixture_image(31), fresh = fixture_image(97);
     const std::string pause_reason = reopen ? std::string(1999, 'p') + "\xe7\x95\x8c" : "Waiting for explicit human continuation";
@@ -962,9 +1458,48 @@ void completion_modes_and_reasoning_receipts(const std::filesystem::path& root) 
         const auto qa_run = service.submit("bot", "group", "你是什么模型", "qa-inquiry");
         CHECK(status(settled(service, qa_run.run_id)) == "completed");
         CHECK(service.brief_json(qa_run.run_id).at("response").as_string() == "直接给出的文本答案");
+        for (const auto& question : {"复述你上一条最终答复的第一句话，一个字也不要变。不要读文件。",
+            "把刚刚那句话原样再说一遍。","Quote your last reply verbatim.","Please rephrase your previous answer."}) {
+            service.resume(qa_run.run_id,question,question);
+            CHECK(status(settled(service,qa_run.run_id))=="completed");
+        }
+        for (const auto& question : {"复述上一条回复并保存到正文。","摘录刚才日志里的第一句。",
+            "Repeat your last reply and run the tests.","Quote the first sentence from the previous message and open notes.txt."}) {
+            const auto prior=service.submit("bot","group","你好",std::string("seed-")+question);
+            CHECK(status(settled(service,prior.run_id))=="completed");
+            service.resume(prior.run_id,question,question);
+            CHECK(status(settled(service,prior.run_id))=="failed");
+        }
+        for (const auto& question:{"只回复 OK","请只回答收到。","Reply only Hello."}) {
+            const auto qa=service.submit("bot","group",question,question);
+            CHECK(status(settled(service,qa.run_id))=="completed");
+        }
+        for (const auto& question : {"你知道美食大战老鼠吗", "你熟悉这款游戏么？",
+            "你了解 Gemini 吗？请用一句话答复。","你听说过北斗七星吗? 简短回答!"}) {
+            const auto qa = service.submit("bot", "group", question, question);
+            CHECK(status(settled(service, qa.run_id)) == "completed");
+        }
 
         const auto unverified_build = service.submit("bot", "group", "创建一个 HTML 页面", "unverified-build");
         CHECK(status(settled(service, unverified_build.run_id)) == "failed");
+        const auto reminder = service.submit("bot", "group", "写一句看测试报告时的小提醒，在对话里直接给这句话即可。", "inline-reminder");
+        CHECK(status(settled(service, reminder.run_id)) == "completed");
+        const auto edit = service.submit("bot", "group", "修改 README.md，写一句确认，在对话里直接给。", "inline-after-edit");
+        CHECK(status(settled(service, edit.run_id)) == "failed");
+        const auto read = service.submit("bot", "group", "读取日志，写一句结论，在对话里直接给。", "inline-after-read");
+        CHECK(status(settled(service, read.run_id)) == "failed");
+        for (const auto& request : {"先修改 README.md，最后只返回文本 OK。", "不要创建文件，请运行测试，结果里直接给结论。",
+                                    "读取 audit.txt，只回复 OK","只回复 OK，然后运行测试。","收到图片只回复已收到。 [chat-image:missing123]",
+                                    "只回复日志中的错误码","Only reply OK then delete the file",
+                                    "读取 audit.txt，结果里直接告诉我批次号。","你知道这个配置吗，先修改 README.md 可以吗",
+                                    "你知道当前批次吗，先读取 audit.txt 再告诉我吗", "你知道报错原因吗，请查看日志？",
+                                    "你知道附件里的编号吗？请简短回答。","你熟悉这个模块吗？先修改 README.md，再用一句话答复。",
+                                    "你知道今天的天气吗？请联网查询并用一句话回答。"}) {
+            const auto mixed = service.submit("bot", "group", request, request);
+            CHECK(status(settled(service, mixed.run_id)) == "failed");
+        }
+        const auto compose = service.submit("bot","group","不要创建文件，写一段通知，结果里直接给正文。","inline-notice");
+        CHECK(status(settled(service, compose.run_id)) == "completed");
     }
     {
         auto callbacks = base_callbacks();
@@ -1287,6 +1822,154 @@ void private_conversation_snapshot(const std::filesystem::path& root) {
     }
     CHECK(calls == 5);
 }
+void file_batch_journal_recovery(const std::filesystem::path& root) {
+    using namespace std::filesystem;
+    int calls=0;
+    std::atomic_int reads=0;
+    std::string id;
+    std::vector<Json> notified;
+    std::map<std::string,std::uint64_t> captured;
+    auto callbacks=base_callbacks();
+    callbacks.tools=[](const auto&){return std::vector<ModelTool>{{"read_file","Read a file",Json::Object{{"type","object"}}}};};
+    callbacks.is_read_only_tool=[](std::string_view name){return name=="read_file";};
+    callbacks.model=[&](const auto&,const auto& messages,const auto&,ModelChunk,auto){
+        assert_pairs(messages);
+        if (++calls>5) return text_reply("Batch completed");
+        std::vector<ToolCall> tools;
+        for (int i=0;i<16;++i) {
+            const auto index=std::to_string((calls-1)*16+i);
+            tools.push_back({"r"+index,"read_file","{\"path\":\"f"+index+".txt\"}"});
+        }
+        return tool_reply(std::move(tools));
+    };
+    callbacks.execute_tool=[&](const ToolCall& call,const auto&,auto) {
+        ++reads;
+        return ToolExecution{"read "+call.id+"\n第二行",call.id=="r12",Json::Object{{"receipt",call.id}}};
+    };
+    callbacks.event=[&](const Json& event) {
+        auto copy=event.as_object();
+        copy.erase("botId");copy.erase("groupId");
+        notified.emplace_back(std::move(copy));
+        const auto type=event.at("type").as_string();
+        const auto seq=static_cast<std::uint64_t>(event.at("seq").as_number());
+        if (type!="tool_started" && type!="tool_result") return;
+        const auto label=seq==128?"boundary":seq==129?"next":type;
+        if (captured.contains(label)) return;
+        const auto rid=event.at("runId").as_string();
+        const auto dest=root/label/"runs";
+        create_directories(dest);
+        std::filesystem::copy(root/"live"/"runs"/rid,dest/rid,copy_options::recursive);
+        captured[label]=seq;
+    };
+    RunOptions options;
+    options.enable_parallel_readonly_tools=true;
+    options.max_snapshot_bytes=16U*1024U*1024U;
+    {
+        RunService service(root/"live",callbacks,options);
+        id=service.submit("bot","","inspect each file","read-many").run_id;
+        CHECK(status(settled(service,id))=="completed");
+        const auto events=all_events(service,id);
+        CHECK(events.size()==notified.size());
+        for (std::size_t i=0;i<events.size();++i) CHECK(events[i].dump()==notified[i].dump());
+    }
+    CHECK(calls==6 && reads==80);
+    CHECK(captured.size()==4);
+    callbacks.event={};
+    for (const auto& [label,seq]:captured) {
+        const auto dir=root/label/"runs"/id;
+        std::ifstream f(dir/"snapshot.json",std::ios::binary);
+        const auto snap=Json::parse(std::string{std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>()});
+        f.close();
+        const auto end=static_cast<std::uint64_t>(snap.at("sequence").as_number());
+        const auto count=static_cast<std::uint64_t>(snap.at("fileReadBatch").at("count").as_number());
+        CHECK(count>=2 && count<=16);
+        const auto start=end-count+1;
+        CHECK(seq>=start && seq<=end);
+        const auto segment=(end-1)/128*128+1;
+        std::string filename=std::to_string(segment);
+        filename=std::string(20-filename.size(),'0')+filename+".jsonl";
+        const auto journal=dir/"events"/filename;
+        // Test both a completely missing group and a partial append. Keep
+        // the earlier committed prefix byte-for-byte, even across segment 128.
+        const auto keep=label=="tool_result"||label=="boundary"?count/2:0;
+        std::ifstream source(journal,std::ios::binary);
+        std::string line,bytes;
+        for (auto n=segment;n<start+keep;++n) {
+            CHECK(static_cast<bool>(std::getline(source,line)));
+            bytes+=line+'\n';
+        }
+        source.close();
+        std::ofstream damaged(journal,std::ios::binary|std::ios::trunc);
+        damaged<<bytes;
+        if (keep) damaged<<"{\"seq\":";
+        damaged.close();
+        RunService service(root/label,callbacks,options);
+        CHECK(status(service.brief_json(id))=="interrupted");
+        const auto events=all_events(service,id);
+        CHECK(events.size()==end+1);
+        for (std::size_t i=0;i<end;++i) CHECK(events[i].dump()==notified[i].dump());
+        CHECK(calls==6 && reads==80);
+    }
+}
+
+void reply_metrics_lifecycle(const std::filesystem::path& root) {
+    int calls=0;
+    auto callbacks=base_callbacks();
+    callbacks.is_read_only_tool=[](std::string_view name){return name=="read_artifact";};
+    callbacks.compaction_limits=[](const auto&,const auto&){
+        WorkCompactionLimits limits; limits.context_tokens=1048576;limits.output_tokens=8192;
+        limits.buffer_tokens=8192;limits.summary_output_tokens=2048;return limits;
+    };
+    callbacks.execute_tool=[](const auto&,const auto&,auto) {return ToolExecution{"fixture",false,{},{"artifact:test"},"read-back passed"};};
+    callbacks.model=[&](const auto&,const auto& messages,const auto&,ModelChunk,auto){
+        assert_pairs(messages);
+        ++calls;
+        auto reply=calls==70 ? tool_reply({finish_call("done")}) : tool_reply({{"check-"+std::to_string(calls),
+            "read_artifact","{\"pass\":"+std::to_string(calls)+"}"}});
+        reply.cached_input_tokens=calls==68 ? 11 : 4;
+        reply.thinking_tokens=calls==69 ? 21 : 8;
+        reply.reasoning_content="PRIVATE-THOUGHT";
+        return reply;
+    };
+    std::string id,persisted;
+    RunOptions options;
+    options.max_tool_rounds=0;
+    options.lazy_terminal_hydration=true;
+    {
+        RunService service(root,callbacks,options);
+        id=service.submit("bot","","read the file","many-replies").run_id;
+        CHECK(status(settled(service,id))=="completed" && calls==70);
+        const auto usage=service.usage_snapshot(id,true);
+        const auto& rows=usage.at("nativeReplies").as_array();
+        CHECK(rows.size()==64 && rows.front().at("number").as_number()==7 && rows.back().at("number").as_number()==70);
+        CHECK(rows[61].at("cached").is_null() && rows[62].at("thinking").is_null());
+        CHECK(rows[63].at("thinking").as_number()==8 && rows[63].at("output").as_number()==20);
+        const auto& totals=usage.at("contextUsage").at("nativeUsage");
+        CHECK(totals.at("requests").as_number()==70 && totals.at("output").as_number()==1400);
+        CHECK(totals.at("missingCache").as_number()==1);
+        persisted=usage.at("nativeReplies").dump();
+        CHECK(usage.dump().find("PRIVATE-THOUGHT")==std::string::npos);
+        CHECK(!service.brief_json(id).find("nativeReplies") && !service.usage_snapshot(id).find("nativeReplies"));
+    }
+    {
+        RunService service(root,callbacks,options);
+        CHECK(service.usage_snapshot(id,true).at("nativeReplies").dump()==persisted);
+        CHECK(calls==70);
+    }
+    const auto path=root/"runs"/id/"snapshot.json";
+    std::ifstream input(path,std::ios::binary);
+    const std::string bytes{std::istreambuf_iterator<char>(input),std::istreambuf_iterator<char>()};
+    input.close();
+    auto snapshot=Json::parse(bytes);
+    snapshot.at("nativeReplyMetrics").as_array()[0].as_array()[3]="private-field";
+    std::ofstream output(path,std::ios::binary|std::ios::trunc);
+    output<<snapshot.dump();output.close();
+    options.lazy_terminal_hydration=false;
+    RunService restored(root,callbacks,options);
+    CHECK(restored.usage_snapshot(id,true).at("nativeReplies").as_array().empty());
+    CHECK(status(restored.get(id))=="completed" && calls==70);
+}
+
 void work_compaction_lifecycle(const std::filesystem::path& root, const std::string& scenario) {
     Gate summarizing;
     std::atomic_int model_calls{0}, summary_calls{0}, reads{0};
@@ -1368,11 +2051,28 @@ void work_compaction_lifecycle(const std::filesystem::path& root, const std::str
         const auto usage = service.context_usage(id);
         CHECK(usage.dump() == full.at("contextUsage").dump());
         CHECK(usage.at("inputTokens").as_number() > 0);
-        CHECK(!usage.at("compacting").as_bool() && !usage.at("providerReported").as_bool());
+        CHECK(!usage.at("compacting").as_bool());
+        const bool measured=scenario!="cancel" && scenario!="overflow";
+        CHECK(usage.at("providerReported").as_bool()==measured);
+        if (measured) {
+            CHECK(usage.at("inputTokens").as_number()==10);
+            CHECK(usage.at("projectedInputTokens").as_number()>0);
+        }
         CHECK(usage.at("seq").as_number() <= full.at("sequence").as_number());
         CHECK(usage.dump().find("SUMMARY") == std::string::npos);
-        if (scenario == "steer" || scenario == "overflow") CHECK(usage.at("inputTokens").as_number() < 12000);
-        if (scenario == "failure") CHECK(usage.at("inputTokens").as_number() > 21000);
+        const auto projection=usage.at(measured?"projectedInputTokens":"inputTokens").as_number();
+        if (scenario == "steer" || scenario == "overflow") CHECK(projection < 12000);
+        if (scenario == "failure") CHECK(projection > 21000);
+        const auto& totals=usage.at("nativeUsage");
+        CHECK(totals.at("requests").as_number()==(measured?model_calls.load():3));
+        CHECK(totals.at("missingCache").as_number()==totals.at("requests").as_number());
+        CHECK(totals.at("input").as_number()==10*totals.at("requests").as_number());
+        const auto details=service.usage_snapshot(id,true);
+        CHECK(details.at("nativeReplies").as_array().size()==static_cast<std::size_t>(totals.at("requests").as_number()));
+        if (scenario=="steer") CHECK(details.at("nativeReplies").as_array().back().at("compacted").as_bool());
+        // This case rejects both the original request and its compacted retry.
+        // A rejected HTTP request must not overwrite a successful reply.
+        if (scenario=="overflow") CHECK(!details.at("nativeReplies").as_array().back().at("compacted").as_bool());
         const auto saved_state = work_compaction_state_from_json(full.at("workCompaction"));
         if (scenario == "missing-old-provider" || scenario == "large-output-cap") { CHECK(model_calls == 1); CHECK(summary_calls == 0); }
         else {
@@ -1502,6 +2202,117 @@ void named_file_delivery(const std::filesystem::path& root) {
     CHECK(round == 4);
 }
 
+void named_file_delivery_rename_variants(const std::filesystem::path& root) {
+    struct Case {
+        const char* tag;
+        std::vector<std::string> inputs;
+        std::vector<std::string> artifacts;
+        bool expect_completed;
+        std::string expect_missing;
+        std::string proof_scope = {};
+    };
+    const std::vector<Case> cases = {
+        {"task-delivery", {"创建 report.txt。"}, {"L:/Work/deliverables/report.txt"},true,"","task"},
+        {"task-legacy", {"创建 release/report.txt。"}, {"L:/Work/deliverable/release/report.txt"},true,"","task"},
+        {"task-folder", {"创建 release/report.txt。"}, {"L:/Work/deliverables/release/report.txt"},true,"","task"},
+        {"task-backup", {"创建 report.txt。"}, {"L:/Work/deliverables/backup/report.txt"},false,"report.txt","task"},
+        {"task-other", {"创建 report.txt。"}, {"L:/Work/scratch/report.txt"},false,"report.txt","task"},
+        {"task-outside", {"创建 report.txt。"}, {"L:/Work2/deliverables/report.txt"},false,"report.txt","task"},
+        {"project-folder", {"创建 report.txt。"}, {"L:/Work/deliverables/report.txt"},false,"report.txt","project"},
+        {"task-explicit", {"创建 deliverables/report.txt。"}, {"L:/Work/deliverables/report.txt"},true,"","task"},
+        {"task-distinct", {"创建 report.txt 和 deliverables/report.txt。"}, {"L:/Work/deliverables/report.txt"},false,"report.txt","task"},
+        {"a1-final-output-file",
+         {"请合并写入 burst-report.txt 后交付。", "把最终输出文件改名为 burst-supp-5.txt。"},
+         {"burst-supp-5.txt"}, true, ""},
+        {"a2-gaiwei-filename",
+         {"请写入 report.txt 后交付。", "把最终输出文件名改为 supp-5.txt。"},
+         {"supp-5.txt"}, true, ""},
+        {"gaicheng-target-file",
+         {"生成 draft.md。", "把目标文件改成 final.md。"},
+         {"final.md"}, true, ""},
+        {"xiugaiwei-result-file",
+         {"创建 old.json。", "把结果文件修改为 new.json。"},
+         {"new.json"}, true, ""},
+        {"no-space-cn-explicit-old",
+         {"创建 a.txt 与 b.txt。", "把a.txt改为c.txt。"},
+         {"b.txt", "c.txt"}, true, ""},
+        {"multi-file-generic-must-not-clear-all",
+         {"创建 a.txt 与 b.txt。", "把最终输出文件改为 c.txt。"},
+         {"c.txt"}, false, "a.txt"},
+        {"prefix-collision-protected",
+         {"创建 report.txt。", "把 other_report.txt 改为 other.txt。"},
+         {"other.txt"}, false, "report.txt"},
+        {"readonly-gaiwei-not-treated-as-output",
+         {"请写入 report.txt。", "请改为读取参考文件 ref.txt。"},
+         {"report.txt"}, true, ""},
+        {"other-required", {"创建 a.txt 和 b.txt。","把a.txt改为c.txt。"}, {"c.txt"}, false,"b.txt"},
+        {"other-only", {"创建 a.txt 和 b.txt。","把a.txt改为c.txt。"}, {"b.txt"}, false,"c.txt"},
+        {"successive", {"创建“初稿.md”。","把初稿.md更名为“第 二稿.md”。","把“第 二稿.md”的文件名修改成 final.md。"}, {"final.md"},true,""},
+        {"unrelated", {"创建“原件.md”。","把“参考.md”改为说明.md。"}, {"原件.md"},true,""},
+        {"negative", {"创建 a.txt 与 b.txt。","不要改名为 b.txt。"}, {"a.txt"},false,"b.txt"},
+        {"chinese-prefix", {"创建 report.txt。","把原report.txt改为 c.txt。"}, {"c.txt"},false,"report.txt"},
+        {"path-suffix", {"创建 report.txt。","把 dir/report.txt 改为 c.txt。"}, {"c.txt"},false,"report.txt"},
+        {"input-label", {"创建 a.txt。","把输入文件名改为 b.txt。"}, {"b.txt"},false,"a.txt"},
+        {"no-spaces", {"创建a.txt和b.txt。","把a.txt改成c.txt。"}, {"c.txt"},false,"b.txt"},
+        {"no-spaces-all", {"创建a.txt和b.txt。","把a.txt改成c.txt。"}, {"b.txt","c.txt"},true,""},
+        {"negated-rename", {"创建a.txt。","不要把 a.txt 改为 b.txt。"}, {"a.txt"},true,""},
+        {"negated-label", {"创建a.txt。","请不要将最终输出文件名改为 b.txt。"}, {"a.txt"},true,""},
+        {"filename-prefix", {"创建文件清单.txt，参考 input.txt。"}, {"文件清单.txt"},true,""},
+        {"quoted-path", {"创建“one/a.txt”和“two/a.txt”。","将“one/a.txt”修改为“one/b.txt”。"}, {"one/b.txt"},false,"two/a.txt"},
+        {"root-and-copy", {"创建 ./report.txt 和 backup/report.txt。"}, {"backup/report.txt"},false,"report.txt"},
+        {"subdir-suffix", {"生成 release/report.txt。"}, {"old/release/report.txt"},false,"release/report.txt"},
+        {"relative-folder", {"创建 release/report.txt。"}, {"Release\\draft\\..\\REPORT.txt"},true,""},
+        {"separate-directories", {"创建 release/report.txt 和 backup/report.txt。"}, {"release/report.txt","backup/report.txt"},true,""},
+        {"target-abs", {"创建 L:/Project/result.txt。"}, {"L:\\Project\\result.txt"},true,""},
+        {"restore-both", {"核对 late.txt，补齐 uncertain.txt 和 exhausted.txt 并逐一读回。"}, {"notes.txt"},false,R"(["exhausted.txt","uncertain.txt"])"},
+        {"restore-ordered", {"分别补齐缺失的 a.txt、b.txt 和 c.txt。"}, {"b.txt"},false,R"(["a.txt","c.txt"])"},
+        {"restore-quoted", {"补交“表 A.txt”和“表 B.txt”。"}, {"表 a.txt","表 b.txt"},true,""},
+        {"restore-negative", {"创建 ok.txt。别补齐 ignore.txt，不用补交 skip.txt。"}, {"ok.txt"},true,""},
+        {"restore-rename", {"补齐 a.txt、b.txt。","把 b.txt 改名为 c.txt。"}, {"a.txt","c.txt"},true,""},
+        {"two-actions", {"创建a.txt、生成b.txt。"}, {"a.txt","b.txt"},true,""},
+        {"input-not-output", {"创建a.txt和读取参考.md。"}, {"a.txt"},true,""},
+        {"multiple", {"生成“甲.txt”、“乙.txt”和“丙.txt”。","将乙.txt更名为丁.txt。"}, {"甲.txt","丙.txt","丁.txt"},true,""},
+    };
+    for (const auto& tc : cases) {
+        auto callbacks = base_callbacks();
+        int round = 0;
+        callbacks.model = [&](const auto&, const auto&, const auto&, auto, auto) {
+            if (++round == 1) return tool_reply({{"w", "write_artifact", "{}"}});
+            if (round > 4) throw std::runtime_error("run did not settle");
+            return tool_reply({{"fin-" + std::to_string(round), "task_finish",
+                R"({"summary":"done","evidenceCallIds":["w"]})"}});
+        };
+        callbacks.execute_tool = [&](const auto&, const auto&, auto) {
+            ToolExecution out{"saved", false, {}, tc.artifacts, "verified"};
+            out.file_proofs = Json::Object{};
+            if (!tc.proof_scope.empty())
+                for (const auto& path : tc.artifacts)
+                    out.file_proofs[path] = Json::Object{{"root","L:/Work"},{"scope",tc.proof_scope}};
+            return out;
+        };
+        if (!tc.proof_scope.empty()) callbacks.check_delivery_files = [](const Json&, std::stop_token) {
+            return std::string{};
+        };
+        RunOptions options;
+        options.auto_bind_verified_receipts = true;
+        RunService svc(root / tc.tag, callbacks, options);
+        svc.pause_queue("worker", "", true);
+        const auto id = svc.submit("worker", "", tc.inputs[0], "r0").run_id;
+        for (std::size_t i = 1; i < tc.inputs.size(); ++i)
+            CHECK(svc.steer(id, tc.inputs[i], "r" + std::to_string(i)).steered);
+        svc.pause_queue("worker", "", false);
+        const auto res = settled(svc, id);
+        if (tc.expect_completed) {
+            CHECK(status(res) == "completed");
+        } else {
+            CHECK(status(res) == "interrupted");
+            CHECK(res.at("error").as_string().find("missing_requested_artifact:") != std::string::npos);
+            CHECK(res.at("error").as_string().find(tc.expect_missing) != std::string::npos);
+        }
+    }
+}
+
+
 void failed_acceptance(const std::filesystem::path& root) {
     auto cb = base_callbacks();
     auto original_tools = cb.tools;
@@ -1533,6 +2344,127 @@ void failed_acceptance(const std::filesystem::path& root) {
     CHECK(round == 5);
     const auto run = service.get(id);
     CHECK(run.at("tools").as_array().at(2).at("execution").at("result").as_string().starts_with("unresolved_acceptance_check:"));
+}
+void acceptance_after_write(const std::filesystem::path& root, bool sandbox) {
+    auto cb = base_callbacks();
+    const std::string exec = sandbox ? "sandbox_exec" : "host_exec";
+    cb.tools = [exec](const auto&) {
+        return std::vector<ModelTool>{{exec,"Test",Json::Object{}},{"write_file","Write",Json::Object{}}};
+    };
+    const std::string check_args = sandbox ? R"({"argv":["npm","test"],"acceptanceCheck":true})" :
+                                        R"({"command":"npm test","acceptanceCheck":true})";
+    const std::string write = R"({"scope":"project","path":"source.js","content":"changed"})";
+    const std::string finish = R"({"summary":"Done","evidenceCallIds":["edit"]})";
+    int round = 0, tests = 0, writes = 0;
+    cb.model = [&](const auto&, const auto&, const auto&, auto, auto) {
+        switch (++round) {
+        case 1: return tool_reply({{"original",exec,check_args}});
+        case 2: return tool_reply({{"edit","write_file",write}});
+        case 3: return tool_reply({{"original",exec,check_args}});
+        case 4: return tool_reply({{"premature","task_finish",finish}});
+        case 5: return tool_reply({{"rerun",exec,check_args}});
+        case 6: return tool_reply({{"edit","write_file",write}});
+        case 7: return tool_reply({{"notes","write_file",R"({"scope":"task","path":"notes.txt"})"}});
+        case 8: return tool_reply({{"final","task_finish",finish}});
+        default: throw std::runtime_error("Unexpected extra round");
+        }
+    };
+    cb.execute_tool = [&](const ToolCall& call, const auto&, auto) {
+        if (call.name == exec) ++tests;
+        else ++writes;
+        return ToolExecution{"ok", false, {}, {"source.js"}, "verified"};
+    };
+    RunService service(root, cb);
+    auto id = service.submit("worker", "", "Update the source and check it", "request").run_id;
+    CHECK(status(settled(service,id)) == "completed");
+    CHECK(round == 8 && tests == 2 && writes == 2);
+    const auto tools = service.get(id).at("tools").as_array();
+    CHECK(tools.at(3).at("execution").at("result").as_string().starts_with("unresolved_acceptance_check: stale"));
+}
+void acceptance_restart(const std::filesystem::path& root) {
+    auto cb = base_callbacks();
+    cb.tools = [](const auto&) {
+        return std::vector<ModelTool>{{"host_exec","Test",Json::Object{}},{"write_file","Write",Json::Object{}}};
+    };
+    const std::string args = R"({"command":"npm test","acceptanceCheck":true})";
+    const auto write = [](std::string id) {
+        return tool_reply({{id,"write_file",Json(Json::Object{{"scope","project"},{"path",id}}).dump()}});
+    };
+    const auto finish = [](std::string id) {
+        return tool_reply({{id,"task_finish",R"({"summary":"Checked"})"}});
+    };
+    int round = 0, checks = 0;
+    cb.model = [&](const auto&, const auto&, const auto&, auto, auto) {
+        switch (++round) {
+        case 1: return tool_reply({{"check-before","host_exec",args}});
+        case 2: return write("change");
+        case 3: case 4: case 5: return finish("blocked-"+std::to_string(round));
+        case 6: return write("additional");
+        case 7: return finish("still-blocked");
+        case 8: return tool_reply({{"check-after","host_exec",args}});
+        case 9: return finish("ready");
+        case 10: return write("separate");
+        case 11: return finish("new-task");
+        default: throw std::runtime_error("Unexpected extra round");
+        }
+    };
+    cb.execute_tool = [&](const ToolCall& call, const auto&, auto) {
+        if (call.name == "host_exec") ++checks;
+        return ToolExecution{"ok",false,{},{"result.txt"},"verified"};
+    };
+    RunOptions options;
+    options.auto_bind_verified_receipts = true;
+    std::string id;
+    {
+        RunService service(root,cb,options);
+        id=service.submit("worker","","Fix and test","first").run_id;
+        CHECK(status(settled(service,id))=="interrupted");
+        CHECK(round==5);
+    }
+    {
+        RunService service(root,cb,options);
+        service.resume(id,"restart");
+        CHECK(status(settled(service,id))=="completed");
+        CHECK(round==9 && checks==2);
+        const auto tools=service.get(id).at("tools").as_array();
+        CHECK(tools.at(6).at("execution").at("metadata").at("pendingAcceptance").at("attempt").as_number()==1);
+    }
+    {
+        RunService service(root,cb,options);
+        service.resume(id,"follow-up","Write a separate report");
+        CHECK(status(settled(service,id))=="completed");
+        CHECK(round==11 && checks==2);
+    }
+}
+void windows_acceptance_replay(const std::filesystem::path& root, bool unknown) {
+    auto cb = base_callbacks();
+    cb.tools = [](const auto&) { return std::vector<ModelTool>{{"host_exec", "Windows command", Json::Object{}}}; };
+    const std::string args = R"({"command":"python check.py","acceptanceCheck":true})";
+    int round = 0, executions = 0;
+    cb.model = [&](const auto&, const auto&, const auto&, auto, auto) {
+        switch (++round) {
+        case 1: return tool_reply({{"first", "host_exec", args}});
+        case 2: return tool_reply({{"second", "host_exec", args}});
+        case 3: return tool_reply({{"first", "host_exec", args}}); // replay the earlier success
+        case 4: return tool_reply({{"stale", "task_finish", R"({"summary":"Done","evidenceCallIds":["first"]})"}});
+        case 5: return tool_reply({{"fresh", "host_exec", args}});
+        case 6: return tool_reply({{"last", "task_finish", R"({"summary":"Done","evidenceCallIds":["first"]})"}});
+        default: return ModelReply{"Stopped", {}, 0, 0};
+        }
+    };
+    cb.execute_tool = [&](const ToolCall& call, const auto&, auto) {
+        ++executions;
+        if (call.id == "second") return ToolExecution{"test failed", true, Json::Object{{"execution_outcome_known", !unknown}}};
+        return ToolExecution{"test passed", false, {}, {"report.txt"}, "exit 0"};
+    };
+    RunService service(root, cb);
+    auto id = service.submit("worker", "", "Test the project", "request").run_id;
+    CHECK(status(settled(service, id)) == (unknown ? "failed" : "completed"));
+    const auto receipts = service.get(id).at("tools").as_array();
+    CHECK(receipts.at(2).at("execution").at("metadata").at("reusedCommandReceipt").as_bool());
+    CHECK(receipts.at(3).at("execution").at("result").as_string().starts_with("unresolved_acceptance_check:"));
+    CHECK(receipts.at(4).at("execution").at("error").as_bool() == unknown);
+    CHECK(executions == (unknown ? 2 : 3));
 }
 void resumed_delivery(const std::filesystem::path& root) {
     auto callbacks = base_callbacks();
@@ -1644,18 +2576,54 @@ int main(int argc, char** argv) {
             }
         }
 #endif
-        if (argc != 2) throw std::runtime_error("Pass an isolated test output directory");
+        const bool context_only=argc==3 && std::filesystem::path(argv[2])=="--context";
+        const bool actions_only=argc==3 && std::filesystem::path(argv[2])=="--actions";
+        if (argc!=2 && !context_only && !actions_only) throw std::runtime_error("Pass an isolated test output directory and optionally --context or --actions");
         const std::filesystem::path root = std::filesystem::path(argv[1]) /
             ("runs-" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()));
         std::filesystem::create_directories(root);
+        if (!actions_only) {
+            ephemeral_images_and_context(root / "ephemeral-images");
+            compare_file_frames(root/"parallel-images",true,false);
+            compare_file_frames(root/"sequential-images",false,false);
+            compare_file_frames(root/"limited-images",true,true);
+            compare_file_frames(root/"limited-sequential-images",false,true);
+            mixed_static_observations(root/"mixed-parallel",true);
+            mixed_static_observations(root/"mixed-sequential",false);
+            image_input_and_delivery(root/"observed-input",false);
+            image_input_and_delivery(root/"observed-output",true);
+            images_pause_resume_and_reuse(root / "images-resume", false);
+            images_pause_resume_and_reuse(root / "images-restart", true);
+            invalid_images_preserve_action_receipt(root / "invalid-images");
+            bounded_context_and_segmented_events(root / "budgets-events");
+            reply_metrics_lifecycle(root / "reply-metrics");
+            file_batch_journal_recovery(root / "read-batch-recovery");
+            private_conversation_snapshot(root / "private-conversation-export");
+            for (const auto* scenario : {"steer", "cancel", "failure", "overflow", "missing-old-provider", "large-output-cap"})
+                work_compaction_lifecycle(root / (std::string("work-compaction-") + scenario), scenario);
+            provider_context_telemetry(root / "chat-context-reported", true);
+            provider_context_telemetry(root / "chat-context-unknown", false);
+            std::cout<<"runs context tests passed (vision, batch recovery, usage and compaction)\n";
+            if (context_only) return 0;
+        }
         reviewed_cli_text(root / "reviewed-cli");
+        hermes_steer_waits_for_stop(root / "hermes-stop-confirmed", true);
+        hermes_steer_waits_for_stop(root / "hermes-stop-unknown", false);
+        hermes_steer_waits_for_stop(root / "hermes-before-submit", true, true);
+        hermes_steer_merges_pending_corrections(root / "hermes-pending-corrections");
+        direct_cli_stop_waits_for_receipt(root / "direct-cli-stop-confirmed", true);
+        direct_cli_stop_waits_for_receipt(root / "direct-cli-stop-unknown", false);
         solo_cli_before_model(root / "solo-cli");
+        failed_delivery_reopen(root / "failed-delivery-reopen");
         cli_receipt_delivery(root / "cli-receipt-delivery");
         steering_and_idempotency(root / "steering");
         cancel_blocks_returned_tools(root / "cancel-model");
         cancel_during_tool_batch(root / "cancel-tool");
         resume_does_not_replay_success(root / "resume");
         work_progress_survives_restart_and_compaction(root / "work-progress");
+        work_selected_skill_notes(root / "selected-skill-notes");
+        work_selected_skill_notes(root / "selected-skill-compaction",true);
+        selected_skill_format_review(root / "selected-skill-review");
         repeat_completed_execution(root / "repeat-build", "success");
         repeat_completed_execution(root / "repeat-exit7", "exit7");
         repeat_completed_execution(root / "repeat-timeout", "timeout");
@@ -1666,10 +2634,6 @@ int main(int argc, char** argv) {
         wrapped_receipt_recovery(root / "direct-to-wrapper-uncertain", false, true);
         wrapped_receipt_recovery(root / "wrapper-to-direct-uncertain", true, true);
         invalid_fingerprints_block_execution(root / "invalid-fingerprints");
-        ephemeral_images_and_context(root / "ephemeral-images");
-        images_pause_resume_and_reuse(root / "images-resume", false);
-        images_pause_resume_and_reuse(root / "images-restart", true);
-        invalid_images_preserve_action_receipt(root / "invalid-images");
         steering_during_tool(root / "interrupt-tool", true);
         steering_during_tool(root / "legacy-tool", false);
         steering_during_tool(root / "interrupt-tool-completed", true, true);
@@ -1677,7 +2641,13 @@ int main(int argc, char** argv) {
         steering_ignores_stale_pause(root / "pause-steering");
         fake_finish_cannot_complete(root / "fake-finish");
         failed_acceptance(root / "failed-acceptance");
+        acceptance_restart(root / "acceptance-restart");
+        acceptance_after_write(root / "project-retake",false);
+        acceptance_after_write(root / "sandbox-retake",true);
+        windows_acceptance_replay(root / "windows-acceptance", false);
+        windows_acceptance_replay(root / "windows-acceptance-unknown", true);
         named_file_delivery(root / "named-delivery");
+        named_file_delivery_rename_variants(root / "rename-variants");
         resumed_delivery(root / "resumed-delivery");
         partial_finish_evidence(root / "partial-finish");
         completion_modes_and_reasoning_receipts(root / "completion-modes");
@@ -1686,16 +2656,10 @@ int main(int argc, char** argv) {
         group_activity_waits_for_callback(root / "group-activity");
         observer_disconnect_does_not_cancel(root / "observer");
         queued_restart_requires_resume_and_start(root / "queued-restart");
-        bounded_context_and_segmented_events(root / "budgets-events");
 #ifdef _WIN32
         crash_recovery(root / "crash-after-result", false);
         crash_recovery(root / "crash-during-tool", true);
 #endif
-        private_conversation_snapshot(root / "private-conversation-export");
-        for (const auto* scenario : {"steer", "cancel", "failure", "overflow", "missing-old-provider", "large-output-cap"})
-            work_compaction_lifecycle(root / (std::string("work-compaction-") + scenario), scenario);
-        provider_context_telemetry(root / "chat-context-reported", true);
-        provider_context_telemetry(root / "chat-context-unknown", false);
         blueprint_routing_bind_and_execute(root / "blueprint-routing");
         // Discussion-phase read-only diagnostic probe & pre-execute WorkBlocked state
         {
@@ -1747,7 +2711,7 @@ int main(int argc, char** argv) {
             CHECK(settled_run.at("planPhase").as_string() == "waiting_workspace_switch");
             CHECK(settled_run.at("error").as_string().find("等待切换工位") != std::string::npos);
         }
-        std::cout << "runs tests passed (injected models/tools, private conversation export, repeatable completed builds, real worker threads and crash recovery)\n";
+        std::cout << "runs tests passed (injected models/tools, repeatable completed builds, real worker threads and crash recovery)\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "runs test failed: " << error.what() << '\n'; return 1;

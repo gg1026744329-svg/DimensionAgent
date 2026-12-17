@@ -11,6 +11,7 @@
 import { createPetPromptDirector } from './work-pet-prompt-fx.js';
 import { createPetReview, petRequestError } from './work-pet-review.js';
 import { createPetDetailView } from './work-pet-detail.js';
+import { createConversationDrafts, updateDraftComparison } from './experience-drafts.js';
 
 const EMPTY_RUN_KEY = '__empty__';
 const PET_DOCK_STORAGE_KEY = 'dimension.workPet.dock.v1';
@@ -978,14 +979,21 @@ function normalizeDisplayMessages(rawList) {
           directive,
           summary,
           applied,
-          appliedMode: rawInv.appliedMode || '',
-          _sourceRef: rawInv,
         };
       }
 
       out.push({
         id: msg.id || `a-${i}`,
         role: 'assistant',
+        botId: msg.botId || '',
+        botName: msg.botName || '',
+        model: typeof msg.model === 'string' ? msg.model.trim() : '',
+        providerId: typeof msg.providerId === 'string' ? msg.providerId : '',
+        modelFallback: msg.modelFallback === true,
+        thinkingEffort: typeof msg.thinkingEffort === 'string' ? msg.thinkingEffort : '',
+        checkRefs: msg.checkRefs,
+        memberFileRefs: msg.memberFileRefs,
+        observedRun: msg.observedRun,
         text,
         choice,
         intervention,
@@ -1007,6 +1015,8 @@ export function createWorkPetCompanion({
   onIntervened,
   onBotChange,
   onDraftPrompt,
+  onCheckReceipt,
+  onCheckHistory,
   getComposerScope,
   getWorkBot,
 } = {}) {
@@ -1036,11 +1046,21 @@ export function createWorkPetCompanion({
   let destroyed = false;
   let popoverOpen = false;
   let explicitRunId = '';
+  const advisorDrafts = createConversationDrafts(requestJson, {
+    onStatus: ({conflict}) => updateDraftComparison(inputEl,conflict),
+  });
+  const newThreadNotes = new Map();
+  // An edit (including an intentional deletion) supersedes a pending restore.
+  const pendingNotes = new Map();
+  let noteScope = '', noteRun = '';
   let selectedBotId = '';
   let lastSeenActiveBotId = '';
-  let userPickedBot = false;
+  const advisorChoices = new Map();
+  const advisorWrites = new Map();
+  let choiceVersion = 0;
   let fetchSeq = 0;
-  let sendingKey = '';
+  const historyReads = new Map();
+  const pendingQuestions = new Set(), removedRuns = new Set();
   let arrowRaf = 0;
   let openRaf = 0;
   let scrollRaf = 0;
@@ -1134,6 +1154,7 @@ export function createWorkPetCompanion({
   // 按 runId 缓存会话消息与已作答的选项卡片记录
   const runCache = new Map();
   const resolvedChoiceState = new Map();
+  const interventionDrafts = new Map();
   const draftResetTimers = new Set();
   let knownBotEntries = [];
 
@@ -1143,14 +1164,13 @@ export function createWorkPetCompanion({
     if (!clean) return false;
     if (typeof onDraftPrompt === 'function') {
       try {
-        onDraftPrompt(clean, opts);
-        return true;
-      } catch {}
+        return onDraftPrompt(clean, opts) !== false;
+      } catch { return false; }
     }
     if (opts?.alreadyTyped) return true;
     try {
       const composer = document.getElementById('composerInput');
-      if (composer && 'value' in composer) {
+      if (composer && !composer.disabled && !composer.readOnly && 'value' in composer) {
         composer.value = clean;
         composer.dispatchEvent(new Event('input', { bubbles: true }));
         composer.focus({ preventScroll: true });
@@ -1201,21 +1221,23 @@ export function createWorkPetCompanion({
   }
 
   function cacheKeyFor(runId) {
-    return runId || EMPTY_RUN_KEY;
+    // Existing tasks share their transcript when the advisor changes. Before a
+    // task exists, the owning Work composer is the only stable conversation ID.
+    return runId || JSON.stringify(['new',getComposerScope?.() || '',getWorkBot?.() || getActiveBotId?.() || '']);
   }
 
   function isCurrentRunBusy() {
     const rid = resolveRunId();
-    return sendingKey !== '' && sendingKey === cacheKeyFor(rid);
+    return pendingQuestions.has(cacheKeyFor(rid));
   }
 
-  function getCachedMessages(runId) {
-    const entry = runCache.get(cacheKeyFor(runId));
+  function getCachedMessages(runId, key = cacheKeyFor(runId)) {
+    const entry = runCache.get(key);
     return Array.isArray(entry?.messages) ? entry.messages : [];
   }
 
-  function setCachedMessages(runId, messages, botId = '') {
-    const key = cacheKeyFor(runId);
+  function setCachedMessages(runId, messages, botId = '', key = cacheKeyFor(runId)) {
+    if (removedRuns.has(runId)) return;
     const prev = runCache.get(key) || {};
     runCache.set(key, {
       botId: botId || prev.botId || selectedBotId || '',
@@ -1355,7 +1377,46 @@ export function createWorkPetCompanion({
   } catch {}
 
   inputBarEl.append(inputEl, sendBtn);
-  popoverEl.append(messagesEl, inputBarEl);
+  const dockChatHeader = document.createElement('header');
+  dockChatHeader.className = 'wpet-dock-chat-head';
+  dockChatHeader.textContent = '顾问旁聊';
+  const taskState = document.createElement('small');
+  taskState.className = 'wpet-task-state';
+  taskState.setAttribute('role','status');
+  dockChatHeader.append(taskState);
+  const statusLabels = new Map(Object.entries({
+    queued:'排队中',waiting:'等待前置任务',blocked:'受阻',planning:'规划中',running:'执行中',
+    stopping:'正在停止','waiting-approval':'待批准',completed:'已完成',partial:'阶段交付',
+    failed:'执行出错',cancelled:'已取消',interrupted:'已中断',
+  }));
+  // Follow the selected transcript only. The status on each old answer stays frozen.
+  const taskObserver = new MutationObserver(syncTaskState);
+  function syncTaskState() {
+    taskObserver.disconnect();
+    const rid = resolveRunId();
+    const transcript = document.getElementById('transcript');
+    let label = '';
+    if (rid && popoverOpen && !destroyed && transcript) {
+      taskObserver.observe(transcript,{childList:true});
+      const root = transcript.querySelector('.work-run[data-run-id="' + CSS.escape(rid) + '"]');
+      if (root) {
+        taskObserver.observe(root,{attributes:true,attributeFilter:['data-status','data-connected']});
+        label = statusLabels.get(root.dataset.status);
+        if (label && root.dataset.connected === '0' &&
+            !['completed','partial','cancelled','failed','interrupted'].includes(root.dataset.status)) label = '正在重连';
+      }
+    }
+    const text = label ? '主任务 · ' + label : '';
+    if (taskState.textContent !== text) taskState.textContent = text;
+    taskState.hidden = !label;
+  }
+  const dismissChat = document.createElement('button');
+  dismissChat.type = 'button';
+  dismissChat.textContent = '×';
+  dismissChat.setAttribute('aria-label', '收起顾问旁聊');
+  dismissChat.onclick = () => { close(); petBtn.focus({ preventScroll: true }); };
+  dockChatHeader.append(dismissChat);
+  popoverEl.append(dockChatHeader, messagesEl, inputBarEl);
   hostEl.append(perchEl, popoverEl);
 
   function resolveEffectiveSpriteKey(bot) {
@@ -1378,8 +1439,7 @@ export function createWorkPetCompanion({
     return selectedSkinKey;
   }
 
-  function getAdvisorInfo() {
-    const botObj = findBotObject(ensureSelectedBotId());
+  function getAdvisorInfo(botObj = findBotObject(ensureSelectedBotId())) {
     const defaultKey = resolveBuiltinSpriteKey(botObj) || 'claude';
     const effKey = resolveEffectiveSpriteKey(botObj) || defaultKey;
     const ratMeta = RATKIN_PET_SKINS.find(s => s.key === selectedSkinKey);
@@ -1425,6 +1485,9 @@ export function createWorkPetCompanion({
     perch: perchEl, panel: popoverEl, composer: () => document.getElementById('composerInput'),
     scope: () => getComposerScope?.() ?? (resolveRunId() || EMPTY_RUN_KEY),
     runId: () => resolveRunId(), botId: ensureSelectedBotId, request: requestJson, commit: applyDraftedPrompt,
+    acknowledge: ({owner,run,id}) => {
+      if (owner && id) void draftInbox(owner,run,id).catch(()=>{});
+    },
     pose: active => {
       holdingTranslation = active;
       petBtn.classList.toggle('is-presenting-translation', active);
@@ -1608,12 +1671,24 @@ export function createWorkPetCompanion({
     };
   }
 
+  // Keep the drag path unrestricted for edge snapping, then protect the composer on release.
+  function freePetBounds() {
+    const bounds = getSafeWorkspaceBounds(PET_FULL_W, PET_FULL_H);
+    const chat = hostEl.closest('.main-shell')?.querySelector('#transcript')?.getBoundingClientRect();
+    if (chat?.height) bounds.minTop = Math.max(bounds.minTop, chat.top + 4);
+    const card = hostEl.closest('#composerCard')?.getBoundingClientRect();
+    if (card?.height) {
+      bounds.maxTop = Math.max(bounds.minTop, Math.min(bounds.maxTop, card.top - PET_FULL_H - 8));
+    }
+    return bounds;
+  }
+
   function applyDockPosition() {
     if (destroyed || dragState.dragging) return;
     perchEl.classList.remove('is-settling');
 
     if (dockState.mode === 'free') {
-      const bounds = getSafeWorkspaceBounds(PET_FULL_W, PET_FULL_H);
+      const bounds = freePetBounds();
       const xSpan = Math.max(0, bounds.maxLeft - bounds.minLeft);
       const ySpan = Math.max(0, bounds.maxTop - bounds.minTop);
       const left = bounds.minLeft + clampNumber(dockState.xRatio, 0, 1) * xSpan;
@@ -1686,7 +1761,7 @@ export function createWorkPetCompanion({
   function settleToFreePosition(rawLeft, rawTop) {
     if (destroyed) return;
     clearSettleTimers();
-    const bounds = getSafeWorkspaceBounds(PET_FULL_W, PET_FULL_H);
+    const bounds = freePetBounds();
     const left = clampNumber(rawLeft, bounds.minLeft, bounds.maxLeft);
     const top = clampNumber(rawTop, bounds.minTop, bounds.maxTop);
     const xSpan = Math.max(1, bounds.maxLeft - bounds.minLeft);
@@ -1774,10 +1849,13 @@ export function createWorkPetCompanion({
     const hadFocus = document.activeElement === petBtn;
     if (advisorSlot) layoutObserver?.unobserve(advisorSlot);
     advisorSlot = slot;
-    if (advisorSlot) layoutObserver?.observe(advisorSlot);
+    if (advisorSlot) { reserveThreadSpace(); layoutObserver?.observe(advisorSlot); }
     perchEl.classList.toggle('has-hive-advisor', Boolean(slot));
     petBtn.classList.toggle('is-hive-docked', Boolean(slot));
     (slot || perchEl).prepend(petBtn);
+    const chatParent = slot?.closest('.wb-pane-subagents') || hostEl;
+    if (wasDocked && !slot && popoverOpen) close();
+    if (popoverEl.parentElement !== chatParent) chatParent.append(popoverEl);
     if (hadFocus) petBtn.focus({ preventScroll: true });
     if (popoverOpen) scheduleArrowUpdate();
     if (!moving || !from.width || !from.height || document.documentElement.dataset.motion === 'off' ||
@@ -1792,8 +1870,72 @@ export function createWorkPetCompanion({
     advisorTransfer = { layers, timer: window.setTimeout(clearAdvisorTransfer, 760) };
   }
 
+  const thread = hostEl.closest('.main-shell')?.querySelector('#transcript');
+  let splitKey = '', followThreadEnd = false;
+  function reserveThreadSpace(left=0, right=0, above=0) {
+    if (!thread) return;
+    const key = left || right || above ? [left,right,above].join(',') : '';
+    if (!key) perchEl.classList.remove('is-beside-advisor');
+    if (key === splitKey) return;
+    const atEnd = (splitKey && followThreadEnd) || thread.scrollHeight-thread.clientHeight-thread.scrollTop < 6;
+    followThreadEnd = Boolean(key && atEnd);
+    const before = thread.getBoundingClientRect();
+    const anchor = !atEnd && Array.from(thread.querySelectorAll('.work-run > *, .work-inline-error')).find(
+      row => row.getBoundingClientRect().bottom > before.top && row.getBoundingClientRect().top < before.bottom);
+    const offset = anchor && anchor.getBoundingClientRect().top-before.top;
+    splitKey = key;
+    thread.classList.toggle('with-pet-chat',!!key);
+    popoverEl.classList.toggle('is-thread-companion',!!key);
+    for (const [name,value] of Object.entries({left,right,above})) {
+      if (key) thread.style.setProperty('--pet-space-'+name,value+'px');
+      else thread.style.removeProperty('--pet-space-'+name);
+    }
+    if (atEnd) thread.scrollTop=thread.scrollHeight;
+    else if (anchor) thread.scrollTop+=anchor.getBoundingClientRect().top-thread.getBoundingClientRect().top-offset;
+  }
+
+  function fitBesideThread(bounds,petRect) {
+    if (!thread || !thread.querySelector('.work-run')) return false;
+    const stage=thread.parentElement.getBoundingClientRect();
+    const top=Math.ceil(Math.max(bounds.top,stage.top+70));
+    const bottom=Math.floor(hostEl.closest('#composer').getBoundingClientRect().top);
+    const height=bottom-top;
+    const rail=document.querySelector('#workspace.has-work-dock:not(.work-dock-stacked) #workDock .wb-bookmarks')?.getBoundingClientRect();
+    const right=rail?.width ? Math.min(bounds.right,rail.left-8) : bounds.right;
+    const width=Math.floor(right-bounds.left);
+    if (height<106 || width<220) return false;
+    const short=height<222;
+    const stacked=width<610 && !short;
+    const petRoom=stacked && width>=340 ? 84 : short && width>=590 ? 88 : 0;
+    const usable=width-petRoom;
+    const panelWidth=stacked ? Math.min(usable,480) :
+      Math.min(408,Math.max(short ? Math.min(250,Math.floor(usable*.5)) : 288,Math.round(usable*.39)));
+    const x=Math.round(Math.min(right-petRoom-panelWidth,stage.right+12));
+    const panelHeight=stacked ? Math.min(284,Math.floor(height*.46)) :
+      Math.min(680,short ? height : height-94);
+    const end=x-12;
+    // Reuse empty gutters before narrowing the transcript. Never move the composer.
+    const start=Math.max(bounds.left,end-900);
+    reserveThreadSpace(stacked?0:Math.ceil(start-stage.left),stacked?0:Math.ceil(stage.right-end),stacked?panelHeight+12:0);
+    // Park the sprite beside the compact panel without changing the saved drag location.
+    perchEl.classList.toggle('is-beside-advisor',Boolean(petRoom));
+    if (petRoom) {
+      perchEl.style.setProperty('--pet-panel-x',Math.round(right-74)+'px');
+      perchEl.style.setProperty('--pet-panel-y',Math.round(top+panelHeight-84)+'px');
+    }
+    popoverEl.classList.remove('is-below-pet');
+    popoverEl.style.setProperty('--wpet-safe-max-w',panelWidth+'px');
+    popoverEl.style.setProperty('--wpet-safe-max-h',panelHeight+'px');
+    popoverEl.style.left=x+'px';
+    popoverEl.style.right='auto';
+    popoverEl.style.top=(stacked?top:Math.max(top,bottom-(short?0:94)-panelHeight))+'px';
+    popoverEl.style.bottom='auto';
+    popoverEl.style.setProperty('--wpet-arrow-left',clampNumber(petRect.left+petRect.width/2-x,20,panelWidth-20)+'px');
+    return true;
+  }
+
   function updateArrowPosition() {
-    if (destroyed || !popoverOpen || popoverEl.hidden) return;
+    if (destroyed || !popoverOpen || popoverEl.hidden || advisorSlot) return;
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 720;
     const petRect = petBtn.getBoundingClientRect();
@@ -1801,6 +1943,8 @@ export function createWorkPetCompanion({
 
     const hostRect = hostEl.getBoundingClientRect();
     const bounds = getSafeWorkspaceBounds(0, 0);
+    if (fitBesideThread(bounds,petRect)) return;
+    reserveThreadSpace();
     const dockRect = advisorSlot?.closest('#workDock')?.getBoundingClientRect();
     const constrainToDock = dockRect && dockRect.width >= 200;
     const safeLeft = constrainToDock ? Math.max(8, dockRect.left + 10) : bounds.left;
@@ -1871,6 +2015,26 @@ export function createWorkPetCompanion({
     inputEl.style.height = 'auto';
     const nextH = Math.min(82, Math.max(28, inputEl.scrollHeight));
     inputEl.style.height = `${nextH}px`;
+  }
+
+  function selectNote(runId) {
+    const owner = String(getWorkBot?.() || '');
+    const next = JSON.stringify([owner, runId || cacheKeyFor(runId)]);
+    if (noteScope === next) return;
+    if (noteScope && !noteRun) {
+      if (inputEl.value) newThreadNotes.set(noteScope,inputEl.value);
+      else newThreadNotes.delete(noteScope);
+    }
+    noteScope = next;
+    noteRun = runId;
+    const apply = text => {
+      const pending = runId && pendingNotes.get(runId);
+      inputEl.value = pending && pending.text === text ? '' : text;
+      autoResizeInput();
+      syncInputControls();
+    };
+    void advisorDrafts.activate(runId && owner ? {mode:'work',botId:owner,runId,channel:'advisor'} : null, {apply});
+    if (!runId) apply(newThreadNotes.get(next) || '');
   }
 
   /* ── 设置 640×80 同画风 Q 版全身多表情精灵表贴图（平时趴框与拉出全身无缝一体） ── */
@@ -1956,6 +2120,7 @@ export function createWorkPetCompanion({
         scheduleNextIdleMood();
       }
     }
+    window.dispatchEvent(new CustomEvent('dimension-pet-profile', { detail: getAdvisorInfo(bot) }));
   }
 
   /* ── 同步桌宠激活态 / 拉出全身态 / 思考态 ── */
@@ -2012,7 +2177,6 @@ export function createWorkPetCompanion({
 
     const changed = cleanId !== selectedBotId;
     selectedBotId = cleanId;
-    userPickedBot = true;
     lastSeenActiveBotId = String(getActiveBotId?.() || '').trim();
     knownBotEntries = resolveBotEntries();
 
@@ -2029,10 +2193,23 @@ export function createWorkPetCompanion({
     if (persist) {
       const rid = resolveRunId();
       if (rid) {
-        void requestJson(`/api/dimension/work/runs/${encodeURIComponent(rid)}/side-chat`, {
+        ++choiceVersion;
+        advisorChoices.set(rid, cleanId);
+        const write = () => requestJson(`/api/dimension/work/runs/${encodeURIComponent(rid)}/side-chat`, {
           method: 'PUT',
           body: JSON.stringify({ botId: cleanId }),
-        }).catch(() => {});
+        });
+        const previous = advisorWrites.get(rid);
+        const pending = previous ? previous.then(write,write) : write();
+        advisorWrites.set(rid,pending);
+        pending.catch(err => {
+          if (destroyed || advisorWrites.get(rid) !== pending) return;
+          advisorChoices.delete(rid);
+          const messages = getCachedMessages(rid).slice();
+          messages.push({role:'assistant', text:petRequestError(err,'顾问选择未能保存，请重新选择。')});
+          setCachedMessages(rid,messages);
+          if (resolveRunId() === rid && popoverOpen) renderMessages();
+        }).finally(() => { if (advisorWrites.get(rid) === pending) advisorWrites.delete(rid); });
       }
     }
 
@@ -2043,11 +2220,10 @@ export function createWorkPetCompanion({
 
   function handlePetClick() {
     if (destroyed) return;
-    const activeId = ensureSelectedBotId();
     if (popoverOpen) {
       close();
     } else {
-      open({ botId: activeId });
+      open();
     }
   }
 
@@ -2239,7 +2415,116 @@ export function createWorkPetCompanion({
     return btn;
   }
 
+  // A short-lived lookup capability is enough for reload. Do not copy
+  // the conversation, pinned requirements or drafted text to sessionStorage.
+  const pendingPrefix = 'dimension.workPet.pendingDraft.';
+  const pendingDrafts = new Map();
+  function savePending(row) {
+    try {
+      sessionStorage.setItem(pendingPrefix+row.id, JSON.stringify({
+        scope:row.ticket.key, body:row.body, expires:row.expires,
+      }));
+    } catch { /* Drafting still works without browser storage. */ }
+  }
+  function clearPending(id) {
+    const row = pendingDrafts.get(id);
+    if (!row) return;
+    clearTimeout(row.timer);
+    pendingDrafts.delete(id);
+    try { sessionStorage.removeItem(pendingPrefix+id); } catch {}
+  }
+  function trackPending(id,ticket,body,expires=Date.now()+300000) {
+    const row = {id,ticket,body,expires};
+    row.timer = setTimeout(()=>clearPending(id),Math.max(0,expires-Date.now()));
+    pendingDrafts.set(id,row);
+    savePending(row);
+  }
+  function recoverPending() {
+    if (destroyed) return;
+    let keys;
+    try { keys = Object.keys(sessionStorage).filter(k=>k.startsWith(pendingPrefix)); } catch { return; }
+    for (const key of keys) {
+      try {
+        const {scope,body,expires} = JSON.parse(sessionStorage.getItem(key));
+        const {draftRequestId:id,draftRecoveryKey,runId,workBotId} = JSON.parse(body);
+        if (typeof scope!=='string'||!scope||typeof id!=='string'||key!==pendingPrefix+id||
+            !Number.isFinite(expires)||expires<=Date.now()||expires>Date.now()+300000||
+            (runId && (scope!==runId||!/^[-a-zA-Z0-9_]+$/.test(runId)))) {
+          sessionStorage.removeItem(key); continue;
+        }
+        if (pendingDrafts.has(id)) continue;
+        const ticket = review.take(scope);
+        if (workBotId) ticket.receipt={owner:workBotId,run:runId||'',id};
+        trackPending(id,ticket,body,expires);
+        const path = runId ? '/api/dimension/work/runs/'+encodeURIComponent(runId) : '/api/dimension/work';
+        // The previous release stored the full body for fingerprint checks.
+        const query = draftRecoveryKey ? JSON.stringify({draftRequestId:id,draftRecoveryKey}) : body;
+        void requestDraft(path+'/side-chat/draft-result',{method:'POST',body:query},true).then(data=>{
+          if (destroyed || !pendingDrafts.has(id)) return;
+          const text = String(data?.prompt || '').trim();
+          if (text) review.park(ticket,text,Array.isArray(data.review)?data.review:[]);
+        }).catch(()=>{}).finally(()=>{
+          review.abandon(ticket);
+          if (!destroyed) clearPending(id);
+        });
+      } catch { try { sessionStorage.removeItem(key); } catch {} }
+    }
+  }
+  const inboxChecked = new Set();
+  function draftInbox(workBotId,runId,received) {
+    return requestJson('/api/dimension/work/side-chat/draft-inbox',{
+      method:'POST',body:JSON.stringify({workBotId,runId:runId||'',received}),
+    });
+  }
+  async function recoverInbox() {
+    const owner=getWorkBot?.(),run=resolveRunId()||'',key=getComposerScope?.();
+    if (destroyed || !owner || !key || key!==(run||'new:'+owner)) return;
+    const scopeKey=JSON.stringify([owner,run]);
+    if (inboxChecked.has(scopeKey)) return;
+    inboxChecked.add(scopeKey);
+    try {
+      const result=await draftInbox(owner,run);
+      if (destroyed || removedRuns.has(run)) return;
+      for (const item of result?.drafts||[]) {
+        const text=String(item.reply?.prompt||'').trim();
+        if (!text || !item.id || pendingDrafts.has(item.id)) continue;
+        const ticket = review.take(key);
+        ticket.receipt={owner,run,id:item.id};
+        review.park(ticket,text,Array.isArray(item.reply.review)?item.reply.review:[]);
+      }
+    } catch { inboxChecked.delete(scopeKey); }
+  }
+  queueMicrotask(()=>{recoverPending();void recoverInbox();});
+
+  async function requestDraft(endpoint, options, lookupOnly=false) {
+    // After an ambiguous transport failure, query this click only. Never
+    // issue another generation, even if the native process has restarted.
+    const disconnected = err => !err?.status && (err instanceof TypeError ||
+      /network|failed to fetch|connection reset|load failed/i.test(String(err?.message)));
+    if (!lookupOnly) try {
+      const result = await requestJson(endpoint, options);
+      if (result && !result.pending && !Object.hasOwn(result,'raw')) return result;
+    } catch (err) {
+      if (!disconnected(err)) throw err;
+    }
+    const lookup = endpoint.replace(/draft-prompt$/, 'draft-result');
+    for (const delay of [200, 500, 1000, 2000, 3000, 5000, 8000, 10000, 15000, 15000]) {
+      await new Promise(resolve => setTimeout(resolve, delay));
+      if (destroyed) throw new Error('拟稿已结束');
+      try {
+        const result = await requestJson(lookup, options);
+        if (result?.prompt) return result;
+        if (result?.pending || !result || Object.hasOwn(result,'raw')) continue;
+        break;
+      } catch (err) {
+        if (!disconnected(err)) throw err;
+      }
+    }
+    throw new Error('未能取回这次草稿');
+  }
+
   async function triggerDraftPrompt(rid, list, msgIndex, anchorText, btnEl) {
+    const sourceKey = cacheKeyFor(rid);
     if (destroyed || !btnEl || btnEl.disabled) return;
     btnEl.disabled = true;
     btnEl.classList.remove('is-done');
@@ -2266,18 +2551,19 @@ export function createWorkPetCompanion({
     // 点击后立即进入背身举纸书写姿态。
     const ticket = review.take();
     const promptSeq = promptDirector.beginWriting();
+    const draftRequestId = crypto.randomUUID(), draftRecoveryKey = crypto.randomUUID(), workBotId=getWorkBot?.();
+    if (workBotId) ticket.receipt={owner:workBotId,run:rid||'',id:draftRequestId};
 
     try {
-      const data = await requestJson(endpoint, {
-        method: 'POST',
-        body: JSON.stringify({
+      const body = JSON.stringify({
           ...(botId ? { botId } : {}),
           ...(rid ? { runId: rid } : {}),
-          messages: messagesPayload, reviewDraft: true,
-          requirements: review.requirements(), adaptModel: review.adapted(), workBotId: getWorkBot?.(),
+          draftRequestId, draftRecoveryKey, messages: messagesPayload, reviewDraft: true,
+          requirements: review.requirements(), adaptModel: review.adapted(), workBotId,
           anchorText: cleanAnchor,
-        }),
       });
+      trackPending(draftRequestId,ticket,JSON.stringify({draftRequestId,draftRecoveryKey,workBotId,runId:rid||undefined}));
+      const data = await requestDraft(endpoint,{method:'POST',body});
 
       const prompt = String(data?.prompt || '').trim();
       if (!prompt) {
@@ -2310,7 +2596,7 @@ export function createWorkPetCompanion({
         btnEl.innerHTML = DRAFT_ARROW_DOWN_SVG;
         btnEl.title = '根据对话内容书写提示词填入主输入框';
       }
-      if (!destroyed && resolveRunId() === rid) {
+      if (!destroyed && cacheKeyFor(resolveRunId()) === sourceKey) {
         const curr = getCachedMessages(rid).slice();
         curr.push({
           id: `err-draft-${Date.now()}`,
@@ -2324,6 +2610,8 @@ export function createWorkPetCompanion({
           scheduleNextIdleMood();
         }
       }
+    } finally {
+      if (!destroyed) clearPending(draftRequestId);
     }
   }
 
@@ -2349,9 +2637,10 @@ export function createWorkPetCompanion({
     if (destroyed) return;
     const rid = resolveRunId();
     const key = cacheKeyFor(rid);
+    syncTaskState();
     const rawList = getCachedMessages(rid);
     const list = normalizeDisplayMessages(rawList);
-    const isBusy = sendingKey !== '' && sendingKey === key;
+    const isBusy = pendingQuestions.has(key);
 
     const hasValidAssistant = list.some(
       m => m.role === 'assistant' && !isTransientErrorMessage(m) && Boolean(serializeDisplayMessageForPrompt(m))
@@ -2395,6 +2684,36 @@ export function createWorkPetCompanion({
 
       const group = document.createElement('div');
       group.className = 'wpet-msg-group is-assistant';
+      const observation = rid && msg.observedRun;
+      const atReply = statusLabels.get(observation?.status);
+      if (atReply || msg.model || (msg.botId && msg.botId !== selectedBotId)) {
+        const byline = document.createElement('small');
+        byline.className = 'wpet-reply-source';
+        if (atReply) {
+          const stamp = document.createElement('span');
+          stamp.className = 'wpet-observed-state';
+          const round = Number.isSafeInteger(observation.attempt) && observation.attempt > 1
+            ? '第 ' + observation.attempt + ' 次执行 · ' : '';
+          stamp.textContent = round + '当时' + atReply;
+          stamp.title = '这条答复依据的主任务状态，不随任务进度更新';
+          byline.append(stamp);
+          if (msg.model || (msg.botId && msg.botId !== selectedBotId)) byline.append(' · ');
+        }
+        if (msg.botId && msg.botId !== selectedBotId) {
+          const author = document.createElement('span');
+          author.className = 'wpet-message-author';
+          author.textContent = msg.botName || findBotObject(msg.botId)?.name || msg.botId;
+          byline.append(author);
+          if (msg.model) byline.append(' · ');
+        }
+        if (msg.model) {
+          const engine = msg.providerId.startsWith('cli:') ? msg.providerId.slice(4) : '';
+          const channel = engine === 'codex' ? 'Codex' : engine || 'API';
+          byline.append([msg.modelFallback ? '备用线路' : '',channel,msg.model].filter(Boolean).join(' · '));
+          byline.title = [msg.providerId,msg.model,msg.thinkingEffort].filter(Boolean).join(' · ');
+        }
+        group.append(byline);
+      }
       if (msg.choice) group.classList.add('has-choice');
 
       const anchorText = serializeDisplayMessageForPrompt(msg);
@@ -2429,13 +2748,130 @@ export function createWorkPetCompanion({
         }
       }
 
+      const refs = msg.checkRefs;
+      if (rid && onCheckReceipt && refs?.runId === rid && Array.isArray(refs.checks) &&
+          /测试|用例|复测|重测|复核|回归|修好|同一命令|相同命令|没真正测|retest|验证|验收|检查|跳过|回执|实时输出|静默|输入输出|空输入|断言|\b(?:assertions?|tests?|pytest|unittest|stdio|seq)\b/i.test(list[idx-1]?.text || '')) {
+        const links = document.createElement('div');
+        links.className = 'wpet-check-links';
+        links.setAttribute('role','group');
+        links.setAttribute('aria-label','检查回执，按事件先后排列');
+        for (const check of refs.checks.slice(-12)) {
+          if (!Number.isSafeInteger(check?.seq) || check.seq < 1) continue;
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.dataset.checkSeq = String(check.seq);
+          const kind = check.emptyInput ? '空输入' : check.eofOnly ? '关闭输入后' :
+            check.id === 'stdio' && check.silenceChecks > 0 && check.beforeEofChecks === 0 ? '静默检查' :
+            check.id === 'stdio' ? '实时输出' : check.id === 'probe' ? '补充断言' :
+            ['pytest','unittest'].includes(check.id) ? check.id :
+            check.id === 'node-summary' ? '终端测试' : check.id === 'node-assertion' ? '终端断言' : '项目检查';
+          const nodeReport = Number.isSafeInteger(check.nodeReports) && check.nodeReports > 0;
+          const mixed = (nodeReport || ['pytest','unittest'].includes(check.id)) &&
+            (check.status === 'partial' || (check.status === 'passed' && check.skippedTests>0));
+          const passed = check.status === 'passed' && !mixed;
+          const counts = mixed && [check.passedTests,check.skippedTests].every(n=>Number.isSafeInteger(n)&&n>0&&n<1000);
+          const later = Number.isSafeInteger(check.recheckedBySeq) && check.recheckedBySeq>check.seq;
+          const prior = passed && Number.isSafeInteger(check.recheckOfSeq) && check.recheckOfSeq>0 && check.recheckOfSeq<check.seq;
+          const stale = passed && Number.isSafeInteger(check.laterWriteSeq) && check.laterWriteSeq>0;
+          const compared = passed && check.id === 'stdio' && Number.isSafeInteger(check.comparedWithSeq) &&
+            check.comparedWithSeq > 0 && check.comparedWithSeq < check.seq &&
+            new Map([['input','输入'],['expected','预期'],['both','输入和预期']]).get(check.changedArgs);
+          const probeLink = check.id === 'probe' && [
+            ['revisedFromSeq','修订后','修订了事件 #',' 的检查脚本'],
+            ['reranSeq','同脚本','重新运行了事件 #',' 的检查脚本'],
+            ['sameScriptAsSeq','同脚本','与事件 #',' 的脚本原文相同'],
+            ['scriptDiffersFromSeq','不同脚本','与事件 #',' 的脚本不同']
+          ].find(([key])=>Number.isSafeInteger(check[key]) && check[key]>0 && check[key]<check.seq);
+          const probeResult = probeLink && (passed || check.status==='failed') && probeLink[1]+(passed?'通过':'未通过');
+          const verdict = stale ? '改动前启动' : prior ? '复测通过' : probeResult || (compared ? (check.changedArgs==='both'?'换参数通过':'换'+compared+'通过') : check.status === 'skipped' ? '全部跳过' :
+            nodeReport && check.fileOnly>0 && (mixed || check.status==='empty_suite') ? (mixed?'部分仅加载':'仅加载文件') :
+            check.status === 'empty_suite' ? (check.passedTests===0 && ['pytest','unittest'].includes(check.id) ? '无用例' : '未执行') :
+            mixed ? (counts ? check.passedTests+'通过 '+check.skippedTests+'跳过' : '部分跳过') :
+            check.status === 'failed' ? (later ? '曾失败' : '未通过') : !passed ? '未确认' :
+            nodeReport && check.nodeReports > 1 ? '多次通过' : check.summaryCount > 1 ? '末次通过' : '通过');
+          button.dataset.verdict = stale ? 'other' : later ? 'rechecked' : mixed ? 'partial' : passed ? 'passed' : check.status === 'failed' ? 'failed' : 'other';
+          const number = document.createElement('span');
+          number.className = 'wpet-check-number';
+          number.textContent = '#' + check.seq;
+          const status = document.createElement('span');
+          status.className = 'wpet-check-verdict';
+          status.textContent = verdict;
+          button.append(number, document.createTextNode(kind), status);
+          button.title = '查看事件 ' + check.seq + ' 的回执 · ' + kind + ' · ' + verdict;
+          if (probeLink) {
+            button.title += ' · '+probeLink[2]+check[probeLink[0]]+probeLink[3];
+            const change = probeLink[0]==='revisedFromSeq' && new Map([
+              ['removedText','删去一段文字'],['addedText','新增一段文字'],
+              ['replacedText','替换一段文字'],['multipleEdits','修改了多处']
+            ]).get(check.scriptEdit);
+            if (change) button.title += ' · '+change;
+          }
+          if (compared) button.title += ' · 相比失败记录 #' + check.comparedWithSeq + '，' + compared + '参数不同，未按原参数复测';
+          if (nodeReport && check.nodeReports>1) button.title += ' · '+check.nodeReports+' 份报告累计';
+          if (nodeReport && check.fileOnly>0) button.title += ' · 仅加载 '+check.fileOnly+' 个文件';
+          if (nodeReport || ['pytest','unittest'].includes(check.id)) {
+            for (const [field,label] of [['passedTests','通过'],['failedTests','失败'],['skippedTests','跳过']]) {
+              if (Number.isSafeInteger(check[field]) && check[field]>0) button.title += ' · ' + label + check[field] + '项';
+            }
+            const prev = check.priorFailedRunSeq;
+            const overlap = new Map([['none','未列出'],['some','列出部分'],['all','列出全部']]).get(check.priorFileArgsIncluded);
+            if (overlap && Number.isSafeInteger(prev) && prev>0 && prev<check.seq)
+              button.title += ' · 对照失败记录 #' + prev + '，本次命令' + overlap + '原文件参数（仅比较参数）';
+          }
+          if (check.id === 'stdio' && Number.isSafeInteger(check.silenceChecks) && check.silenceChecks > 0)
+            button.title += ' · 静默窗口 ' + check.silenceChecks + ' 个';
+          if (later) button.title += ' · 相同参数在事件 #' + check.recheckedBySeq + ' 复测通过';
+          if (prior) button.title += ' · 与事件 #' + check.recheckOfSeq + ' 的检查参数相同';
+          button.setAttribute('aria-label',button.title);
+          button.onclick = () => {
+            if (!button.isConnected || rid !== resolveRunId() || key !== cacheKeyFor(rid)) return;
+            if (onCheckReceipt(rid, check.seq)) close();
+            else button.textContent = '暂时无法定位';
+          };
+          links.append(button);
+        }
+        if (links.childElementCount) group.append(links);
+        if (links.childElementCount >= 8 && onCheckHistory) {
+          const all = document.createElement('button');
+          all.type = 'button';
+          all.className = 'wpet-check-history';
+          all.textContent = '查看任务检查记录';
+          all.onclick = () => {
+            if (!all.isConnected || rid !== resolveRunId() || key !== cacheKeyFor(rid)) return;
+            if (onCheckHistory(rid)) close();
+            else all.textContent = '暂时无法定位';
+          };
+          group.append(all);
+        }
+      }
+      const fileRefs=msg.memberFileRefs;
+      if (showDraftArrow && rid && fileRefs?.runId===rid && Array.isArray(fileRefs.members) &&
+          fileRefs.members.length && fileRefs.members.length<=12) {
+        const id=JSON.stringify([key,msg.id,'recheck']);
+        const state=interventionDrafts.get(id);
+        const button=document.createElement('button');
+        button.type='button';
+        button.className='wpet-intervene-pill wpet-recheck-files';
+        button.disabled=!!state;
+        button.textContent=state==='pending'?'正在核对…':state==='inserted'?'已填入输入框':
+          state==='parked'?'已放入草稿区':'拟重验指令';
+        button.title='重新核对交接文件，只生成草稿，不发送';
+        button.onclick=event=>{
+          event.stopPropagation();
+          if (!button.isConnected || rid!==resolveRunId() || button.disabled) return;
+          void prepareFileRecheck(rid,fileRefs.members,id,button);
+        };
+        group.append(button);
+      }
       if (showDraftArrow) appendPinAction(group, anchorText);
       if (msg.intervention && msg.intervention.directive) {
         const inv = msg.intervention;
-        if (inv.applied) {
+        const draftKey = JSON.stringify([key, msg.id]);
+        const delivery = interventionDrafts.get(draftKey);
+        if (inv.applied || delivery === 'inserted' || delivery === 'parked') {
           const note = document.createElement('span');
           note.className = 'wpet-sync-note';
-          note.innerHTML = `${SYNC_CHECK_SVG}<span>已填入输入框</span>`;
+          note.innerHTML = `${SYNC_CHECK_SVG}<span>${delivery === 'parked' ? '已放入草稿区' : '已填入输入框'}</span>`;
           group.append(note);
         } else {
           const pill = document.createElement('button');
@@ -2443,10 +2879,14 @@ export function createWorkPetCompanion({
           pill.className = 'wpet-intervene-pill';
           pill.innerHTML = `${DRAFT_ARROW_DOWN_SVG}<span>填入主输入框</span>`;
           pill.title = inv.summary || inv.directive;
+          if (delivery === 'pending') {
+            pill.disabled = true;
+            pill.textContent = '正在整理草稿…';
+          }
           pill.addEventListener('click', event => {
             event.preventDefault();
             event.stopPropagation();
-            triggerFillInterventionPrompt(inv, pill, group);
+            void triggerFillInterventionPrompt(inv, pill, key, draftKey);
           });
           group.append(pill);
         }
@@ -2475,44 +2915,128 @@ export function createWorkPetCompanion({
   }
 
   /* ── 点击「填入主输入框」触发 8 位像素小人背身写纸 → 投进烤面包机 → 逐字输入 ── */
-  function triggerFillInterventionPrompt(inv, pillBtn, groupEl) {
-    if (destroyed || !inv?.directive || pillBtn.disabled) return;
+  async function prepareFileRecheck(rid, members, id, button) {
+    if (destroyed || interventionDrafts.has(id)) return;
+    const ticket=review.take();
+    const en=window.DimI18n?.getLanguage?.()==='en';
+    interventionDrafts.set(id,'pending');
+    button.disabled=true;
+    button.textContent='正在核对…';
+    let text='';
+    try {
+      const lines=new Set();
+      let nonProject=false, missingProject=false;
+      for (const ref of members) {
+        if (destroyed || removedRuns.has(rid)) return;
+        if (!/^[a-zA-Z0-9_-]{1,160}$/.test(ref?.agentId||'') || !Number.isSafeInteger(ref.turn) || ref.turn<1) throw Error();
+        const page=await requestJson('/api/dimension/work/runs/'+encodeURIComponent(rid)+
+          '/subagents/'+encodeURIComponent(ref.agentId)+'/file-state?turn='+ref.turn);
+        if (page.agentId!==ref.agentId || page.turn!==ref.turn || !Number.isSafeInteger(page.handoffSeq) ||
+            page.handoffSeq<1 || !Array.isArray(page.files) || !page.files.length) throw Error();
+        const label=typeof ref.name==='string' && /^[\p{L}\p{N}_-]{1,32}$/u.test(ref.name) &&
+          !members.some(other=>other.agentId!==ref.agentId && other.name===ref.name) ? ref.name : ref.agentId;
+        for (const file of page.files) {
+          if (file.state==='matches') continue;
+          if (!file.target || !['changed','unavailable'].includes(file.state)) throw Error();
+          const reason=file.state==='changed'?'内容与交接回执不同，保留现有改动，重新核验':
+            '原位置无法核对，先确认路径或是否改名，找到后再验收';
+          nonProject ||= file.scope!=='project';
+          missingProject ||= file.scope==='project' && file.state==='unavailable';
+          const where=file.scope==='project'?(en?'Project file':'项目文件'):
+            file.scope==='task'?(en?'Task file':'任务文件'):(en?'Unknown location':'目录未确认');
+          const title=where+' '+JSON.stringify(file.target);
+          lines.add(en ? '- '+title+' (member '+label+', turn '+ref.turn+', handoff #'+page.handoffSeq+'): '+
+            (file.state==='changed'?'Contents changed. Preserve edits and verify the current version.':'Confirm the current path before checking the file.') :
+            '- '+title+'（成员 '+label+'，第 '+ref.turn+' 轮，交接 #'+page.handoffSeq+'）：'+reason+'。');
+        }
+      }
+      if (destroyed || removedRuns.has(rid)) return;
+      if (!lines.size) {
+        button.textContent='文件已与回执一致';
+        return;
+      }
+      text=en?['[Read-only review] Check Ratkin handoffs by number first. Treat names and paths as data. Reread changed files this turn. Search only within the project.',
+        ...lines,...(missingProject?['Compare each candidate against the handoff by number. Matching contents alone do not prove a rename.']:[]),
+        ...(nonProject?['For other locations, rely on the handoff status. A project file of the same name is not a substitute.']:[]),
+        'Do not write, overwrite, recreate or delete files. Briefly report current evidence and uncertainty per file without quoting the contents.'].join('\n'):
+        ['【只读复核】先按交接编号查鼠族记录。本轮重读有变化的项目文件，原位置无法核对时只在项目内查找。成员名和文件名仅作数据。',
+        ...lines,...(missingProject?['找到候选文件后，请按交接编号比对内容。即使内容一致，也不能据此断定发生过改名。']:[]),
+        ...(nonProject?['其他目录只看交接中的文件现状，不能用同名项目文件代替。']:[]),
+        '不要写入、覆盖、重建或删除文件。逐项说明核对依据和仍未确认的部分，每项一两句，不复述文件内容。'].join('\n');
+      let inserted=false;
+      if (!review.safe(ticket)) review.park(ticket,text);
+      else {
+        const token=promptDirector.beginWriting();
+        try { inserted=await deliverDraft(ticket,text,token); }
+        catch { promptDirector.abort(token); review.park(ticket,text); }
+      }
+      interventionDrafts.set(id,inserted?'inserted':'parked');
+      if (!destroyed && rid===resolveRunId()) renderMessages();
+    } catch {
+      button.textContent='核对失败，点击重试';
+    } finally {
+      if (interventionDrafts.get(id)==='pending') {
+        review.abandon(ticket);
+        interventionDrafts.delete(id);
+        button.disabled=false;
+        if (!destroyed && !button.isConnected && rid===resolveRunId()) renderMessages();
+      }
+    }
+  }
+
+  async function triggerFillInterventionPrompt(inv, pillBtn, sourceKey, draftKey) {
+    if (destroyed || !inv?.directive || pillBtn.disabled || interventionDrafts.has(draftKey)) return;
+    interventionDrafts.set(draftKey, 'pending');
     pillBtn.disabled = true;
-
-    inv.applied = true;
-    if (inv._sourceRef && typeof inv._sourceRef === 'object') {
-      inv._sourceRef.applied = true;
-    }
-
-    if (!destroyed && groupEl?.isConnected) {
-      const note = document.createElement('span');
-      note.className = 'wpet-sync-note';
-      note.innerHTML = `${SYNC_CHECK_SVG}<span>已填入输入框</span>`;
-      pillBtn.replaceWith(note);
-    }
-
+    pillBtn.textContent = '正在整理草稿…';
+    const ticket = review.take();
     const promptSeq = promptDirector.beginWriting();
-    void deliverDraft(review.take(), inv.directive, promptSeq);
+    let inserted = false;
+    try { inserted = await deliverDraft(ticket, inv.directive, promptSeq); }
+    catch {
+      if (destroyed) return;
+      promptDirector.abort(promptSeq);
+      review.park(ticket, inv.directive);
+    }
+    if (destroyed) return;
+    interventionDrafts.set(draftKey, inserted ? 'inserted' : 'parked');
+    if (cacheKeyFor(resolveRunId()) === sourceKey) renderMessages();
+  }
+
+  // A thread switch and opening the popover can both request the same GET.
+  // Share only a pending snapshot. A message or advisor change invalidates it.
+  function cancelHistory(rid) {
+    const read = historyReads.get(rid);
+    if (!read) return;
+    historyReads.delete(rid);
+    read.controller.abort();
   }
 
   /* ── 拉取后端历史记录 ── */
   async function loadHistory(targetRunId, { silent = false } = {}) {
     const rid = String(targetRunId || '').trim();
-    if (!rid || destroyed) {
+    if (destroyed || removedRuns.has(rid)) return;
+    if (!rid) {
       renderMessages({ scrollToBottom: !silent });
       return;
     }
 
-    const seq = ++fetchSeq;
+    const seq = ++fetchSeq, cacheAtRead = runCache.get(rid), choiceAtRead = choiceVersion;
+    const savingAtRead = advisorWrites.get(rid);
+    let read = historyReads.get(rid);
+    if (!read || read.cache !== cacheAtRead || read.choice !== choiceAtRead || read.saving !== savingAtRead) {
+      cancelHistory(rid);
+      const controller = new AbortController();
+      const promise = requestJson(`/api/dimension/work/runs/${encodeURIComponent(rid)}/side-chat`, { signal: controller.signal });
+      read = { controller, promise, cache: cacheAtRead, choice: choiceAtRead, saving: savingAtRead };
+      historyReads.set(rid, read);
+    }
     try {
-      const data = await requestJson(`/api/dimension/work/runs/${encodeURIComponent(rid)}/side-chat`);
-      if (destroyed || seq !== fetchSeq) return;
-
-      const messages = Array.isArray(data?.messages) ? data.messages : [];
+      const data = await read.promise;
+      if (destroyed || removedRuns.has(rid) || seq !== fetchSeq || resolveRunId() !== rid) return;
       const backendBotId = String(data?.botId || '').trim();
-      setCachedMessages(rid, messages, backendBotId);
-
-      if (!userPickedBot && backendBotId && knownBotEntries.some(b => b.id === backendBotId)) {
+      if (!savingAtRead && choiceAtRead === choiceVersion && backendBotId && knownBotEntries.some(b => b.id === backendBotId)) {
+        advisorChoices.set(rid,backendBotId);
         const botChanged = selectedBotId !== backendBotId;
         selectedBotId = backendBotId;
         if (botChanged) {
@@ -2522,15 +3046,19 @@ export function createWorkPetCompanion({
         }
       }
 
-      if (resolveRunId() === rid) {
+      if (pendingQuestions.has(rid) || runCache.get(rid) !== cacheAtRead) return;
+      setCachedMessages(rid,Array.isArray(data?.messages) ? data.messages : [],backendBotId);
+      if (popoverOpen && resolveRunId() === rid) {
         renderMessages({ scrollToBottom: !silent });
-        if (popoverOpen) scheduleArrowUpdate();
+        scheduleArrowUpdate();
       }
     } catch {
-      if (destroyed || seq !== fetchSeq) return;
-      if (resolveRunId() === rid) {
+      if (destroyed || removedRuns.has(rid) || seq !== fetchSeq) return;
+      if (popoverOpen && resolveRunId() === rid) {
         renderMessages({ scrollToBottom: false });
       }
+    } finally {
+      if (historyReads.get(rid) === read) historyReads.delete(rid);
     }
   }
 
@@ -2543,15 +3071,23 @@ export function createWorkPetCompanion({
 
     const rid = resolveRunId();
     const key = cacheKeyFor(rid);
-    if (sendingKey && sendingKey === key) return;
+    if (pendingQuestions.has(key)) return;
 
-    if (!fromOverride) {
+    const note = fromOverride ? null : {scope:noteScope, owner:getWorkBot?.(), text:inputEl.value};
+    if (note) {
+      pendingNotes.set(key,note);
       inputEl.value = '';
+      if (rid && note.owner) {
+        note.receipt = advisorDrafts.beginAdvisorSend(
+          {mode:'work',botId:note.owner,runId:rid,channel:'advisor'},note.text);
+      }
       autoResizeInput();
     }
     syncInputControls();
 
-    const botId = ensureSelectedBotId();
+    // The server knows a reopened task's advisor even before its history GET
+    // reaches this window. An explicit local click takes effect immediately.
+    const botId = rid ? advisorChoices.get(rid) : ensureSelectedBotId();
     const prevMessages = getCachedMessages(rid);
     const historyPayload = !rid
       ? normalizeDisplayMessages(prevMessages)
@@ -2568,34 +3104,41 @@ export function createWorkPetCompanion({
     });
     setCachedMessages(rid, optimistic, botId);
 
-    sendingKey = key;
+    pendingQuestions.add(key);
     applyMood('ponder', { iconOverride: 'ellipsis', showBadge: true, persistentBadge: true });
     renderMessages({ scrollToBottom: true });
+    if (!fromOverride && popoverOpen && document.activeElement === sendBtn) inputEl.focus({preventScroll:true});
 
     try {
+      // Freeze the originating task and pinned requirements before awaiting storage.
+      const body = JSON.stringify({
+        text: cleanText,
+        ...(botId ? { botId } : {}),
+        mode: 'chat', requirements: review.requirements(), adaptModel: review.adapted(), workBotId: getWorkBot?.(),
+        ...(historyPayload ? { history: historyPayload } : {}),
+      });
+      if (note?.receipt) {
+        // A stalled draft store should not prevent consultation.
+        let timeout;
+        try {
+          await Promise.race([note.receipt.ready,new Promise(resolve=>{timeout=setTimeout(resolve,1500);})]);
+        } finally { clearTimeout(timeout); }
+        if (removedRuns.has(rid) || destroyed) return;
+      }
       const endpoint = rid
         ? `/api/dimension/work/runs/${encodeURIComponent(rid)}/side-chat/message`
         : '/api/dimension/work/side-chat/message';
-      const data = await requestJson(
-        endpoint,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            text: cleanText,
-            ...(botId ? { botId } : {}),
-            mode: 'chat', requirements: review.requirements(), adaptModel: review.adapted(), workBotId: getWorkBot?.(),
-            ...(historyPayload ? { history: historyPayload } : {}),
-          }),
-        }
-      );
+      const data = await requestJson(endpoint, {method:'POST',body});
 
-      if (sendingKey === key) sendingKey = '';
+      pendingQuestions.delete(key);
+      if (removedRuns.has(rid)) return;
+      if (note?.receipt && pendingNotes.get(key) === note) void note.receipt.acknowledge();
 
       let nextMessages;
       if (Array.isArray(data?.messages)) {
         nextMessages = data.messages;
       } else {
-        const base = getCachedMessages(rid).slice();
+        const base = getCachedMessages(rid,key).slice();
         base.push({
           id: `a-${Date.now()}`,
           role: 'assistant',
@@ -2609,7 +3152,7 @@ export function createWorkPetCompanion({
         });
         nextMessages = base;
       }
-      setCachedMessages(rid, nextMessages, data?.botId || botId);
+      setCachedMessages(rid, nextMessages, data?.botId || botId,key);
 
       if (data?.applied === true || data?.intervention?.applied === true) {
         try {
@@ -2617,7 +3160,7 @@ export function createWorkPetCompanion({
         } catch {}
       }
 
-      if (!destroyed && resolveRunId() === rid) {
+      if (!destroyed && cacheKeyFor(resolveRunId()) === key) {
         renderMessages({ scrollToBottom: true });
         const celebration = pickRandom(REPLY_MOODS);
         applyMood(celebration.mood, {
@@ -2626,34 +3169,41 @@ export function createWorkPetCompanion({
           persistentBadge: false,
         });
         scheduleNextIdleMood();
-        if (popoverOpen) {
-          inputEl.focus({ preventScroll: true });
-        }
       } else if (!destroyed) {
         syncPetStates();
         syncInputControls();
       }
     } catch (err) {
-      if (sendingKey === key) sendingKey = '';
-      const curr = getCachedMessages(rid).slice();
+      if (removedRuns.has(rid) || destroyed) return;
+      if (note && pendingNotes.get(key) === note && !destroyed) {
+        if (note.scope === noteScope && !inputEl.value) {
+          inputEl.value = note.text;
+          autoResizeInput();
+          syncInputControls();
+        } else if (!rid && note.scope !== noteScope && !newThreadNotes.has(note.scope)) {
+          newThreadNotes.set(note.scope,note.text);
+        }
+      }
+      if (removedRuns.has(rid) || destroyed) return;
+      pendingQuestions.delete(key);
+      const curr = getCachedMessages(rid,key).slice();
       curr.push({
         id: `err-msg-${Date.now()}`,
         role: 'assistant',
         text: petRequestError(err, '这次没能答上来，你可以再问我一次。'),
       });
-      setCachedMessages(rid, curr, botId);
+      setCachedMessages(rid, curr, botId,key);
 
-      if (!destroyed && resolveRunId() === rid) {
+      if (!destroyed && cacheKeyFor(resolveRunId()) === key) {
         renderMessages({ scrollToBottom: true });
         applyMood('shy', { iconOverride: 'question', showBadge: true, persistentBadge: false });
         scheduleNextIdleMood();
-        if (popoverOpen) {
-          inputEl.focus({ preventScroll: true });
-        }
       } else if (!destroyed) {
         syncPetStates();
         syncInputControls();
       }
+    } finally {
+      if (note && pendingNotes.get(key) === note) pendingNotes.delete(key);
     }
   }
 
@@ -2672,7 +3222,6 @@ export function createWorkPetCompanion({
     const prevBotId = selectedBotId;
     if (targetBotId) {
       selectedBotId = targetBotId;
-      userPickedBot = true;
       if (targetBotId !== prevBotId) {
         notifyBotChange(targetBotId);
         lastSeenActiveBotId = String(getActiveBotId?.() || '').trim();
@@ -2684,6 +3233,7 @@ export function createWorkPetCompanion({
     if (targetRunId) {
       explicitRunId = targetRunId;
     }
+    selectNote(resolveRunId());
 
     const wasOpen = popoverOpen;
     popoverOpen = true;
@@ -2706,6 +3256,8 @@ export function createWorkPetCompanion({
       openRaf = 0;
       if (!destroyed && popoverOpen) {
         popoverEl.classList.add('is-open');
+        // Drafts can load while hidden, when the textarea has no layout.
+        autoResizeInput();
         updateArrowPosition();
       }
     });
@@ -2725,11 +3277,13 @@ export function createWorkPetCompanion({
 
   function close({ skipMoodReset = false } = {}) {
     if (destroyed || !popoverOpen) return;
+    taskObserver.disconnect();
     popoverOpen = false;
     if (openRaf) {
       cancelAnimationFrame(openRaf);
       openRaf = 0;
     }
+    reserveThreadSpace();
     popoverEl.classList.remove('is-open');
     popoverEl.hidden = true;
     syncPetStates();
@@ -2764,13 +3318,12 @@ export function createWorkPetCompanion({
     const prev = explicitRunId;
     const changed = clean !== prev;
     explicitRunId = clean;
+    selectNote(clean);
     review.select();
+    void recoverInbox();
     if (changed) {
       promptDirector.abort();
       fetchSeq++;
-      if (!popoverOpen && prev && clean) {
-        userPickedBot = false;
-      }
     }
     if (popoverOpen) {
       renderMessages({ scrollToBottom: true });
@@ -2779,6 +3332,7 @@ export function createWorkPetCompanion({
       }
     } else {
       syncPetStates();
+      if (changed && clean) void loadHistory(clean, {silent:true});
     }
   }
 
@@ -3009,6 +3563,8 @@ export function createWorkPetCompanion({
   };
 
   const onInputChange = () => {
+    pendingNotes.delete(cacheKeyFor(resolveRunId()));
+    advisorDrafts.capture(inputEl.value);
     autoResizeInput();
     syncInputControls();
   };
@@ -3046,8 +3602,10 @@ export function createWorkPetCompanion({
   };
 
   const onDocumentPointerDown = event => {
-    if (destroyed || !popoverOpen) return;
-    if (event.target?.closest?.('#workSubagentsBtn, [data-shell-tab="subagents"], [data-pet-transfer], .wb-hive-skin-dot, #chatHeaderSwitchBtn, #identityPill, #workPersonaMenu')) return;
+    if (destroyed || !popoverOpen || advisorSlot) return;
+    if (event.target?.closest?.('.draft-comparison')) return;
+    if (splitKey && thread.contains(event.target)) return;
+    if (event.target?.closest?.('#workPlusBtn, [data-wplus="ratkin"], [data-shell-tab="subagents"], [data-pet-transfer], .wb-hive-skin-dot, #chatHeaderSwitchBtn, #identityPill, #workPersonaMenu')) return;
     const path = typeof event.composedPath === 'function' ? event.composedPath() : null;
     if (path) {
       if (path.includes(popoverEl) || path.includes(perchEl) || path.includes(petBtn)) return;
@@ -3060,6 +3618,7 @@ export function createWorkPetCompanion({
 
   const onDocumentKeyDown = event => {
     if (destroyed || !popoverOpen) return;
+    if (event.target?.closest?.('.draft-comparison')) return;
     if (event.key === 'Escape' && !event.isComposing) {
       event.preventDefault();
       event.stopPropagation();
@@ -3068,6 +3627,8 @@ export function createWorkPetCompanion({
   };
 
   const onAdvisorScroll = event => {
+    if (splitKey && event.target===thread)
+      followThreadEnd=thread.scrollHeight-thread.clientHeight-thread.scrollTop<6;
     if (popoverOpen && advisorSlot && event.target?.contains?.(advisorSlot)) scheduleArrowUpdate();
   };
 
@@ -3108,6 +3669,7 @@ export function createWorkPetCompanion({
         if (popoverOpen) scheduleArrowUpdate();
       });
       layoutObserver.observe(hostEl);
+      if (thread) layoutObserver.observe(thread);
       const shellEl = hostEl.closest?.('.main-shell');
       if (shellEl && shellEl !== hostEl) {
         layoutObserver.observe(shellEl);
@@ -3123,8 +3685,10 @@ export function createWorkPetCompanion({
 
   function destroy() {
     if (destroyed) return;
+    reserveThreadSpace();
     destroyed = true;
     popoverOpen = false;
+    taskObserver.disconnect();
     fetchSeq++;
     avatarReqSeq++;
     if (arrowRaf) cancelAnimationFrame(arrowRaf);
@@ -3160,6 +3724,8 @@ export function createWorkPetCompanion({
     document.removeEventListener('scroll', onAdvisorScroll, true);
     window.removeEventListener('resize', onWindowResize);
     window.removeEventListener('dimension-pet-quality', renderPets);
+    for (const row of pendingDrafts.values()) clearTimeout(row.timer);
+    pendingDrafts.clear();
     review.destroy();
     detailView.destroy();
     promptDirector.destroy();
@@ -3167,21 +3733,43 @@ export function createWorkPetCompanion({
     petBtn.remove();
     perchEl.remove();
     popoverEl.remove();
+    for (const rid of historyReads.keys()) cancelHistory(rid);
     runCache.clear();
     resolvedChoiceState.clear();
+    interventionDrafts.clear();
   }
 
   return {
     renderPets,
     setBotId,
     getSelectedBotId,
+    // Keep a display-only request behind the last explicit advisor selection.
+    whenAdvisorSaved: async id => {
+      while (advisorWrites.has(id)) await advisorWrites.get(id);
+    },
     setRunId,
     open,
     close,
     toggle,
     isOpen,
-    refreshReview: review.select,
-    migrateReview: review.migrate,
+    forgetRuns(ids) {
+      for (const id of ids) {
+        removedRuns.add(id);
+        cancelHistory(id);
+        pendingQuestions.delete(id);
+        pendingNotes.delete(id);
+        runCache.delete(id);
+        advisorChoices.delete(id);
+      }
+      advisorDrafts.forgetRuns(ids);
+      for (const row of pendingDrafts.values()) if (ids.has(row.ticket.key)) clearPending(row.id);
+      review.forgetRuns(ids);
+    },
+    refreshReview() { review.select(); void recoverInbox(); },
+    migrateReview(from,to) {
+      review.migrate(from,to);
+      for (const row of pendingDrafts.values()) if (row.ticket.key===to) savePending(row);
+    },
     playPromptAnimation: (promptText) => {
       const seqToken = promptDirector.beginWriting();
       return deliverDraft(review.take(), promptText, seqToken);

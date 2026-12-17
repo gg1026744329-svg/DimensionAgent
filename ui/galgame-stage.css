@@ -617,7 +617,7 @@
   display: none !important;
 }
 .gal-drawer-head {
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 700;
   color: #6b5e54;
   display: flex;
@@ -631,7 +631,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: var(--fs-13);
 }
 .gal-drawer-btn {
   width: 100%;
@@ -640,7 +640,7 @@
   border: 1px solid rgba(170, 152, 136, 0.38);
   background: rgba(255, 255, 255, 0.78);
   color: #463d38;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
   cursor: pointer;
   display: inline-flex;
@@ -851,7 +851,7 @@
   border-radius: 3px 0 0 3px;
 }
 .gal-speaker-name {
-  font-size: 20px;
+  font-size: var(--fs-20);
   font-weight: 800;
   line-height: 1.32;
   color: #ffffff;
@@ -864,7 +864,7 @@
      0 2px 6px rgba(56, 38, 28, 0.55);
 }
 .gal-speaker-mood {
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 600;
   line-height: 1.35;
   flex-shrink: 0;
@@ -929,7 +929,7 @@
   color: #f8f5ff;
   padding: 10px 12px;
   border-radius: 8px;
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 400;
   text-shadow: none;
   overflow-x: auto;
@@ -975,7 +975,7 @@
   border: 1px solid rgba(255, 244, 224, 0.55);
   background: rgba(42, 32, 28, 0.66);
   color: #fff6ea;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   font-weight: 600;
   box-shadow: 0 2px 8px rgba(24, 16, 12, 0.28);
 }
@@ -1007,7 +1007,7 @@
   border-radius: 50%;
   background: rgba(255, 246, 236, 0.22);
   color: #fff8ee;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 1;
   display: inline-flex;
   align-items: center;
@@ -1086,7 +1086,7 @@
   border: 1px solid rgba(112, 82, 58, 0.45);
   background: linear-gradient(180deg, rgba(255, 250, 242, 0.94) 0%, rgba(238, 222, 198, 0.94) 100%);
   color: #543b27;
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   font-weight: 700;
   display: inline-flex;
   align-items: center;
@@ -1120,7 +1120,7 @@
   display: none !important;
 }
 .gal-next-label {
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   font-weight: 700;
   color: #fff5e2;
   text-shadow: 0 1px 3px rgba(32, 20, 14, 0.85);
@@ -1222,7 +1222,7 @@
   border: none;
   background: transparent;
   color: #3d3632;
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   font-weight: 700;
   letter-spacing: 0.03em;
   cursor: pointer;
@@ -1286,7 +1286,7 @@
   display: none !important;
 }
 .gal-popover-title {
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 700;
   color: #6b5a4e;
   margin-bottom: 10px;
@@ -1329,7 +1329,7 @@
   right: 0;
   bottom: 0;
   padding: 3px 6px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 600;
   color: #fff;
   background: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(28, 22, 18, 0.78) 100%);
@@ -1343,7 +1343,7 @@
   border: 1px dashed rgba(168, 134, 108, 0.65);
   background: rgba(242, 228, 212, 0.45);
   color: #6b4d38;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
   cursor: pointer;
 }
@@ -1365,7 +1365,7 @@
   border: 1px solid rgba(206, 154, 108, 0.52);
   background: linear-gradient(180deg, #fffdf9 0%, #fff2e4 100%);
   color: #5b3b24;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   font-weight: 600;
   cursor: pointer;
   padding: 0 6px;
@@ -1449,7 +1449,7 @@
   border: 1px solid rgba(176, 152, 132, 0.4);
   background: #ffffff;
   color: #4a3f38;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   font-weight: 600;
   cursor: pointer;
   padding: 0 6px;
@@ -1466,7 +1466,7 @@
   position: absolute;
   top: 1px;
   right: 3px;
-  font-size: 8px;
+  font-size: var(--fs-10);
   line-height: 1;
   color: #cf8a46;
   pointer-events: none;
@@ -1505,7 +1505,7 @@
   border: 1px solid rgba(176, 152, 132, 0.36);
   background: #ffffff;
   color: #3f352e;
-  font-size: 12px;
+  font-size: var(--fs-12);
   text-align: left;
   cursor: pointer;
   transition: background 0.14s ease, border-color 0.14s ease;
@@ -1529,7 +1529,7 @@
 }
 .gal-model-prov {
   flex: 0 0 auto;
-  font-size: 10.5px;
+  font-size: var(--fs-11);
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 999px;
@@ -1539,7 +1539,7 @@
 .gal-model-empty {
   padding: 14px 8px;
   text-align: center;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: #7e6d61;
 }
 
@@ -1549,7 +1549,7 @@
   justify-content: space-between;
   gap: 10px;
   padding: 6px 0;
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   color: #4b4039;
 }
 .gal-setting-row.is-col {
@@ -1559,7 +1559,7 @@
 }
 .gal-setting-row em {
   font-style: normal;
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 700;
   color: #9e5c34;
   margin-left: 4px;
@@ -1579,7 +1579,7 @@
   border: 1px solid rgba(176, 152, 132, 0.42);
   background: #ffffff;
   color: #4b4039;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   font-weight: 600;
   cursor: pointer;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
@@ -1629,7 +1629,7 @@
   gap: 12px;
   padding: 13px 20px;
   border-bottom: 1.5px dashed rgba(154, 136, 120, 0.45);
-  font-size: 14px;
+  font-size: var(--fs-14);
   font-weight: 700;
 }
 .gal-backlog-search {
@@ -1641,7 +1641,7 @@
   border: 1px solid rgba(176, 154, 134, 0.48);
   background: #ffffff;
   color: #3d3530;
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   outline: none;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
@@ -1655,7 +1655,7 @@
   color: #54463d;
   border-radius: 999px;
   padding: 4px 13px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
   cursor: pointer;
 }
@@ -1674,7 +1674,7 @@
 .gal-backlog-empty {
   padding: 42px 16px;
   text-align: center;
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: #7d6d62;
 }
 .gal-backlog-item {
@@ -1695,7 +1695,7 @@
   margin-bottom: 4px;
 }
 .gal-backlog-speaker {
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 700;
   color: #8f5c38;
 }
@@ -1718,7 +1718,7 @@
   color: #5a473a;
   border-radius: 6px;
   padding: 2px 8px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 600;
   cursor: pointer;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
@@ -1729,7 +1729,7 @@
   color: #4b2b14;
 }
 .gal-backlog-body {
-  font-size: 14px;
+  font-size: var(--fs-14);
   line-height: 1.65;
   color: #332c28;
   white-space: pre-wrap;
@@ -1747,7 +1747,7 @@
   border-radius: 999px;
   background: rgba(44, 36, 32, 0.82);
   color: #fff8f0;
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   font-weight: 600;
   backdrop-filter: blur(10px);
   opacity: 0;
@@ -1888,7 +1888,7 @@
   border-radius: 999px;
   background: rgba(38, 30, 26, 0.72);
   color: #fff6ea;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
   letter-spacing: 0.03em;
   white-space: nowrap;
@@ -1914,7 +1914,7 @@
   background: rgba(99, 102, 241, 0.16);
   border: 1px solid rgba(129, 140, 248, 0.35);
   color: #4f46e5;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   font-weight: 600;
 }
 .gal-group-typing-pill[hidden] {
@@ -1939,7 +1939,7 @@
   border: 1px solid rgba(245, 224, 186, 0.34);
   backdrop-filter: blur(12px);
   color: #fff6e8;
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   box-shadow: 0 8px 24px rgba(18, 12, 10, 0.24);
   transition: opacity 0.25s ease, transform 0.25s ease;
 }
@@ -1965,7 +1965,7 @@
   border: 1px solid rgba(245, 224, 186, 0.42);
   background: rgba(255, 246, 230, 0.14);
   color: #fff8ee;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
   padding: 3px 11px;
   border-radius: 999px;
@@ -2034,7 +2034,7 @@
   gap: 12px;
 }
 .gal-story-fork-title {
-  font-size: 15px;
+  font-size: var(--fs-15);
   font-weight: 700;
   line-height: 1.45;
   color: #fce5b8;
@@ -2046,7 +2046,7 @@
   border: 1px solid rgba(255, 244, 224, 0.26);
   background: rgba(255, 248, 238, 0.10);
   color: rgba(255, 245, 232, 0.86);
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   padding: 3px 10px;
   border-radius: 999px;
   cursor: pointer;
@@ -2074,7 +2074,7 @@
   border: 1.25px solid rgba(246, 221, 174, 0.50);
   background: linear-gradient(90deg, rgba(255, 250, 242, 0.93) 0%, rgba(252, 242, 226, 0.88) 100%);
   color: #36251a;
-  font-size: 15px;
+  font-size: var(--fs-15);
   font-weight: 600;
   line-height: 1.45;
   cursor: pointer;
@@ -2104,7 +2104,7 @@
   justify-content: center;
   background: linear-gradient(135deg, #e7b564, #c98a3b);
   color: #fffdf8;
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 800;
   box-shadow: 0 2px 6px rgba(154, 96, 30, 0.32);
 }
@@ -2129,7 +2129,7 @@
   border: 1px solid rgba(246, 221, 174, 0.38);
   background: rgba(255, 250, 242, 0.14);
   color: #fff8ee;
-  font-size: 13.5px;
+  font-size: var(--fs-14);
   outline: none;
   transition: border-color 0.18s ease, background 0.18s ease;
 }
@@ -2148,7 +2148,7 @@
   border: 1px solid rgba(250, 224, 168, 0.72);
   background: linear-gradient(135deg, #ecc071, #d59544);
   color: #2f1f10;
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 700;
   cursor: pointer;
   transition: filter 0.16s ease, transform 0.16s ease;
@@ -2208,7 +2208,7 @@ html[data-motion="off"] #galAutoBtn.is-active,
   border: 1px solid rgba(229, 200, 150, 0.36);
   background: rgba(34, 26, 22, 0.54);
   color: rgba(248, 236, 214, 0.9);
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   line-height: 1.5;
   cursor: pointer;
   transition: background 0.18s ease, border-color 0.18s ease, transform 0.14s ease;
@@ -2304,7 +2304,7 @@ html[data-motion="off"] #galAutoBtn.is-active,
   background: rgba(255, 250, 242, 0.05);
 }
 .gal-voice-srv-title {
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   color: rgba(246, 234, 212, 0.88);
   line-height: 1.45;
   word-break: break-all;
@@ -2324,7 +2324,7 @@ html[data-motion="off"] #galAutoBtn.is-active,
   border: 1px solid rgba(229, 200, 150, 0.28);
   background: rgba(255, 248, 236, 0.08);
   color: rgba(250, 240, 224, 0.92);
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   text-decoration: none;
   cursor: pointer;
   transition: background 0.16s ease, border-color 0.16s ease;
@@ -2357,7 +2357,7 @@ html[data-motion="off"] #galAutoBtn.is-active,
   align-items: center;
 }
 .gal-voice-lbl {
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   color: rgba(240, 224, 198, 0.78);
 }
 .gal-voice-input,
@@ -2369,7 +2369,7 @@ html[data-motion="off"] #galAutoBtn.is-active,
   border: 1px solid rgba(229, 200, 150, 0.24);
   background: rgba(18, 14, 12, 0.65);
   color: #f9efe0;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-family: inherit;
   outline: none;
 }
@@ -2388,7 +2388,7 @@ html[data-motion="off"] #galAutoBtn.is-active,
   border-radius: 7px;
   background: rgba(10, 8, 8, 0.65);
   color: rgba(235, 224, 208, 0.78);
-  font-size: 10.5px;
+  font-size: var(--fs-11);
   line-height: 1.4;
   max-height: 82px;
   overflow: auto;
@@ -2401,7 +2401,7 @@ html[data-motion="off"] #galAutoBtn.is-active,
   border: 0;
   background: transparent;
   color: rgba(240, 220, 188, 0.76);
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 .gal-voice-adv-toggle:hover {
@@ -2418,7 +2418,7 @@ html[data-motion="off"] #galAutoBtn.is-active,
     gap: 9px;
   }
   .gal-link-btn {
-    font-size: 12px;
+    font-size: var(--fs-12);
   }
 }
 

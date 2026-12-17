@@ -136,6 +136,14 @@ void atomic_write_file(const fs::path& input, std::string_view bytes, const Atom
     bool committed = false;
     try {
         inspect(file.value, false);
+        // FILE_FLAG_DELETE_ON_CLOSE would delete even the renamed destination.
+        // Use a reversible disposition only on the still-private handle.
+        auto discard_on_close = [&](bool discard) {
+            FILE_DISPOSITION_INFO info{};
+            info.DeleteFile = discard ? TRUE : FALSE;
+            return SetFileInformationByHandle(file.value, FileDispositionInfo, &info, sizeof(info)) != FALSE;
+        };
+        bool armed = options.discard_interrupted_stage && discard_on_close(true);
         for (std::size_t offset = 0; offset < bytes.size();) {
             active(stop);
             const auto count = static_cast<DWORD>(std::min<std::size_t>(bytes.size() - offset, 1024U * 1024U));
@@ -158,8 +166,11 @@ void atomic_write_file(const fs::path& input, std::string_view bytes, const Atom
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
         for (;;) {
             active(stop);
+            if (armed) storage(discard_on_close(false), "Cannot release temporary deletion flag");
             if (SetFileInformationByHandle(file.value, FileRenameInfo, rename, static_cast<DWORD>(buffer.size()))) break;
             const auto error = GetLastError();
+            if (armed) armed = discard_on_close(true);
+            SetLastError(error);
             storage((error == ERROR_SHARING_VIOLATION || error == ERROR_ACCESS_DENIED) &&
                 std::chrono::steady_clock::now() < deadline, "Cannot atomically commit file");
             std::this_thread::sleep_for(std::chrono::milliseconds(5));

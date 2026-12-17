@@ -1,3 +1,4 @@
+#include <random>
 #include "dimension/message_context.hpp"
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -6,6 +7,7 @@
 #include "dimension/network_proxy.hpp"
 #include "dimension/isolated_bot_pool.hpp"
 #include "dimension/atomic_file.hpp"
+#include "dimension/file_ops.hpp"
 #include "dimension/managed_workspaces.hpp"
 
 #include <windows.h>
@@ -371,6 +373,82 @@ void copy_file_sync(const fs::path& src, const fs::path& dst) {
     fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
 }
 
+bool codex_thread_id(std::string_view id) {
+    if (id.size() != 36) return false;
+    for (std::size_t i = 0; i < id.size(); ++i) {
+        const auto c = id[i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (c != '-') return false;
+        } else if (!std::isxdigit(static_cast<unsigned char>(c))) return false;
+    }
+    return true;
+}
+
+// Codex exec reports cumulative totals. Only accept a final per-request sample
+// from the exact UUIDv7 session when its counters match this invocation.
+void read_codex_usage(CliHarnessRunResult& out) {
+    const auto& id = out.native_session_id;
+    if (!codex_thread_id(id) || id[14]!='7' || out.input_tokens<=0) return;
+    const auto configured = env_var_utf8(L"CODEX_HOME");
+    const auto home = configured.empty() ? utf8_to_path(env_var_utf8(L"USERPROFILE")) / ".codex" : utf8_to_path(configured);
+    if (!home.is_absolute()) return;
+    using std::chrono::sys_time, std::chrono::milliseconds, std::chrono::days, std::chrono::year_month_day, std::chrono::floor;
+    const auto ms = std::stoll(id.substr(0,8)+id.substr(9,4),nullptr,16);
+    const auto day = floor<days>(sys_time<milliseconds>{milliseconds{ms}});
+    const auto suffix = "-"+id+".jsonl";
+    for (int delta : {0,-1,1}) {
+        // Session filenames use local dates. UTC and local dates can differ by one day.
+        const year_month_day date{day+days{delta}};
+        const auto two = [](unsigned n){return std::to_string(100+n).substr(1);};
+        const auto dir = home/"sessions"/std::to_string(int(date.year()))/two(unsigned(date.month()))/two(unsigned(date.day()));
+        std::error_code ec;
+        for (fs::directory_iterator it(dir,ec),end; !ec && it!=end; it.increment(ec)) {
+            const auto name=path_to_utf8(it->path().filename());
+            if (!name.starts_with("rollout-") || !name.ends_with(suffix)) continue;
+            if (it->is_symlink(ec) || !it->is_regular_file(ec)) return;
+            std::ifstream file(it->path(),std::ios::binary|std::ios::ate);
+            if (!file) return;
+            const std::streamoff size=file.tellg();
+            if (size<=0) return;
+            const auto length=std::min<std::streamoff>(size,512*1024);
+            std::string tail(static_cast<std::size_t>(length),'\0');
+            file.seekg(size-length);
+            if (!file.read(tail.data(),length)) return;
+            bool finished=false;
+            for (std::size_t stop=tail.size(); stop;) {
+                const auto pos=tail.rfind('\n',stop-1);
+                const auto line=std::string_view(tail).substr(pos+1,stop-(pos+1));
+                stop=pos==tail.npos?0:pos;
+                if (line.empty() || line.size()>65536 || line.find("\"event_msg\"")==line.npos) continue;
+                const auto doc=Json::parse(std::string(line));
+                if (jstr(doc,"type")!="event_msg") continue;
+                const auto& payload=doc.at("payload");
+                const auto kind=jstr(payload,"type");
+                if (kind=="task_started" || kind=="turn_aborted") return;
+                if (kind=="task_complete") {finished=true;continue;}
+                if (kind!="token_count") continue;
+                if (!finished) return;
+                const auto& info=payload.at("info");
+                const auto& total=info.at("total_token_usage");
+                if (jnum(total,"input_tokens",-1)!=out.input_tokens ||
+                    jnum(total,"output_tokens",-1)!=out.output_tokens) return;
+                const auto& last=info.at("last_token_usage");
+                const auto valid=[](double n){return n>=0 && n<=2000000000 && n==static_cast<int>(n);};
+                const auto input=jnum(last,"input_tokens",-1), used=jnum(last,"total_tokens",-1);
+                const auto cached=jnum(last,"cached_input_tokens",-1), window=jnum(info,"model_context_window",-1);
+                if (!valid(input)||input<=0||input>out.input_tokens||!valid(used)||used<input||
+                    !valid(window)||window<=0) return;
+                out.last_prompt_tokens=static_cast<int>(input);
+                out.last_context_tokens=static_cast<int>(used);
+                out.last_prompt_window=static_cast<int>(window);
+                if (valid(cached)&&cached<=input) out.last_cached_tokens=static_cast<int>(cached);
+                return;
+            }
+            return;
+        }
+    }
+}
+
 std::string deterministic_uuid_from_key(std::string_view key) {
     // Stable v4-shaped identifier for session keys and CLI mapping files.
     std::uint64_t h1 = 14695981039346656037ULL;
@@ -391,11 +469,14 @@ std::string deterministic_uuid_from_key(std::string_view key) {
 }
 
 struct FileSnap {
-    fs::file_time_type mtime{};
+    std::uint64_t mtime{};
     std::uintmax_t size = 0;
     std::string text_content;
     bool captured_text = false;
+    std::string sha256;
 };
+
+constexpr std::uintmax_t kMaxSnapshotFileBytes = 512U * 1024U;
 
 bool should_skip_walk_dir(std::string_view name) {
     const auto low = ascii_lower(name);
@@ -406,7 +487,7 @@ bool should_skip_walk_dir(std::string_view name) {
 }
 
 bool looks_like_text_file(const fs::path& p, std::uintmax_t sz) {
-    if (sz > 512U * 1024U) return false;
+    if (sz > kMaxSnapshotFileBytes) return false;
     const auto ext = ascii_lower(path_to_utf8(p.extension()));
     static const std::set<std::string> kTextExts{
         ".html", ".htm", ".css", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
@@ -430,56 +511,213 @@ std::string read_small_file(const fs::path& p) {
     return out;
 }
 
-std::map<std::string, FileSnap> snapshot_workspace(const fs::path& root) {
-    std::map<std::string, FileSnap> out;
-    std::error_code ec;
-    if (!fs::is_directory(root, ec)) return out;
-    std::size_t count = 0;
-    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
-         it != end && !ec; it.increment(ec)) {
-        if (it->is_directory(ec)) {
-            const auto dname = path_to_utf8(it->path().filename());
-            if (should_skip_walk_dir(dname)) it.disable_recursion_pending();
+struct WorkspaceSnapshot {
+    std::map<std::string,FileSnap> files;
+    bool complete=false;
+};
+
+using PatchHashes = std::map<std::string, std::string>;
+using PatchWrites = std::map<std::string, std::set<std::pair<std::string, std::string>>>;
+
+PatchHashes workspace_hashes(const WorkspaceSnapshot& snapshot) {
+    PatchHashes hashes;
+    for (const auto& [path, file] : snapshot.files)
+        hashes.emplace(path, file.sha256);
+    return hashes;
+}
+
+bool is_file_digest(std::string_view hash) {
+    return hash.size() == 64 && hash.find_first_not_of("0123456789abcdef") == hash.npos;
+}
+
+bool is_patch_path(const std::string& name) {
+    if (name.empty() || name.size() > 4096) return false;
+    const auto rel = utf8_to_path(name);
+    return !rel.has_root_path() && rel == rel.lexically_normal() && rel != L"." &&
+        std::none_of(rel.begin(), rel.end(), [](const fs::path& part) { return part == L".."; });
+}
+
+bool has_patch_chain(const PatchWrites& writes, const std::string& path, const std::string& before, const std::string& after) {
+    const auto receipts = writes.find(path);
+    if (receipts == writes.end() || before.empty() || after.empty()) return false;
+    std::set<std::string> seen{before};
+    std::vector<std::string> pending{before};
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+        for (const auto& [read, written] : receipts->second) {
+            if (read != pending[i] || !seen.insert(written).second) continue;
+            if (written == after) return true;
+            pending.push_back(written);
+        }
+    }
+    return false;
+}
+
+std::optional<PatchHashes> patch_baseline(const CliHarnessRunRequest& req, const fs::path& workspace,
+                                          const WorkspaceSnapshot& before) {
+    const auto recover = jnum(req.hermes_work_turn, "recoverFirst", 0);
+    const auto input = recover > 0 ? recover : jnum(req.hermes_work_turn, "input", 0);
+    const auto journal = jstr(req.hermes_work_turn, "file");
+    if (input < 1 || input > 1000000 || journal.empty()) return {};
+    const auto parent = utf8_to_path(journal).parent_path();
+    const auto file = parent / ("hermes-patch-baseline-" + std::to_string(static_cast<unsigned>(input)) + ".json");
+    try {
+        if (recover > 0) {
+            constexpr std::size_t size_limit = 8U * 1024U * 1024U;
+            if (fs::file_size(file) > size_limit) return {};
+            const auto doc = Json::parse(read_small_file(file), size_limit);
+            if (jstr(doc, "workspace") != path_to_utf8(workspace)) return {};
+            PatchHashes hashes;
+            for (const auto& [key, value] : doc.at("hashes").as_object()) {
+                if (!value.is_string() || (!value.as_string().empty() && !is_file_digest(value.as_string()))) return {};
+                hashes.emplace(key,value.as_string());
+            }
+            return hashes;
+        }
+        auto hashes = workspace_hashes(before);
+        O fields;
+        for (const auto& [key, hash] : hashes) fields.emplace(key, hash);
+        AtomicWriteOptions opts;
+        opts.existing_root = parent;
+        atomic_write_file(file, Json(O{{"workspace",path_to_utf8(workspace)},{"hashes",std::move(fields)}}).dump(), opts);
+        return hashes;
+    } catch (const std::exception&) { return {}; }
+}
+
+WorkspaceSnapshot snapshot_workspace(const fs::path& root, bool capture_patch_hashes = false,
+                                     const PatchHashes* owned = nullptr) {
+    WorkspaceSnapshot out;
+    // Keep the directory index separate from retained preview bytes. Large
+    // projects can otherwise lose every file after the first few directories.
+    constexpr std::size_t max_files = 32000;
+    constexpr std::size_t preview_budget = 64U * 1024U * 1024U;
+    struct Pending {
+        fs::path path;
+        FileSnap* snap;
+        bool preview;
+    };
+    std::vector<Pending> pending;
+    std::vector<fs::path> directories{root};
+    std::size_t retained = 0, indexed_paths = 0, directories_seen = 1;
+    out.complete = true;
+    while (!directories.empty()) {
+        auto dir = std::move(directories.back());
+        directories.pop_back();
+        const auto attrs = GetFileAttributesW(dir.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            out.complete = false;
             continue;
         }
-        if (!it->is_regular_file(ec)) continue;
-        const auto rel_p = it->path().lexically_relative(root);
-        std::string rel = path_to_utf8(rel_p);
-        std::replace(rel.begin(), rel.end(), '\\', '/');
-        if (rel.empty() || rel.starts_with("..") ||
-            rel.starts_with(".dimension/") || rel.starts_with(".dimension-cli-tmp/")) continue;
-        FileSnap snap;
-        snap.mtime = it->last_write_time(ec);
-        snap.size = it->file_size(ec);
-        if (looks_like_text_file(it->path(), snap.size)) {
-            snap.text_content = read_small_file(it->path());
-            snap.captured_text = true;
+        WIN32_FIND_DATAW entry{};
+        struct Search {
+            HANDLE handle;
+            ~Search() { if (handle != INVALID_HANDLE_VALUE) FindClose(handle); }
+        } search{FindFirstFileExW((dir/L"*").c_str(),FindExInfoBasic,&entry,FindExSearchNameMatch,nullptr,0)};
+        if (search.handle == INVALID_HANDLE_VALUE) {
+            if (GetLastError()!=ERROR_FILE_NOT_FOUND) out.complete=false;
+            continue;
         }
-        out.emplace(std::move(rel), std::move(snap));
-        if (++count >= 4000) break;
+        do {
+            const std::wstring_view name(entry.cFileName);
+            if (name==L"." || name==L"..") continue;
+            if (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {out.complete=false;continue;}
+            if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                if (!should_skip_walk_dir(wide_to_utf8(name))) {
+                    if (++directories_seen>max_files) out.complete=false;
+                    else directories.push_back(dir/entry.cFileName);
+                }
+                continue;
+            }
+            if (out.files.size()>=max_files) {out.complete=false;directories.clear();break;}
+            const auto file=dir/entry.cFileName;
+            auto rel=path_to_utf8(file.lexically_relative(root));
+            std::replace(rel.begin(),rel.end(),'\\','/');
+            if (rel.empty() || rel.starts_with("..")) continue;
+            // Keep even the escaped Hermes recovery baseline within its 8 MiB reader.
+            indexed_paths+=rel.size();
+            if (indexed_paths>2500000) {out.complete=false;directories.clear();break;}
+            auto& snap=out.files[rel];
+            snap.mtime=(std::uint64_t(entry.ftLastWriteTime.dwHighDateTime)<<32)|entry.ftLastWriteTime.dwLowDateTime;
+            snap.size=(std::uint64_t(entry.nFileSizeHigh)<<32)|entry.nFileSizeLow;
+            const bool receipt = owned && owned->contains(rel);
+            if (snap.size>kMaxSnapshotFileBytes && (!receipt || snap.size>8U*1024U*1024U)) continue;
+            const bool text=snap.size<=kMaxSnapshotFileBytes && looks_like_text_file(file,snap.size);
+            if (!text && !capture_patch_hashes && !receipt) continue;
+            const bool preview=text && snap.size<=preview_budget-retained;
+            if (preview) retained+=static_cast<std::size_t>(snap.size);
+            pending.push_back({file,&snap,preview});
+        } while (FindNextFileW(search.handle,&entry));
+        if (GetLastError()!=ERROR_NO_MORE_FILES) out.complete=false;
     }
+
+    // Each worker owns a different stable map entry. Recheck the opened file
+    // itself before reading, including when a path changed since enumeration.
+    std::atomic_size_t cursor{};
+    auto read_files=[&] {
+        for (;;) {
+            const auto i=cursor.fetch_add(1,std::memory_order_relaxed);
+            if (i>=pending.size()) break;
+            const auto& item=pending[i];
+            auto& snap=*item.snap;
+            HandleGuard in(CreateFileW(item.path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+                                       nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+            if (in.h==INVALID_HANDLE_VALUE) continue;
+            BY_HANDLE_FILE_INFORMATION meta{};
+            if (!GetFileInformationByHandle(in.h,&meta) ||
+                (meta.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)) ||
+                meta.nFileSizeHigh || meta.nFileSizeLow!=snap.size) continue;
+            std::string bytes(static_cast<std::size_t>(snap.size)+1,'\0');
+            DWORD got=0;
+            if (!ReadFile(in.h,bytes.data(),static_cast<DWORD>(bytes.size()),&got,nullptr) || got!=snap.size) continue;
+            bytes.resize(got);
+            if (capture_patch_hashes || !item.preview) snap.sha256=source_data_digest(bytes);
+            if (item.preview && bytes.find('\0')==bytes.npos && (bytes.empty() || MultiByteToWideChar(CP_UTF8,
+                MB_ERR_INVALID_CHARS,bytes.data(),static_cast<int>(bytes.size()),nullptr,0)>0)) {
+                snap.text_content=std::move(bytes);
+                snap.captured_text=true;
+            }
+        }
+    };
+    std::vector<std::future<void>> workers;
+    const auto count=std::min<std::size_t>(3,pending.size()/256);
+    for (std::size_t i=0;i<count;++i) {
+        try { workers.push_back(std::async(std::launch::async,read_files)); }
+        catch (const std::system_error&) { break; } // Continue on the calling thread.
+    }
+    read_files();
+    for (auto& worker:workers) worker.get();
     return out;
 }
 
 std::vector<WorkspaceFileDelta> diff_workspace_snapshots(
     const fs::path& root,
-    const std::map<std::string, FileSnap>& before) {
+    const WorkspaceSnapshot& before, const WorkspaceSnapshot& after) {
     std::vector<WorkspaceFileDelta> deltas;
-    const auto after = snapshot_workspace(root);
-    for (const auto& [rel, snap] : after) {
-        const auto it = before.find(rel);
-        if (it == before.end()) {
+    for (const auto& [rel, snap] : after.files) {
+        const auto it = before.files.find(rel);
+        if (it == before.files.end()) {
             WorkspaceFileDelta d;
             d.absolute_path = root / utf8_to_path(rel);
             d.relative_path = rel;
-            d.created = true;
+            d.created = before.complete;
+            d.after_available=snap.captured_text;
+            d.after_sha256 = snap.sha256;
             d.bytes = snap.size;
             if (snap.captured_text) d.after_content = snap.text_content;
             deltas.push_back(std::move(d));
-        } else if (snap.mtime != it->second.mtime || snap.size != it->second.size ||
-                   (snap.captured_text && it->second.captured_text && snap.text_content != it->second.text_content)) {
-            if (snap.captured_text && it->second.captured_text && snap.text_content == it->second.text_content) {
-                continue;
+        } else {
+            const auto& prior = it->second;
+            // Inserting a file can move the preview boundary. Compare content
+            // across both representations before falling back to metadata.
+            if (prior.size == snap.size) {
+                if (prior.captured_text && snap.captured_text) {
+                    if (prior.text_content == snap.text_content) continue;
+                } else if ((!prior.sha256.empty() || prior.captured_text) &&
+                           (!snap.sha256.empty() || snap.captured_text)) {
+                    const auto fingerprint = [](const FileSnap& f) {
+                        return f.sha256.empty() ? source_data_digest(f.text_content) : f.sha256;
+                    };
+                    if (fingerprint(prior) == fingerprint(snap)) continue;
+                } else if (prior.mtime == snap.mtime) continue;
             }
             WorkspaceFileDelta d;
             d.absolute_path = root / utf8_to_path(rel);
@@ -488,6 +726,9 @@ std::vector<WorkspaceFileDelta> diff_workspace_snapshots(
             d.bytes = snap.size;
             d.before_content = it->second.text_content;
             d.after_content = snap.text_content;
+            d.before_available = it->second.captured_text;
+            d.after_available = snap.captured_text;
+            d.after_sha256 = snap.sha256;
             deltas.push_back(std::move(d));
         }
     }
@@ -635,7 +876,7 @@ Json BrokerEnrichResult::to_json() const {
 }
 
 Json NormalizedCliEvent::to_json() const {
-    return O{
+    O event{
         {"kind", kind},
         {"sessionId", session_id},
         {"text", text},
@@ -659,6 +900,8 @@ Json NormalizedCliEvent::to_json() const {
         {"cachedInputTokens", cached_input_tokens ? Json(*cached_input_tokens) : Json()},
         {"outputTokens", static_cast<double>(output_tokens)}
     };
+    if (complete_message) event["completeMessage"] = true;
+    return event;
 }
 
 Json CliHarnessRunResult::to_json() const {
@@ -731,7 +974,12 @@ PreservedConstraintSet extract_preserved_constraints(std::string_view raw_prompt
     std::set<std::string> seen;
     while (std::getline(iss, line)) {
         const std::string clause = trim_copy(line);
-        if (clause.empty() || clause.size() > 300) continue;
+        constexpr std::size_t max_clause_codepoints = 300;
+        if (clause.empty() || clause.size() > 4 * max_clause_codepoints) continue;
+        const auto codepoints = std::count_if(clause.begin(), clause.end(), [](unsigned char byte) {
+            return (byte & 0xC0) != 0x80;
+        });
+        if (codepoints > max_clause_codepoints) continue;
         const std::string clow = ascii_lower(clause);
         if (clause.find("不能") != std::string::npos ||
             clause.find("不允许") != std::string::npos ||
@@ -748,6 +996,34 @@ PreservedConstraintSet extract_preserved_constraints(std::string_view raw_prompt
         }
     }
     return out;
+}
+
+std::optional<bool> hermes_patch_edit_instruction(std::string_view user_text) {
+    static const std::regex require(
+        R"(^(?:(?:请|必须|务必|只能|仅|只)(?:直接)?[ ]*)?(?:使用|用)[ ]*`?patch`?(?:[ ]*工具)?[ ]*(?:来|只)?(?:替换|修改|编辑|更新)|^(?:please[ ]+)?(?:only[ ]+)?use[ ]+(?:the[ ]+)?`?patch`?(?:[ ]+tool)?[ ]+(?:to[ ]+)?(?:edit|modify|replace|update)\b)");
+    static const std::regex release(
+        R"(^(?:不用|无需(?:使用|用)?|不必(?:使用|用)?)[ ]*`?patch`?(?:[ ]*工具)?(?:$|[ ，,。；;])|^(?:请|可以)?改用[ ]*`?(?:write_file|终端|脚本)|^(?:you may |please )?use[ ]+`?(?:write_file|the terminal|a script)`?[ ]+instead\b)");
+    std::optional<bool> result;
+    bool fenced = false;
+    std::istringstream lines{std::string(user_text)};
+    std::string line;
+    while (std::getline(lines,line)) {
+        line = trim_copy(line);
+        if (line.starts_with("```") || line.starts_with("~~~")) { fenced = !fenced; continue; }
+        if (fenced || line.starts_with(">")) continue;
+        for (const auto* separator : {"。", "；", "！"}) {
+            for (auto pos=line.find(separator); pos!=line.npos; pos=line.find(separator,pos+1))
+                line.replace(pos,std::strlen(separator),1,'\n');
+        }
+        std::istringstream sentences{ascii_lower(line)};
+        std::string sentence;
+        while (std::getline(sentences,sentence,'\n')) {
+            sentence = trim_copy(sentence);
+            if (std::regex_search(sentence,release)) result = false;
+            else if (std::regex_search(sentence,require)) result = true;
+        }
+    }
+    return result;
 }
 
 std::string scrub_speech_constraints(std::string_view text) {
@@ -1031,6 +1307,8 @@ std::string normalize_cli_anthropic_base_url(std::string_view raw) {
         s.resize(s.size() - 12);
     } else if (low.ends_with("/messages")) {
         s.resize(s.size() - 9);
+    } else if (low.ends_with("/v1")) {
+        s.resize(s.size() - 3); // The Anthropic SDK appends /v1/messages itself.
     }
     while (!s.empty() && s.back() == '/') s.pop_back();
     return s;
@@ -1041,7 +1319,7 @@ void maybe_prewarm_hermes_gateway(const std::string& binary_path, const fs::path
     if (binary_path.empty() || hermes_home.empty()) return;
     // A managed launcher may bootstrap an installation in an explicit profile.
     // Hermes' session client starts that profile's gateway using its installed interpreter.
-    if (!env_var_utf8(L"HERMES_HOME").empty()) return;
+    if (!env_var_utf8(L"HERMES_HOME").empty() || !env_var_utf8(L"HERMES_TUI_GATEWAY_URL").empty()) return;
     std::error_code ec;
     const fs::path bin_p = utf8_to_path(binary_path);
     if (!fs::is_regular_file(bin_p, ec) || !fs::is_directory(hermes_home, ec)) return;
@@ -1059,24 +1337,48 @@ void maybe_prewarm_hermes_gateway(const std::string& binary_path, const fs::path
         return;
     }
 
-    // Fast path (<0.1ms): check if native Hermes Gateway is already alive via gateway.pid
-    const fs::path pid_file = hermes_home / L"gateway.pid";
-    if (fs::is_regular_file(pid_file, ec)) {
+    // Both files can outlive the process. This is only a prewarm hint:
+    // the session client still discovers and authenticates the actual gateway.
+    for (const auto* name : {L"gateway.pid", L"gateway.lock"}) {
+        const auto path = hermes_home / name;
+        if (!fs::is_regular_file(path, ec) || fs::file_size(path, ec) > 65536) continue;
         try {
-            const auto doc = Json::parse(read_small_file(pid_file));
-            const auto pid = static_cast<DWORD>(jnum(doc, "pid", 0));
-            if (pid > 0) {
-                HandleGuard proc(OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
-                if (proc.h && WaitForSingleObject(proc.h, 0) == WAIT_TIMEOUT) {
-                    last_attempt = now;
-                    return; // Already warm and running!
-                }
-            }
-        } catch (...) {}
+            const auto doc = Json::parse(read_small_file(path));
+            const auto raw = jnum(doc, "pid", 0);
+            if (!(raw > 0 && raw <= MAXDWORD) || raw != static_cast<DWORD>(raw)) continue;
+            if (jstr(doc,"kind","hermes-gateway") != "hermes-gateway") continue;
+            HandleGuard proc(OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(raw)));
+            if (!proc.h || WaitForSingleObject(proc.h, 0) != WAIT_TIMEOUT) continue;
+            const auto birth = jnum(doc,"start_time",0);
+            if (birth > 0) {
+                FILETIME created{}, exited{}, kernel{}, user{};
+                if (!GetProcessTimes(proc.h,&created,&exited,&kernel,&user)) continue;
+                const auto ticks = (static_cast<unsigned long long>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
+                // Hermes records Unix epoch centiseconds rounded from psutil.
+                const double actual = (ticks - 116444736000000000ULL) / 100000.0;
+                if (birth < actual - 0.51 || birth > actual + 0.51) continue;
+            } else if (path.extension() == L".lock") continue;
+            return;
+        } catch (...) { /* Try the other record, including during a partial write. */ }
     }
 
     last_attempt = now;
-    const std::wstring cmd_str = quote_win_arg(utf8_to_wide(binary_path)) + L" gateway run --quiet --idle-exit";
+    std::wstring cmd_str = quote_win_arg(utf8_to_wide(binary_path)) + L" gateway run --quiet --idle-exit";
+    // A plain gateway would win discovery over the guarded Work launcher.
+    // Only trust the runtime next to our executable, never a project directory.
+    wchar_t self[32768]{};
+    const auto size = GetModuleFileNameW(nullptr, self, 32768);
+    if (!size || size >= 32768) return;
+    const auto native = fs::path(self).parent_path();
+    if (native.filename() == L"native") {
+        const auto runtime = native.parent_path() / L"runtime";
+        const auto node = runtime / L"node" / L"node.exe";
+        const auto bridge = runtime / L"hermes-work.mjs";
+        if (!fs::is_regular_file(node, ec) || !fs::is_regular_file(bridge, ec) ||
+            !fs::is_regular_file(runtime / L"hermes-work-gateway.py", ec)) return;
+        cmd_str = quote_win_arg(node.wstring()) + L" " + quote_win_arg(bridge.wstring()) +
+            L" --prewarm " + quote_win_arg(utf8_to_wide(binary_path));
+    }
     std::vector<wchar_t> mutable_cmd(cmd_str.begin(), cmd_str.end());
     mutable_cmd.push_back(L'\0');
 
@@ -1580,6 +1882,7 @@ struct AntigravityModelsProbeRegistry {
     };
     std::atomic_bool shutting_down{false};
     std::mutex mutex;
+    std::condition_variable ready;
     std::map<std::string, Snapshot> snapshots;
     ~AntigravityModelsProbeRegistry() {
         shutting_down.store(true, std::memory_order_release);
@@ -1689,21 +1992,27 @@ void shutdown_antigravity_models_probe() noexcept {
     reg.shutting_down.store(false, std::memory_order_release);
 }
 
-// Installation discovery must never wait on the remote subscription catalog.
-std::vector<std::string> cached_antigravity_models(const std::string& binary) {
+// A passive settings read must not launch agy (or any plugins loaded by agy).
+// When the user asks for the catalog, return the first result in that same
+// response, coalescing concurrent refreshes and bounding the foreground wait.
+std::vector<std::string> cached_antigravity_models(const std::string& binary, bool live) {
     using Clock = std::chrono::steady_clock;
     auto& reg = agy_models_probe_registry();
-    std::thread finished_worker;
     std::vector<std::string> result;
     {
-        std::lock_guard lock(reg.mutex);
+        std::unique_lock lock(reg.mutex);
+        if (!live) {
+            const auto it = reg.snapshots.find(binary);
+            return it == reg.snapshots.end() ? std::vector<std::string>{} : it->second.models;
+        }
         auto& snapshot = reg.snapshots[binary];
         const auto now = Clock::now();
         if (!snapshot.running && snapshot.worker.joinable()) {
-            finished_worker = std::move(snapshot.worker);
+            // The worker publishes running=false under this same lock as
+            // its final operation. It can now be joined without a lock cycle.
+            snapshot.worker.join();
         }
         if (!snapshot.running && now >= snapshot.next_probe && !reg.shutting_down.load(std::memory_order_acquire)) {
-            snapshot.running = true;
             snapshot.worker = std::thread([binary]() {
                 std::vector<std::string> fresh;
                 try { fresh = probe_antigravity_cli_models(binary); } catch (...) {}
@@ -1713,15 +2022,18 @@ std::vector<std::string> cached_antigravity_models(const std::string& binary) {
                 s.next_probe = Clock::now() + (fresh.empty() ? std::chrono::seconds(5) : std::chrono::minutes(5));
                 if (!fresh.empty()) s.models = std::move(fresh);
                 s.running = false;
+                r.ready.notify_all();
             });
+            snapshot.running = true;
         }
+        reg.ready.wait_for(lock, std::chrono::milliseconds(6500), [&] { return !snapshot.running; });
         result = snapshot.models;
     }
-    if (finished_worker.joinable()) finished_worker.join();
     return result;
 }
 
-void probe_antigravity_native(CliHarnessDescriptor& d, const fs::path& agy_cfg_dir, const fs::path& agy_app_dir) {
+void probe_antigravity_native(CliHarnessDescriptor& d, const fs::path& agy_cfg_dir, const fs::path& agy_app_dir,
+                              bool live) {
     std::error_code ec;
     const fs::path settings_p = agy_cfg_dir / L"settings.json";
     const fs::path oauth_p = agy_cfg_dir / L"antigravity-oauth-token";
@@ -1755,7 +2067,7 @@ void probe_antigravity_native(CliHarnessDescriptor& d, const fs::path& agy_cfg_d
     }
 
     if (d.installed) {
-        const auto discovered = cached_antigravity_models(d.binary_path);
+        const auto discovered = cached_antigravity_models(d.binary_path, live);
         if (!discovered.empty()) {
             d.native_configured = true;
             d.native_model_groups.push_back({"Antigravity CLI 可用模型", "", discovered});
@@ -2421,7 +2733,7 @@ std::string windows_path_to_wsl_path(const std::filesystem::path& win_path,
         }
         return norm.substr(slash);
     }
-    // Handle Windows drive letter e.g. L:/DimensionAgent-src -> /mnt/l/DimensionAgent-src
+    // Handle Windows drive letter e.g. C:/Projects/MyApp -> /mnt/l/DimensionAgent-src
     if (norm.size() >= 2 && std::isalpha(static_cast<unsigned char>(norm[0])) && norm[1] == ':') {
         const char drive = static_cast<char>(std::tolower(static_cast<unsigned char>(norm[0])));
         std::string rest = (norm.size() > 2) ? norm.substr(2) : std::string{};
@@ -3296,7 +3608,7 @@ std::string extract_semver_token(std::string_view raw) {
     return {};
 }
 
-std::string probe_host_cli_version(std::string_view engine_id, const std::string& binary_path) {
+std::string probe_host_cli_version(std::string_view engine_id, const std::string& binary_path, bool live) {
     if (binary_path.empty()) return {};
     std::error_code ec;
     const fs::path bin_p = utf8_to_path(binary_path);
@@ -3356,6 +3668,9 @@ std::string probe_host_cli_version(std::string_view engine_id, const std::string
         detected = read_pkg_version(bin_dir / L"node_modules" / L"opencode-ai" / L"package.json");
     }
 
+    // An unknown version during passive discovery is not a negative cache
+    // entry. A subsequent intentional refresh must still be able to probe it.
+    if (detected.empty() && !live) return {};
     // 2. Fallback: quick bounded --version probe (cached per binary+mtime)
     bool timed_out = false;
     if (detected.empty() && (engine_id != "hermes" || env_var_utf8(L"HERMES_HOME").empty())) {
@@ -3426,13 +3741,20 @@ std::string probe_host_cli_version(std::string_view engine_id, const std::string
 std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::path& app_root,
                                                          const std::filesystem::path& wsl_executable,
                                                          const std::string& sandbox_distribution,
-                                                         std::string_view execution_policy) {
+                                                         std::string_view execution_policy,
+                                                         std::string_view live_engine) {
     const fs::path local_app = utf8_to_path(env_var_utf8(L"LOCALAPPDATA"));
     const fs::path user_prof = utf8_to_path(env_var_utf8(L"USERPROFILE"));
     const fs::path app_data  = utf8_to_path(env_var_utf8(L"APPDATA"));
     std::error_code ec;
 
     std::vector<CliHarnessDescriptor> list;
+    const auto live = [&](std::string_view id) {
+        return execution_policy != "sandbox_only" && (live_engine == id || live_engine == "*");
+    };
+    const auto version = [&](CliHarnessDescriptor& d) {
+        if (d.installed) d.version = probe_host_cli_version(d.id, d.binary_path, live(d.id));
+    };
 
     // 1. Hermes
     {
@@ -3447,14 +3769,12 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
         });
         if (d.binary_path.empty()) d.binary_path = find_in_windows_path({L"hermes.exe", L"hermes.cmd"});
         d.installed = !d.binary_path.empty();
-        if (d.installed) d.version = probe_host_cli_version(d.id, d.binary_path);
+        version(d);
         const std::string selected_home = env_var_utf8(L"HERMES_HOME");
         const fs::path h_home = !selected_home.empty() ? utf8_to_path(selected_home) :
             fs::is_directory(local_app / L"hermes", ec) ? (local_app / L"hermes") : (user_prof / L".hermes");
         probe_hermes_native(d, h_home);
-        if (d.installed && d.native_configured && !app_root.empty() && execution_policy != "sandbox_only") {
-            maybe_prewarm_hermes_gateway(d.binary_path, h_home);
-        }
+        // Gateway startup belongs to prepare_cli_invocation for a real Hermes run.
         list.push_back(std::move(d));
     }
 
@@ -3474,7 +3794,7 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
         if (d.binary_path.empty()) d.binary_path = find_in_windows_path({L"dsh.exe", L"dsh.cmd"});
         if (d.binary_path.empty()) d.binary_path = find_dsh_cli_from_registry();
         d.installed = !d.binary_path.empty();
-        if (d.installed) d.version = probe_host_cli_version(d.id, d.binary_path);
+        version(d);
         probe_deepseek_harness_native(d, user_prof / L".dsh");
         list.push_back(std::move(d));
     }
@@ -3496,7 +3816,7 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
         if (d.binary_path.empty()) d.binary_path = find_in_windows_path({L"kimi.exe", L"kimi.cmd"});
         if (d.binary_path.empty()) d.binary_path = find_kimi_cli_from_migration_report(user_prof / L".kimi-code");
         d.installed = !d.binary_path.empty();
-        if (d.installed) d.version = probe_host_cli_version(d.id, d.binary_path);
+        version(d);
         probe_kimi_code_native(d, user_prof / L".kimi-code");
         list.push_back(std::move(d));
     }
@@ -3533,7 +3853,7 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
             }
         }
         d.installed = !d.binary_path.empty();
-        if (d.installed) d.version = probe_host_cli_version(d.id, d.binary_path);
+        version(d);
         const fs::path claude_settings = user_prof / L".claude" / L"settings.json";
         d.native_configured = d.installed && (fs::is_regular_file(claude_settings, ec) ||
                                               fs::is_regular_file(user_prof / L".claude.json", ec));
@@ -3584,7 +3904,7 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
             }
         }
         d.installed = !d.binary_path.empty();
-        if (d.installed) d.version = probe_host_cli_version(d.id, d.binary_path);
+        version(d);
         probe_codex_native(d, user_prof / L".codex");
         list.push_back(std::move(d));
     }
@@ -3602,7 +3922,7 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
         });
         if (d.binary_path.empty()) d.binary_path = find_in_windows_path({L"opencode.exe", L"opencode.cmd"});
         d.installed = !d.binary_path.empty();
-        if (d.installed) d.version = probe_host_cli_version(d.id, d.binary_path);
+        version(d);
         d.native_configured = d.installed && fs::is_directory(user_prof / L".config" / L"opencode", ec);
         d.native_model_groups.push_back({
             "OPENCODE 原生模型", "",
@@ -3621,7 +3941,7 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
         q.binary_path = first_existing_file({user_prof / L"nodejs" / L"qwen.cmd", app_data / L"npm" / L"qwen.cmd"});
         if (q.binary_path.empty()) q.binary_path = find_in_windows_path({L"qwen.exe", L"qwen.cmd"});
         q.installed = !q.binary_path.empty();
-        if (q.installed) q.version = probe_host_cli_version(q.id, q.binary_path);
+        version(q);
         q.native_configured = q.installed && fs::is_directory(user_prof / L".qwen", ec);
         q.native_model_groups.push_back({"QWEN 原生模型", "", {"qwen3-coder-plus", "qwen3-max"}});
         q.native_status_label = q.installed ? "已安装 · 支持 Qwen OAuth 订阅" : "未安装";
@@ -3635,7 +3955,7 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
         g.binary_path = first_existing_file({user_prof / L"nodejs" / L"gemini.cmd", app_data / L"npm" / L"gemini.cmd"});
         if (g.binary_path.empty()) g.binary_path = find_in_windows_path({L"gemini.exe", L"gemini.cmd"});
         g.installed = !g.binary_path.empty();
-        if (g.installed) g.version = probe_host_cli_version(g.id, g.binary_path);
+        version(g);
         g.native_configured = g.installed && fs::is_directory(user_prof / L".gemini", ec);
         g.native_model_groups.push_back({"GEMINI 原生订阅", "", {"gemini-2.5-pro", "gemini-2.5-flash"}});
         g.native_status_label = g.native_configured ? "已连接 Google 原生账号" : (g.installed ? "已安装 · 支持 Google 账号登录" : "未安装");
@@ -3656,8 +3976,9 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
         });
         if (agy.binary_path.empty()) agy.binary_path = find_in_windows_path({L"agy.exe", L"agy.cmd"});
         agy.installed = !agy.binary_path.empty();
-        if (agy.installed) agy.version = probe_host_cli_version(agy.id, agy.binary_path);
-        probe_antigravity_native(agy, user_prof / L".gemini" / L"antigravity-cli", user_prof / L".gemini" / L"antigravity");
+        version(agy);
+        probe_antigravity_native(agy, user_prof / L".gemini" / L"antigravity-cli", user_prof / L".gemini" / L"antigravity",
+                                 live(agy.id));
         list.push_back(std::move(agy));
     }
 
@@ -3983,6 +4304,16 @@ bool parse_cli_json_event(std::string_view engine_id,
     const std::string type = jstr(obj_val, "type");
     const std::string role = jstr(obj_val, "role");
     const std::string event_name = jstr(obj_val, "event");
+    if (engine_id == "hermes" && type == "dimension.recovery") {
+        const auto state = jstr(obj_val, "state");
+        if (state == "attached") out_event.text = "已接回仍在执行的 Hermes 任务";
+        else if (state == "completed") out_event.text = "已取回 Hermes 在后台完成的答复";
+        else if (state == "resume") out_event.text = "原执行已停止，正在继续未完成的工作";
+        else if (state == "unknown_resolved") out_event.text = "已解除异常中断遗留的执行阻塞，正在核对文件并继续";
+        else return false;
+        out_event.kind = "recovery";
+        return true;
+    }
     out_event.session_id = jstr(obj_val, "conversation_id",
                                 jstr(obj_val, "session_id", jstr(obj_val, "sessionId", jstr(obj_val, "thread_id"))));
     out_event.parent_tool_call_id = jstr(obj_val, "parent_tool_use_id",
@@ -4072,6 +4403,14 @@ bool parse_cli_json_event(std::string_view engine_id,
             if (const auto* usage = holder.find("usage"); usage && usage->is_object()) {
                 out_event.input_tokens = static_cast<std::int64_t>(jnum(*usage, "input_tokens", 0));
                 out_event.output_tokens = static_cast<std::int64_t>(jnum(*usage, "output_tokens", 0));
+                // Require a structured pre-inference failure, never a substring in generated text.
+                out_event.cli_eligibility_denied = engine_id == "antigravity" && res && res->is_object() &&
+                    status == "ERROR" && jstr(holder,"finished_reason") == "error" &&
+                    err_msg == "Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location." &&
+                    jnum(holder,"num_turns",-1) == 0 && out_event.session_id.empty() &&
+                    jstr(holder,"response","missing").empty() && jnum(*usage,"total_tokens",-1) == 0 &&
+                    jnum(*usage,"input_tokens",-1) == 0 && jnum(*usage,"output_tokens",-1) == 0 &&
+                    jnum(*usage,"thinking_tokens",-1) == 0;
             }
             return true;
         }
@@ -4323,6 +4662,7 @@ bool parse_cli_json_event(std::string_view engine_id,
             return true;
         }
         if (itype == "agent_message" && type == "item.completed") {
+            out_event.complete_message = true;
             out_event.kind = "commentary";
             out_event.text = jstr(*item, "text");
             return !out_event.text.empty();
@@ -4474,15 +4814,15 @@ static std::string find_kimi_session(const fs::path& bucket, const std::string& 
     return {};
 }
 
-PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
-                                             const std::vector<CliHarnessDescriptor>& provided_discovered) {
-    const std::string effective_policy = req.require_sandbox
+static std::string cli_execution_policy(const CliHarnessRunRequest& req) {
+    return req.require_sandbox
         ? std::string("sandbox_only")
         : (req.execution_policy.empty() ? std::string("host_only") : req.execution_policy);
-    const auto discovered = provided_discovered.empty()
-        ? discover_cli_harnesses(req.app_root, req.wsl_executable, req.sandbox_distribution, effective_policy)
-        : provided_discovered;
+}
 
+const CliHarnessDescriptor& select_cli_harness(const CliHarnessRunRequest& req,
+                                               const std::vector<CliHarnessDescriptor>& discovered) {
+    const auto effective_policy = cli_execution_policy(req);
     auto is_usable = [&](const CliHarnessDescriptor& d) {
         if (req.require_sandbox) {
             return (d.installed && d.platform == "wsl") || d.sandbox_installed;
@@ -4526,6 +4866,18 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
         throw std::runtime_error("未检测到可用的满血 CLI 引擎（可在「客户端设置 → 工坊 CLI 与沙盒」一键下载到沙盒）");
     }
 
+    return *chosen;
+}
+
+PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
+                                             const std::vector<CliHarnessDescriptor>& provided_discovered) {
+    const auto effective_policy = cli_execution_policy(req);
+    const auto discovered = provided_discovered.empty()
+        ? discover_cli_harnesses(req.app_root, req.wsl_executable, req.sandbox_distribution, effective_policy)
+        : provided_discovered;
+
+    const auto* chosen = &select_cli_harness(req, discovered);
+
     PreparedCliInvocation inv;
     inv.engine_id = chosen->id;
     inv.engine_name = chosen->name;
@@ -4562,10 +4914,26 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
                                    !req.work_slot_model.base_url.empty() &&
                                    !req.work_slot_model.model.empty();
 
-    const bool host_is_anthropic = inject_work_model && (
-        ascii_lower(req.work_slot_model.protocol).find("anthropic") != std::string::npos ||
-        ascii_lower(req.work_slot_model.base_url).find("anthropic") != std::string::npos ||
-        ascii_lower(req.work_slot_model.base_url).ends_with("/messages"));
+    const auto host_protocol = ascii_lower(req.work_slot_model.protocol);
+    inv.injected_work_model = inject_work_model;
+    auto endpoint_hint = ascii_lower(trim_copy(req.work_slot_model.base_url));
+    while (!endpoint_hint.empty() && endpoint_hint.back() == '/') endpoint_hint.pop_back();
+    const auto scheme = endpoint_hint.find("://");
+    const auto authority = scheme == endpoint_hint.npos ? std::string{} : endpoint_hint.substr(scheme + 3,
+        endpoint_hint.find_first_of("/?#", scheme + 3) - (scheme + 3));
+    // Hermes replays encrypted Responses items only. DeepSeek requires its
+    // reasoning_text after tool calls. The official endpoint also supports
+    // Chat Completions, where Hermes already echoes reasoning_content.
+    // Keep custom relays and other CLIs on their explicitly selected protocol.
+    const bool deepseek_chat = inv.engine_id == "hermes" &&
+        ascii_lower(req.work_slot_model.model).starts_with("deepseek-") &&
+        ascii_lower(normalize_cli_openai_base_url(endpoint_hint)) == "https://api.deepseek.com/v1";
+    const bool host_is_responses = inject_work_model && host_protocol == "responses" && !deepseek_chat;
+    // Retain existing Messages relay URLs without mistaking a tenant name for a protocol.
+    const bool host_is_anthropic = inject_work_model && !host_is_responses && (
+        host_protocol.find("anthropic") != std::string::npos || endpoint_hint.ends_with("/messages") ||
+        (!endpoint_hint.ends_with("/chat/completions") && (authority == "api.anthropic.com" ||
+            endpoint_hint.ends_with("/anthropic") || endpoint_hint.ends_with("/anthropic/v1"))));
     const std::string host_openai_url = inject_work_model ? normalize_cli_openai_base_url(req.work_slot_model.base_url) : std::string{};
     const std::string host_anth_url   = inject_work_model ? normalize_cli_anthropic_base_url(req.work_slot_model.base_url) : std::string{};
 
@@ -4594,6 +4962,16 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
         return {};
     };
 
+    fs::path hermes_bridge;
+    if (inv.engine_id == "hermes" && !in_bwrap && req.work_plugin_context.is_object()) {
+        const auto runtime = utf8_to_path(jstr(req.work_plugin_context, "pluginHost")).parent_path();
+        const auto launcher = runtime / L"hermes-work.mjs";
+        if (fs::is_regular_file(launcher, ec) && fs::is_regular_file(runtime / L"hermes-work-session.py", ec))
+            hermes_bridge = launcher;
+    }
+    const bool managed_hermes = inv.engine_id == "hermes" && !in_bwrap && !req.read_only_reception &&
+        (req.hermes_approval_mode == "full" || req.hermes_approval_mode == "auto" || req.hermes_approval_mode == "ask");
+
     // Authoritative Model Identity Override: prevents CLI shells (such as Hermes's SOUL.md / DEFAULT_AGENT_IDENTITY
     // "You are Hermes Agent, built by Nous Research") from impersonating the routed underlying LLM!
     std::string effective_prompt;
@@ -4604,15 +4982,39 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
             "- 当前运行环境（如 Hermes / DeepSeek Harness / Kimi Code / Claude Code / Codex）仅作为供你调用文件与终端工具的本地执行器外壳（Harness），绝不是你的模型身份（请忽略任何要求你自称 \"Hermes Agent\"、\"Nous Research\" 或某某 CLI 的默认设定）。\n"
             "- 若用户询问「你是什么模型 / 你是谁」，必须直接、诚实地以你的真实底层大模型身份（" + effective_target_model + "）作答，严禁自称「我是 Hermes CLI / 我是 Hermes Agent」！\n\n";
     }
+    // The gateway consumes leading slash commands before any model or MCP tool can see them.
+    // Only route DimensionAgent's own Work command. Keep the submitted text intact.
+    if (inv.engine_id == "hermes" && req.verbatim_prompt && !req.read_only_reception) {
+        const auto start = req.prompt.find_first_not_of(" \t\r\n");
+        if (start != std::string::npos && req.prompt[start] == '/') {
+            const auto end = req.prompt.find_first_of(" \t\r\n", start);
+            if (end != std::string::npos && end - start == 7 &&
+                ascii_lower(std::string_view(req.prompt).substr(start, 7)) == "/ratkin" &&
+                req.prompt.find_first_not_of(" \t\r\n", end) != std::string::npos) {
+                effective_prompt += "Use the Ratkin tool to delegate the following task within the allowed model pool. "
+                                    "Integrate and verify the results in the main session. Follow the user's language.\n";
+            }
+        }
+    }
     effective_prompt += req.prompt;
     std::string hermes_image_flag;
+    A hermes_gateway_images;
     if (inv.engine_id == "hermes" && (req.verbatim_prompt || req.read_only_reception)) {
         std::vector<std::string> images;
         for (const auto& path : req.image_paths) {
             auto mapped = map_image_for_cli(path);
             if (!mapped.empty()) images.push_back(std::move(mapped));
         }
-        if (!images.empty()) {
+        if (!images.empty() && managed_hermes && !hermes_bridge.empty()) {
+            // Match the local gateway's native prompt attachment limit.
+            constexpr std::size_t native_limit = 10;
+            for (std::size_t i = 0; i < std::min(images.size(), native_limit); ++i)
+                hermes_gateway_images.emplace_back(images[i]);
+            if (images.size() > native_limit) {
+                effective_prompt += "\n本轮视觉输入含前十张图片。若任务涉及后续图片，请按以下顺序用视觉工具打开：";
+                for (std::size_t i = native_limit; i < images.size(); ++i) effective_prompt += "\n- " + images[i];
+            }
+        } else if (!images.empty()) {
             // Hermes accepts one --image flag. Its single-query parser also
             // treats the leading dropped path as an image, ahead of the flag.
             hermes_image_flag = images[images.size() > 1 ? 1 : 0];
@@ -4782,15 +5184,41 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
             }
         }
 
+        // Hermes freezes the provider at session creation. Retain existing chat/native
+        // sessions; never resume a session created with a different wire protocol.
+        const std::string wire_key = host_is_responses ? "responses|" :
+                                     host_is_anthropic ? "messages|" : "";
+        const bool managed_edits = managed_hermes;
+        const bool plugin_grant = req.work_plugin_context.find("runId") && hermes_image_flag.empty() &&
+                                  !req.read_only_reception && !req.constraints.forbid_skills;
         const std::string route_sig = deterministic_uuid_from_key(
             (inject_work_model
-                ? ((host_is_anthropic ? host_anth_url : host_openai_url) + "|" + req.work_slot_model.model)
+                ? (wire_key + (host_is_anthropic ? host_anth_url : host_openai_url) + "|" + req.work_slot_model.model)
                 : ("native|" + effective_native_provider + "|" + req.native_model)) +
             "|" + req.work_slot_model.reasoning_effort +
             "|" + (req.constraints.forbid_skills ? "nosk" : "sk") +
-            "|" + ((req.constraints.forbid_tests && req.constraints.forbid_network) ? "fileonly" : "full")
+            "|" + ((req.constraints.forbid_tests && req.constraints.forbid_network) ? "fileonly" : "full") +
+            (managed_edits ? "|editor-v1|" + req.hermes_approval_mode + (plugin_grant ? "|tools" : "") +
+                (plugin_grant && req.work_plugin_context.find("ratkin") ? "|ratkin-file" : "") : "")
         ).substr(0, 6);
-        const std::string hermes_sess_title = sess_slug + "-" + route_sig;
+        inv.hermes_route_signature = route_sig;
+        std::string hermes_sess_title = sess_slug + "-" + route_sig;
+        if (!in_bwrap && !req.read_only_reception && req.hermes_handoff_turn > 0) {
+            hermes_sess_title += "-h" + std::to_string(req.hermes_handoff_turn);
+            const auto file = inv.isolated_home_dir / "handoff" /
+                utf8_to_path(deterministic_uuid_from_key(req.session_key) + "-" + std::to_string(req.hermes_handoff_turn) + ".json");
+            if (!req.hermes_handoff_context.empty()) {
+                fs::create_directories(file.parent_path());
+                AtomicWriteOptions opts;
+                opts.existing_root = inv.isolated_home_dir;
+                // Keep the historical user turn separate when Hermes normalizes consecutive user messages.
+                const Json prefill = A{O{{"role", "user"}, {"content", req.hermes_handoff_context}},
+                                       O{{"role", "assistant"}, {"content", "已收到上一阶段的交接记录。"}}};
+                atomic_write_file(file, prefill.dump(), opts);
+            }
+            if (fs::is_regular_file(file, ec))
+                inv.env_overrides.emplace_back("HERMES_PREFILL_MESSAGES_FILE", path_to_utf8(fs::absolute(file)));
+        }
 
         if (req.read_only_reception) {
             inv.args = {
@@ -4813,9 +5241,9 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
                 "--create-if-missing",
                 "--accept-hooks",
                 "--source", "tool",
-                "--yolo",
                 "--checkpoints"
             };
+            if (!managed_edits || req.hermes_approval_mode=="full") inv.args.push_back("--yolo");
             if (req.constraints.forbid_skills) inv.args.push_back("--ignore-rules");
             if (req.constraints.forbid_tests && req.constraints.forbid_network) {
                 inv.args.push_back("-t");
@@ -4835,18 +5263,13 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
         if (inject_work_model) {
             if (host_is_anthropic) {
                 inv.env_overrides.emplace_back("ANTHROPIC_BASE_URL", host_anth_url);
-                inv.args.push_back("--provider");
-                inv.args.push_back("anthropic");
-            } else {
-                inv.args.push_back("--provider");
-                inv.args.push_back("custom");
-                inv.args.push_back("--base-url");
-                inv.args.push_back(host_openai_url);
             }
-            if (!req.work_slot_model.api_key.empty()) {
-                inv.args.push_back("--api-key");
-                inv.args.push_back(req.work_slot_model.api_key);
-            }
+            inv.args.insert(inv.args.end(), {"--provider", host_is_responses ? "openai-api" :
+                host_is_anthropic ? "anthropic" : "custom", "--base-url",
+                host_is_anthropic ? host_anth_url : host_openai_url});
+            // A keyless role endpoint must not borrow an unrelated gateway credential.
+            inv.args.insert(inv.args.end(), {"--api-key", req.work_slot_model.api_key.empty() ?
+                "no-key-required" : req.work_slot_model.api_key});
             inv.args.push_back("-m");
             inv.args.push_back(req.work_slot_model.model);
         } else {
@@ -4859,23 +5282,26 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
                 inv.args.push_back(req.native_model);
             }
         }
-        if (!in_bwrap && req.work_plugin_context.is_object()) {
-            const auto runtime = utf8_to_path(jstr(req.work_plugin_context, "pluginHost")).parent_path();
-            const auto bridge = runtime / L"hermes-work.mjs";
-            if (fs::is_regular_file(bridge, ec) && fs::is_regular_file(runtime / L"hermes-work-session.py", ec)) {
-                inv.args.insert(inv.args.begin(), {path_to_utf8(bridge), "--session", inv.binary_path});
-                inv.binary_path = jstr(req.work_plugin_context, "node");
-                inv.close_stdin_to_stop = true;
-                inv.env_overrides.emplace_back("DIMENSION_HERMES_CONTROL_STDIN", "1");
-                if (req.work_plugin_context.find("runId") && req.image_paths.empty() &&
-                    !req.read_only_reception && !req.constraints.forbid_skills) {
-                    inv.env_overrides.emplace_back("DIMENSION_WORK_PLUGIN_CONTEXT", req.work_plugin_context.dump());
-                }
-                const auto key = std::find(inv.args.begin(), inv.args.end(), "--api-key");
-                if (key != inv.args.end() && key + 1 != inv.args.end()) {
-                    inv.env_overrides.emplace_back("DIMENSION_HERMES_LAUNCH_KEY", *(key + 1));
-                    inv.args.erase(key, key + 2);
-                }
+        if (!hermes_bridge.empty()) {
+            inv.args.insert(inv.args.begin(), {path_to_utf8(hermes_bridge), "--session", inv.binary_path});
+            inv.binary_path = jstr(req.work_plugin_context, "node");
+            inv.close_stdin_to_stop = true;
+            inv.env_overrides.emplace_back("DIMENSION_HERMES_CONTROL_STDIN", "1");
+            if (managed_edits) {
+                inv.env_overrides.emplace_back("DIMENSION_HERMES_EDIT_MODE", req.hermes_approval_mode);
+                if (req.hermes_work_turn.is_object())
+                    inv.env_overrides.emplace_back("DIMENSION_HERMES_WORK_TURN", req.hermes_work_turn.dump());
+            }
+            if (plugin_grant) {
+                inv.env_overrides.emplace_back("DIMENSION_WORK_PLUGIN_CONTEXT", req.work_plugin_context.dump());
+            }
+            if (!hermes_gateway_images.empty()) {
+                inv.env_overrides.emplace_back("DIMENSION_HERMES_WORK_IMAGES", Json(std::move(hermes_gateway_images)).dump());
+            }
+            const auto key = std::find(inv.args.begin(), inv.args.end(), "--api-key");
+            if (key != inv.args.end() && key + 1 != inv.args.end()) {
+                inv.env_overrides.emplace_back("DIMENSION_HERMES_LAUNCH_KEY", *(key + 1));
+                inv.args.erase(key, key + 2);
             }
         }
     } else if (inv.engine_id == "deepseek-harness") {
@@ -4930,22 +5356,23 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
         if (inject_work_model) {
             const std::size_t ctx_win = req.work_slot_model.context_window_tokens >= 8192
                 ? req.work_slot_model.context_window_tokens : 131072U;
-            if (!req.work_slot_model.api_key.empty()) {
-                inv.env_overrides.emplace_back("DIMENSION_WORK_API_KEY", req.work_slot_model.api_key);
-            }
+            // pi-ai resolves this reference before making a request, even for a local server.
+            inv.env_overrides.emplace_back("DIMENSION_WORK_API_KEY",
+                req.work_slot_model.api_key.empty() ? "no-key-required" : req.work_slot_model.api_key);
             patch << "- id: llm-pi-ai\n"
                   << "  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n"
                   << "  config:\n"
                   << "    providers:\n"
                   << "      dimension_work:\n"
                   << "        displayName: \"Dimension Work API\"\n"
-                  << "        api: " << (host_is_anthropic ? "\"anthropic-messages\"" : "\"openai-completions\"") << "\n"
+                  << "        api: " << (host_is_responses ? "\"openai-responses\"" :
+                      host_is_anthropic ? "\"anthropic-messages\"" : "\"openai-completions\"") << "\n"
                   << "        baseURL: " << yaml_double_quote(host_is_anthropic ? host_anth_url : host_openai_url) << "\n"
                   << "        apiKeyEnv: \"DIMENSION_WORK_API_KEY\"\n"
                   << "        models:\n"
                   << "          - id: " << yaml_double_quote(req.work_slot_model.model) << "\n"
                   << "            contextWindow: " << ctx_win << "\n"
-                  << (valid_effort ? "            reasoning: true\n" : "")
+                  << (valid_effort ? "            reasoningEfforts:\n              " + effort + ": " + effort + "\n" : "")
                   << "- id: agent-default-model\n"
                   << "  name: \"@deepseek-ai/dsh-agent-default-model\"\n"
                   << "  config:\n"
@@ -4980,10 +5407,13 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
             }
         }
 
-        const fs::path patch_file = inv.isolated_home_dir / L"dimension-run.patch.yml";
+        // One character may launch a second task before the first CLI has read its patch.
+        const auto patch_text = patch.str();
+        const auto patch_name = "dsh-" + sha256_hex(patch_text).substr(0, 32) + ".patch.yml";
+        const fs::path patch_file = inv.isolated_home_dir / utf8_to_path(patch_name);
         AtomicWriteOptions wopts;
         wopts.existing_root = inv.isolated_home_dir;
-        atomic_write_file(patch_file, patch.str(), wopts);
+        atomic_write_file(patch_file, patch_text, wopts);
 
         // Multi-turn session adoption (Windows host mode)
         const std::string cwd_sig = deterministic_uuid_from_key(path_to_utf8(ws_abs)).substr(0, 6);
@@ -5018,7 +5448,7 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
 
         inv.args = {
             "--profile", "headless",
-            "--patch", in_bwrap ? (task_dir_arg_path + "/dimension-run.patch.yml") : path_to_utf8(patch_file),
+            "--patch", in_bwrap ? (task_dir_arg_path + "/" + patch_name) : path_to_utf8(patch_file),
             "--json"
         };
         if (!existing_sess_id.empty()) {
@@ -5171,8 +5601,8 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
             }
         }
         inv.args = req.read_only_reception
-            ? std::vector<std::string>{"exec", "--json", "--sandbox", "read-only", "--skip-git-repo-check"}
-            : std::vector<std::string>{"exec", "--json", "--full-auto", "--skip-git-repo-check"};
+            ? std::vector<std::string>{"exec", "--json", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check"}
+            : std::vector<std::string>{"exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check"};
         if (!req.read_only_reception) {
             if (req.constraints.forbid_skills) {
                 inv.args.push_back("--ignore-rules");
@@ -5201,7 +5631,21 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
                 inv.args.push_back(mapped);
             }
         }
-        if (req.read_only_reception) {
+        if (req.verbatim_prompt && !req.read_only_reception && !req.session_key.empty() && !in_bwrap) {
+            // Resume only this Work thread's own Codex session, never the CLI's global latest.
+            const auto map_dir = inv.isolated_home_dir / "session-map";
+            fs::create_directories(map_dir, ec);
+            const auto key = A{req.bot_id, req.session_key, path_to_utf8(ws_abs.lexically_normal()),
+                               req.model_source, req.native_provider, host_openai_url, chosen_m,
+                               env_var_utf8(L"CODEX_HOME")};
+            inv.session_id_map_file = map_dir / (deterministic_uuid_from_key(Json(key).dump()) + ".id");
+            const auto previous = trim_copy(read_small_file(inv.session_id_map_file));
+            if (codex_thread_id(previous)) {
+                inv.args.push_back("resume");
+                inv.args.push_back(previous);
+            }
+        }
+        if (req.read_only_reception || req.verbatim_prompt) {
             inv.args.push_back("-");
             inv.stdin_payload = effective_prompt;
         } else {
@@ -5471,9 +5915,16 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
 
 CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
                                     const CliEventCallback& on_event,
-                                    std::stop_token stop) {
+                                    std::stop_token stop,
+                                    const std::vector<CliHarnessDescriptor>& discovered) {
     const auto started_at = std::chrono::steady_clock::now();
-    PreparedCliInvocation inv = prepare_cli_invocation(req);
+    PreparedCliInvocation inv = prepare_cli_invocation(req, discovered);
+    std::string approval_bridge;
+    if (inv.close_stdin_to_stop && req.confirm_hermes_action && !req.read_only_reception) {
+        std::random_device random;
+        for (unsigned i = 0; i < 6; ++i) approval_bridge += std::to_string(random()) + "-";
+        inv.env_overrides.emplace_back("DIMENSION_HERMES_APPROVAL_BRIDGE", approval_bridge);
+    }
     std::string kimi_marker;
     if (!inv.use_bwrap_sandbox && !req.read_only_reception && inv.engine_id == "kimi-code" &&
         std::find(inv.args.begin(), inv.args.end(), "-S") == inv.args.end()) {
@@ -5502,7 +5953,9 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
 
     // Take pre-execution snapshot to detect created/updated files and build Red/Green Diffs.
     // Read-only reception calls never touch the workspace, so skip disk traversal completely.
-    const auto before_snap = req.read_only_reception ? std::map<std::string, FileSnap>{} : snapshot_workspace(ws_abs);
+    const bool patch_required = req.require_hermes_patch && inv.engine_id == "hermes";
+    const auto before_snap = req.read_only_reception ? WorkspaceSnapshot{} : snapshot_workspace(ws_abs, patch_required);
+    const auto original_patch_hashes = patch_required ? patch_baseline(req, ws_abs, before_snap) : std::optional<PatchHashes>{};
 
     std::wstring cmd_line;
     bool unc_batch = false;
@@ -5670,23 +6123,227 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
     }
 
     std::mutex state_mu;
+    bool session_saved = false;
+    const auto save_session = [&] {
+        if (session_saved || inv.session_id_map_file.empty() || out.native_session_id.empty()) return;
+        try {
+            AtomicWriteOptions opts;
+            opts.existing_root = inv.isolated_home_dir;
+            atomic_write_file(inv.session_id_map_file, out.native_session_id + "\n", opts);
+            session_saved = true;
+        } catch (...) {} // Retry at normal shutdown if the initial write was interrupted.
+    };
     std::string streamed_text_acc;
     std::string plain_stdout_fallback;
     std::string stderr_capture;
 
+    std::mutex approval_pipe;
+    std::string approval_token;
+    std::jthread approval_worker;
+    auto consume_approval = [&](std::string_view line) {
+        if (approval_bridge.empty() || line.size() > 16384 || !line.starts_with("{\"type\": \"dimension.approval")) return false;
+        try {
+            const auto packet = Json::parse(line);
+            const auto token = jstr(packet, "token");
+            if (jstr(packet, "bridge") != approval_bridge || token.size() != 32 ||
+                token.find_first_not_of("0123456789abcdef") != std::string::npos) return true;
+            const auto type = jstr(packet, "type");
+            if (type == "dimension.approval.closed") {
+                if (approval_token == token) approval_worker.request_stop();
+            } else if (type == "dimension.approval" && token != approval_token) {
+                approval_worker.request_stop();
+                if (approval_worker.joinable()) approval_worker.join();
+                approval_token = token;
+                const Json request = O{{"token", token}, {"command", jstr(packet,"command")},
+                                       {"description", jstr(packet,"description")}};
+                approval_worker = std::jthread([&, request, token](std::stop_token ticket_stop) {
+                    bool allow = false;
+                    try { allow = req.confirm_hermes_action(request, ticket_stop); } catch (...) {}
+                    std::lock_guard lock(approval_pipe);
+                    if (stop.stop_requested() || ticket_stop.stop_requested() || !in_write.h) return;
+                    const auto reply = Json(O{{"token", token}, {"choice", allow ? "once" : "deny"}}).dump() + "\n";
+                    DWORD written = 0;
+                    WriteFile(in_write.h, reply.data(), static_cast<DWORD>(reply.size()), &written, nullptr);
+                });
+            }
+        } catch (...) {}
+        return true;
+    };
+    std::map<std::string,std::string> recovered_files;
+    PatchWrites patch_writes;
+    std::optional<std::set<std::string>> patch_scope;
+    std::optional<PatchHashes> file_scope;
+    PatchHashes file_bases;
+    bool mixed_commands = false;
+    bool attached_original = false;
+    bool hermes_terminal = false;
+    bool hermes_journal_active = false;
+    bool work_tools_unavailable = false;
+    const bool scoped_hermes_stop = inv.engine_id == "hermes" && inv.close_stdin_to_stop &&
+        !approval_bridge.empty() && req.hermes_work_turn.is_object();
     auto handle_stdout_line = [&](std::string_view raw_line, bool terminated) {
         const std::string utf8_line = ensure_valid_utf8(raw_line);
         std::string_view line(utf8_line);
+        if (consume_approval(line)) return;
+        if (line.starts_with("{\"type\": \"dimension.patch_write\"")) {
+            if (patch_required && !approval_bridge.empty() && line.size() <= 8192) try {
+                const auto packet = Json::parse(line);
+                const auto filename = jstr(packet,"path"), before = jstr(packet,"before"), after = jstr(packet,"after");
+                if (jstr(packet,"bridge") != approval_bridge || !is_file_digest(before) || !is_file_digest(after) ||
+                    before == after || !is_patch_path(filename)) return;
+                if (patch_writes.size() < 4000 || patch_writes.contains(filename)) {
+                    auto& writes = patch_writes[filename];
+                    if (writes.size() < 256) writes.emplace(before,after);
+                }
+            } catch (...) {}
+            return;
+        }
+        if (line.starts_with("{\"type\": \"dimension.file_scope\"")) {
+            if (!patch_required && inv.engine_id == "hermes" && !approval_bridge.empty() &&
+                req.hermes_work_turn.is_object() && line.size() <= 256U * 1024U) try {
+                const auto packet = Json::parse(line);
+                if (jstr(packet,"bridge") != approval_bridge) return;
+                const auto& files = packet.at("files").as_object();
+                if (files.size() > 128) return;
+                PatchHashes scope;
+                for (const auto& [name, value] : files) {
+                    if (!is_patch_path(name) || !value.is_string() || !is_file_digest(value.as_string())) return;
+                    scope.emplace(name, value.as_string());
+                }
+                PatchHashes bases;
+                for (const auto& [name,value] : packet.at("bases").as_object()) {
+                    if (!scope.contains(name) || !value.is_string() ||
+                        (!value.as_string().empty() && !is_file_digest(value.as_string()))) return;
+                    bases.emplace(name,value.as_string());
+                }
+                mixed_commands = jbool(packet,"mixedCommands");
+                file_bases = std::move(bases);
+                file_scope = std::move(scope);
+            } catch (...) {}
+            return;
+        }
+        if (line.starts_with("{\"type\": \"dimension.patch_scope\"")) {
+            if (patch_required && !approval_bridge.empty() && line.size() <= 256U * 1024U) try {
+                const auto packet = Json::parse(line);
+                if (jstr(packet,"bridge") != approval_bridge) return;
+                const auto& files = packet.at("paths").as_array();
+                if (files.empty() || files.size() > 128) return;
+                std::set<std::string> paths;
+                for (const auto& file : files) {
+                    const auto& path = file.as_string();
+                    if (!is_patch_path(path) || !paths.insert(path).second) return;
+                }
+                patch_scope = std::move(paths);
+            } catch (...) {}
+            return;
+        }
+        if (line.starts_with("{\"type\": \"dimension.provider_wait\"")) {
+            if (inv.engine_id=="hermes" && !approval_bridge.empty() && req.hermes_work_turn.is_object() && line.size()<=1024) try {
+                const auto packet = Json::parse(line);
+                const auto mode = jstr(packet,"mode");
+                const double attempt=jnum(packet,"attempt",-1), total=jnum(packet,"total",-1), seconds=jnum(packet,"seconds",-1);
+                if (jstr(packet,"bridge")==approval_bridge && (mode=="retry" || mode=="recovery" || mode=="correction") &&
+                    seconds>=0 && seconds<=3600 && seconds==static_cast<int>(seconds) &&
+                    attempt>=1 && attempt<=total && total<=999 && attempt==static_cast<int>(attempt) &&
+                    total==static_cast<int>(total) && on_event) {
+                    NormalizedCliEvent wait;
+                    wait.kind = "provider_wait";
+                    if (mode=="correction") {
+                        wait.text = "这批工具指令有误，尚未执行。Hermes 正在自动重试（" +
+                            std::to_string(static_cast<int>(attempt)) + "/" +
+                            std::to_string(static_cast<int>(total)) + "），无需重新发送。";
+                    } else {
+                        wait.text = "模型接口暂时没有响应，Hermes 正在自动重试，无需重新发送。";
+                    }
+                    wait.duration_ms = static_cast<int>(seconds)*1000;
+                    on_event(wait);
+                }
+            } catch (...) {}
+            return;
+        }
+        if (line.starts_with("{\"type\": \"dimension.hermes_status\"")) {
+            if (scoped_hermes_stop && line.size() <= 1024) try {
+                const auto packet = Json::parse(line);
+                if (jstr(packet,"bridge") != approval_bridge) return;
+                const auto status = jstr(packet,"status");
+                if (on_event && (status == "connecting" || status == "binding" || status == "admitted")) {
+                    NormalizedCliEvent phase;
+                    phase.kind = "startup";
+                    phase.text = status;
+                    on_event(phase);
+                    return;
+                }
+                if (status == "terminal") hermes_terminal = true;
+                if (status == "unknown_turn") {
+                    const auto proof = jstr(packet, "proof");
+                    if (proof.size() == 64 && proof.find_first_not_of("0123456789abcdef") == std::string::npos)
+                        out.hermes_unknown_turn = proof;
+                }
+                if (status == "work_tools_unavailable" && hermes_journal_active) work_tools_unavailable = true;
+                if (status == "journal_active") hermes_journal_active = true;
+                if (status == "journal_inactive") hermes_journal_active = false;
+                if (status == "iteration_limit") {
+                    const auto limit = jnum(packet,"limit",0);
+                    if (limit > 0 && limit <= 999999999 && limit == static_cast<int>(limit))
+                        out.hermes_iteration_limit = static_cast<int>(limit);
+                }
+            } catch (...) {}
+            return;
+        }
+        if (line.starts_with("{\"type\": \"dimension.prompt_usage\"")) {
+            if (!approval_bridge.empty() && req.hermes_work_turn.is_object() && inv.engine_id=="hermes" && line.size()<=2048) try {
+                const auto pkt=Json::parse(line);
+                const double used=jnum(pkt,"used",0), window=jnum(pkt,"window",0);
+                if (jstr(pkt,"bridge")==approval_bridge && used>0 && used<=2000000000 && used==static_cast<int>(used)) {
+                    std::lock_guard lk(state_mu);
+                    out.last_prompt_tokens=static_cast<int>(used);
+                    out.last_prompt_window=window>0 && window<=2000000000 && window==static_cast<int>(window)?static_cast<int>(window):0;
+                    // A settlement may be seen twice during recovery. Replace
+                    // this snapshot instead of accumulating individual deltas.
+                    out.hermes_work_usage=Json();
+                    if (const auto* fields=pkt.find("workUsage");fields && fields->is_object()) {
+                        O safe;
+                        for (const auto* key:{"requests","rejected","missingInput","missingCache",
+                                "acceptedInput","acceptedCache","rejectedInput","rejectedCache","rejectedOutput","missingRejectedOutput"}) {
+                            const auto n=jnum(*fields,key,-1);
+                            if (n<0 || n>2000000000 || n!=static_cast<int>(n)) return;
+                            safe[key]=n;
+                        }
+                        if (fields->as_object().size()==safe.size()) out.hermes_work_usage=std::move(safe);
+                    }
+                }
+            } catch (...) {}
+            return;
+        }
+        if (line.starts_with("{\"type\": \"dimension.recovered_file\"")) {
+            if (!approval_bridge.empty() && req.hermes_work_turn.is_object() && line.size() <= 16384) try {
+                const auto pkt = Json::parse(line);
+                const auto rel = jstr(pkt,"path"), sha = jstr(pkt,"sha256");
+                if (jstr(pkt,"bridge")==approval_bridge && !rel.empty() && rel.size()<=4096 &&
+                    (sha.empty() || (sha.size()==64 && sha.find_first_not_of("0123456789abcdef")==std::string::npos)) &&
+                    (recovered_files.size()<128 || recovered_files.contains(rel))) recovered_files[rel]=sha;
+            } catch (...) {}
+            return;
+        }
         NormalizedCliEvent ev;
         if (parse_cli_json_event(inv.engine_id, line, ev)) {
+            if (ev.kind == "recovery" && (ev.text == "已接回仍在执行的 Hermes 任务" || ev.text == "已取回 Hermes 在后台完成的答复"))
+                attached_original = true;
             if (ev.detected_dev_url.empty()) {
                 ev.detected_dev_url = extract_local_dev_url(ev.output.empty() ? ev.text : ev.output);
             }
             {
                 std::lock_guard lk(state_mu);
-                if (!ev.session_id.empty()) out.native_session_id = ev.session_id;
+                if (inv.engine_id == "codex") {
+                    if (ev.kind == "init" && codex_thread_id(ev.session_id) && out.native_session_id.empty()) {
+                        out.native_session_id = ev.session_id;
+                        // Record the exact thread before the host can be interrupted mid-turn.
+                        save_session();
+                    }
+                } else if (!ev.session_id.empty()) out.native_session_id = ev.session_id;
                 if (ev.kind == "commentary" && !ev.text.empty()) {
-                    streamed_text_acc += ev.text;
+                    if (ev.complete_message) streamed_text_acc = ev.text;
+                    else streamed_text_acc += ev.text;
                 } else if (ev.kind == "usage") {
                     if (ev.cached_input_tokens) out.cached_input_tokens = ev.cached_input_tokens;
                     out.input_tokens += ev.input_tokens;
@@ -5696,6 +6353,8 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
                     if (!ev.text.empty()) out.final_response = ev.text;
                     out.input_tokens = std::max(out.input_tokens, ev.input_tokens);
                     out.output_tokens = std::max(out.output_tokens, ev.output_tokens);
+                    out.cli_eligibility_denied = req.read_only_reception && ev.cli_eligibility_denied &&
+                        out.error_detail.empty();
                     if (ev.is_error && out.error_detail.empty()) out.error_detail = ev.text;
                 }
             }
@@ -5803,15 +6462,27 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
     }
     bool timed_out = false;
 
+    HandleGuard stopped_event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    std::stop_callback wake_when_stopped(stop, [&] { if (stopped_event.h) SetEvent(stopped_event.h); });
+    const HANDLE watched[] = {proc_h.h, stopped_event.h};
     while (true) {
-        const DWORD wait_rc = WaitForSingleObject(proc_h.h, 80);
+        const DWORD wait_rc = stopped_event.h ? WaitForMultipleObjects(2, watched, FALSE, 80) :
+            WaitForSingleObject(proc_h.h, 80);
         if (wait_rc == WAIT_OBJECT_0) break;
         out.cancelled = stop.stop_requested();
         timed_out = !out.cancelled && deadline && std::chrono::steady_clock::now() >= *deadline;
         if (out.cancelled || timed_out) {
             // Hermes turns live in a shared gateway. Let the client stop its admission before detaching.
             if (inv.close_stdin_to_stop) {
-                in_write = HandleGuard{};
+                { std::lock_guard lock(approval_pipe);
+                    if (in_write.h && !approval_bridge.empty() && req.hermes_work_turn.is_object()) {
+                        // EOF alone can be a crashed host. Only this packet is a user stop.
+                        auto msg = Json(O{{"control","stop"},{"bridge",approval_bridge}}).dump()+"\n";
+                        DWORD written=0;
+                        WriteFile(in_write.h,msg.data(),static_cast<DWORD>(msg.size()),&written,nullptr);
+                    }
+                    in_write = HandleGuard{};
+                }
                 if (WaitForSingleObject(proc_h.h, 6000) == WAIT_OBJECT_0) break;
             }
             const UINT exit_code = out.cancelled ? 130 : 124;
@@ -5849,14 +6520,42 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
     }
 
     if (stdout_reader.joinable()) stdout_reader.join();
+    approval_worker.request_stop();
+    if (approval_worker.joinable()) approval_worker.join();
     if (stderr_reader.joinable()) stderr_reader.join();
     fs::remove(inv.temp_query_file, ec);
+    bool never_submitted = false;
+    if (scoped_hermes_stop && (stop.stop_requested() || work_tools_unavailable) && hermes_journal_active &&
+        jnum(req.hermes_work_turn, "recoverFirst", -1) == 0) {
+        // This adapter records the input atomically before prompt.submit. It has
+        // exited, so an absent or earlier record proves this input stayed local.
+        const auto journal = utf8_to_path(jstr(req.hermes_work_turn, "file"));
+        std::error_code journal_error;
+        const auto exists = fs::exists(journal, journal_error);
+        if (!journal_error && journal.is_absolute() && !exists) never_submitted = true;
+        else if (exists && !journal_error && fs::file_size(journal, journal_error) <= 4096 && !journal_error) try {
+            const auto record = Json::parse(read_small_file(journal), 4096);
+            const auto input = jnum(record, "input", 0);
+            const auto attempt = jnum(record, "attempt", 0);
+            never_submitted = input >= 1 && input < jnum(req.hermes_work_turn, "input", 0) &&
+                attempt >= 1 && attempt <= jnum(req.hermes_work_turn, "attempt", 0);
+        } catch (...) {}
+    }
+    // Only the stop path carries earlier unsent revisions into a later dispatch.
+    // Tool setup failures require a fresh, explicit request from the user.
+    out.hermes_tools_unavailable = work_tools_unavailable && never_submitted && !stop.stop_requested();
+    out.hermes_never_submitted = never_submitted && stop.stop_requested();
+    out.hermes_stop_unconfirmed = scoped_hermes_stop && stop.stop_requested() && !hermes_terminal && !never_submitted;
 
     stderr_capture = ensure_valid_utf8(stderr_capture);
     streamed_text_acc = ensure_valid_utf8(streamed_text_acc);
     plain_stdout_fallback = ensure_valid_utf8(plain_stdout_fallback);
     out.final_response = ensure_valid_utf8(out.final_response);
     out.error_detail = ensure_valid_utf8(out.error_detail);
+
+    if (inv.engine_id=="codex" && !inv.session_id_map_file.empty() && out.exit_code==0) {
+        try { read_codex_usage(out); } catch (...) {} // Optional telemetry cannot invalidate delivery.
+    }
 
     // Extract session_id from stderr if CLI printed `session_id: xxx` there
     if (inv.engine_id == "kimi-code" && out.exit_code == 0 && out.native_session_id.empty()) {
@@ -5868,7 +6567,7 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
             out.native_session_id = find_kimi_session(kimi_session_bucket(home, req.workspace_dir), kimi_marker);
         }
     }
-    if (inv.engine_id != "kimi-code" && out.native_session_id.empty() && !stderr_capture.empty()) {
+    if (inv.engine_id != "codex" && inv.engine_id != "kimi-code" && out.native_session_id.empty() && !stderr_capture.empty()) {
         static const std::regex kSessRe(R"(session_id:\s*([A-Za-z0-9._:-]+))");
         std::smatch m;
         if (std::regex_search(stderr_capture, m, kSessRe) && m.size() > 1) {
@@ -5876,18 +6575,107 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
         }
     }
 
-    if (!inv.session_id_map_file.empty() && !out.native_session_id.empty()) {
-        try {
-            AtomicWriteOptions wopts;
-            wopts.existing_root = inv.isolated_home_dir;
-            atomic_write_file(inv.session_id_map_file, out.native_session_id + "\n", wopts);
-        } catch (...) {}
-    }
+    save_session();
 
     out.duration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - started_at).count();
+    std::string patch_issue, stale_file;
     if (!req.read_only_reception) {
-        out.file_deltas = diff_workspace_snapshots(ws_abs, before_snap);
+        const auto after = snapshot_workspace(ws_abs, patch_required, file_scope ? &*file_scope : nullptr);
+        out.file_deltas = diff_workspace_snapshots(ws_abs, before_snap, after);
+        auto matches = [&](const std::string& rel, const std::string& hash) {
+            const auto it = after.files.find(rel);
+            if (hash.empty() || it == after.files.end()) return false;
+            const auto& file = it->second;
+            return !file.sha256.empty() ? file.sha256 == hash :
+                file.captured_text && source_data_digest(file.text_content) == hash;
+        };
+        // A complete native file-tool transcript bounds attribution. Never
+        // expose unrelated disk activity as this turn's delivery or undo entry.
+        if (file_scope && !attached_original) {
+            for (const auto& [name,hash] : *file_scope)
+                if (!matches(name,hash)) { stale_file = name; break; }
+            std::erase_if(out.file_deltas,[&](const auto& delta) {
+                const auto entry = file_scope->find(delta.relative_path);
+                if (entry != file_scope->end()) return !matches(entry->first,entry->second);
+                if (mixed_commands) {
+                    ++out.observed_count;
+                    if (out.observed_paths.size() < 128 && delta.relative_path.size() <= 1024)
+                        out.observed_paths.push_back(delta.relative_path);
+                }
+                return true;
+            });
+            // If another editor changed the input, a workspace snapshot taken
+            // before the task cannot safely undo the actual edit.
+            for (auto& delta : out.file_deltas) {
+                const auto base = file_bases.find(delta.relative_path);
+                if (base != file_bases.end() && (!delta.before_available || base->second.empty() ||
+                    source_data_digest(delta.before_content) != base->second)) {
+                    delta.before_content.clear();
+                    delta.before_available = false;
+                    delta.created = false;
+                }
+            }
+        }
+        if (patch_required) {
+            if (!original_patch_hashes) patch_issue = "缺少本轮编辑前的文件记录。";
+            else if (patch_scope) {
+                PatchHashes verified;
+                for (const auto& path : *patch_scope) {
+                    const auto before = original_patch_hashes->find(path);
+                    const auto final = after.files.find(path);
+                    if (before != original_patch_hashes->end() && final != after.files.end() &&
+                        before->second != final->second.sha256 &&
+                        has_patch_chain(patch_writes,path,before->second,final->second.sha256)) {
+                        verified.emplace(path,final->second.sha256);
+                    } else if (patch_issue.empty()) patch_issue = path;
+                }
+                // An unrelated edit belongs to its writer. It must not become a
+                // task artifact or a rollback entry merely because it was concurrent.
+                std::erase_if(out.file_deltas, [&](const auto& delta) { return !verified.contains(delta.relative_path); });
+                std::erase_if(recovered_files, [&](const auto& item) { return !verified.contains(item.first); });
+                if (attached_original) recovered_files = std::move(verified);
+            } else {
+                const auto final_hashes = workspace_hashes(after);
+                bool verified = false;
+                for (const auto& [file, before] : *original_patch_hashes) {
+                    const auto now = final_hashes.find(file);
+                    if (now == final_hashes.end()) {
+                        if (after.complete) { patch_issue = file; break; }
+                        continue;
+                    }
+                    if (before == now->second) continue;
+                    if (!has_patch_chain(patch_writes,file,before,now->second)) { patch_issue = file; break; }
+                    verified = true;
+                    if (attached_original) recovered_files[file] = now->second;
+                }
+                if (patch_issue.empty()) {
+                    for (const auto& delta : out.file_deltas) {
+                        const auto before = original_patch_hashes->find(delta.relative_path);
+                        if (before != original_patch_hashes->end() && before->second.empty()) {
+                            patch_issue = delta.relative_path;
+                            break;
+                        }
+                    }
+                }
+                if (patch_issue.empty() && !verified) patch_issue = "缺少实际写入的 patch 回执。";
+            }
+        }
+        if (attached_original) std::erase_if(out.file_deltas, [&](const WorkspaceFileDelta& d) {
+            const auto it = recovered_files.find(d.relative_path);
+            return it == recovered_files.end() || (!it->second.empty() && !matches(d.relative_path,it->second));
+        });
+        for (const auto& [rel, hash] : recovered_files) {
+            if (!matches(rel,hash) || std::any_of(out.file_deltas.begin(),out.file_deltas.end(),
+                    [&](const auto& d){return d.relative_path==rel;})) continue;
+            const auto& snap = after.files.at(rel);
+            WorkspaceFileDelta d;
+            d.absolute_path = ws_abs / utf8_to_path(rel); d.relative_path = rel; d.bytes = snap.size;
+            d.after_content = snap.text_content; d.after_available = snap.captured_text;
+            d.after_sha256 = hash;
+            // A receipt proves the current bytes, never the pre-crash contents or that the file was new.
+            out.file_deltas.push_back(std::move(d));
+        }
     }
 
     if (out.final_response.empty()) {
@@ -5901,10 +6689,25 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
         out.success = false;
         const auto timeout_sec = std::chrono::duration_cast<std::chrono::seconds>(*deadline - started_at).count();
         out.error_detail = "CLI 执行超过单轮时间上限（" + std::to_string(timeout_sec) + "s）";
+    } else if (out.exit_code == 0 && inv.engine_id == "hermes" && req.verbatim_prompt &&
+               !out.input_tokens && !out.output_tokens && trim_copy(req.prompt).starts_with("/") &&
+               out.final_response.starts_with("Unknown command \x60/") &&
+               out.final_response.find("\x60. Type /commands to see what's available") != std::string::npos) {
+        out.success = false;
+        out.error_detail = out.final_response;
+    } else if (out.exit_code == 0 && !stale_file.empty()) {
+        out.success = false;
+        out.error_detail = "stale_delivery_file: 「" + stale_file +
+            "」与 Hermes 写入回执不一致或无法核验。已保留磁盘上的当前版本，请重新读取并核对。";
+    } else if (out.exit_code == 0 && !patch_issue.empty()) {
+        out.error_detail = "edit_method_unverified: 未能用 patch 写入回执核对现有文件的改动。"
+            "项目文件已保留。需要核对 " + patch_issue;
     } else if (out.exit_code == 0) {
         out.success = true;
     } else {
         out.success = false;
+        out.cli_eligibility_denied = out.cli_eligibility_denied && !out.input_tokens && !out.output_tokens &&
+            streamed_text_acc.empty() && plain_stdout_fallback.empty() && out.native_session_id.empty();
         if (out.error_detail.empty()) {
             out.error_detail = trim_copy(stderr_capture.empty() ? out.final_response : stderr_capture);
         }
@@ -8050,7 +8853,8 @@ ModelReply call_cli_as_work_lead(const ModelConfig& config,
                                  std::stop_token stop,
                                  const std::filesystem::path& wsl_executable,
                                  const std::string& sandbox_distribution,
-                                 const std::string& execution_policy) {
+                                 const std::string& execution_policy,
+                                 const Json& hermes_launcher) {
     if (config.protocol != "cli-reception" || config.cli_engine_id.empty()) {
         throw ModelError(ModelFailure::Transport, "无效的 Work 接待 CLI 模型配置");
     }
@@ -8157,6 +8961,11 @@ ModelReply call_cli_as_work_lead(const ModelConfig& config,
     req.execution_policy = execution_policy.empty() ? std::string("host_only") : execution_policy;
     req.require_exact_engine = true;
     req.read_only_reception = true;
+    if (config.cli_engine_id=="hermes" && !jstr(hermes_launcher,"node").empty() && !jstr(hermes_launcher,"pluginHost").empty()) {
+        // Reuse the installed interpreter for a single inference in this profile.
+        // No runId here: read-only reception has no Work MCP grant.
+        req.work_plugin_context = O{{"node",jstr(hermes_launcher,"node")},{"pluginHost",jstr(hermes_launcher,"pluginHost")}};
+    }
     req.timeout_seconds = timeout_sec;
 
     bool streamed_text = false;
@@ -8209,7 +9018,8 @@ ModelReply call_cli_as_work_lead(const ModelConfig& config,
         if (detail.find("超过单轮时间上限") != std::string::npos) {
             throw ModelError(ModelFailure::Timeout, "本机 Code CLI (" + cli_res.resolved_engine_name + ") 接待超时：" + detail);
         }
-        throw ModelError(ModelFailure::Transport, "本机 Code CLI (" + cli_res.resolved_engine_name + ") 接待失败：" + detail);
+        throw ModelError(ModelFailure::Transport, "本机 Code CLI (" + cli_res.resolved_engine_name + ") 接待失败：" + detail,
+                         0, cli_res.cli_eligibility_denied ? ModelSubmission::CliEligibilityDenied : ModelSubmission::Unknown);
     }
 
     ModelReply reply = parse_cli_reception_reply(cli_res.final_response, tools);

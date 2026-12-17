@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 SOURCE = Path(__file__).resolve().parents[1]
-RUNTIME = "attachment-reader.mjs coplay-protocol.mjs cross-harness-mcp.mjs hermes-work.mjs hermes-project-checks.mjs hermes-work-session.py local-dsh-discovery.mjs plugin-host-guard.mjs plugin-host.mjs".split()
+RUNTIME = "gameqa.mjs gameqa-domain.mjs gameqa-export.mjs builtin-project-checks.mjs codex-skills.mjs hermes-mixed-jest.cjs hermes-work-gateway.py attachment-reader.mjs coplay-protocol.mjs cross-harness-mcp.mjs hermes-work.mjs hermes-project-checks.mjs hermes-work-session.py local-dsh-discovery.mjs plugin-host-guard.mjs plugin-host.mjs".split()
 OPTIONAL_RUNTIME = "website-egress.mjs website-guide.mjs website-sandbox-proxy.mjs website-sandbox.mjs".split()
 LINUX = "dimension-desktop-helper dimension-exec-helper dimension-sandbox-root.sh dimension-software-helper dimension-userns.py dimension-workspace-root.py".split()
 
@@ -48,7 +48,7 @@ def package():
     work.mkdir(parents=True, exist_ok=True)
     build = Path(tempfile.mkdtemp(prefix="package-", dir=work))
     payload = build/"payload"
-    prefix = Path("app/native-release/public-0.7.36")
+    prefix = Path("app/native-release/public-0.7.37")
     dest = payload/prefix
     config = json.loads((a.install/"native-client.json").read_text(encoding="utf-8-sig"))
     release = (a.install/config["ui"]).resolve().parent
@@ -60,6 +60,13 @@ def package():
     computer = release/"native/DimensionAgent-computer.exe"
     if computer.is_file():
         copy(computer, dest/"native/DimensionAgent-computer.exe")
+    copy(release/"native/Dimension-gameqa.exe", dest/"native/Dimension-gameqa.exe")
+    for skill in ("work-local-tools", "work-visual-review", "ratkin-routing", "work-file-verification"):
+        rel = Path("runtime/champion-plugin/skills") / skill / "SKILL.md"
+        copy(release/rel, dest/rel)
+    for data in ("categories_2026_06_25.json", "table_2026_06_25.csv"):
+        rel = Path("runtime/champion-plugin/skills/ratkin-routing/references") / data
+        copy(release/rel, dest/rel)
     for name in RUNTIME:
         copy(release/"runtime"/name, dest/"runtime"/name)
     for name in OPTIONAL_RUNTIME:

@@ -669,7 +669,7 @@ export function createStoryTheaterV3Controller({
             return `<div class="stv3-secret-row${val ? ' has-note' : ''}" data-secret-bid="${esc(mid)}">
               <div class="stv3-secret-row-head">
                 <span>${esc(botNameOf(mid))}</span>
-                ${val ? '<span class="stv3-secret-badge">已埋底牌</span>' : '<span style="font-size:11px;opacity:0.55;">未埋密信</span>'}
+                ${val ? '<span class="stv3-secret-badge">已埋底牌</span>' : '<span style="font-size:var(--fs-11);opacity:0.55;">未埋密信</span>'}
               </div>
               <input type="text" class="stv3-input" placeholder="输入仅 ${esc(botNameOf(mid))} 一人可见的秘密底牌或私密导演指令（留空清除）…" value="${esc(val)}">
             </div>`;
@@ -800,7 +800,7 @@ export function createStoryTheaterV3Controller({
             </div>
           </div>
           <div class="stv3-tree-rewind-bar" id="stv3TreeRewindBar" hidden>
-            <div id="stv3TreeSelectedLabel" style="font-size:13px;color:#f7deb0;font-weight:600;"></div>
+            <div id="stv3TreeSelectedLabel" style="font-size:var(--fs-13);color:#f7deb0;font-weight:600;"></div>
             <div class="stv3-tree-rewind-row">
               <input type="text" class="stv3-input" id="stv3TreeDirective" placeholder="输入从此幕起改写的 IF 线走向（留空则直接重演）…">
               <button type="button" class="stv3-btn is-primary" id="stv3TreeGoBtn">开启 IF 线</button>

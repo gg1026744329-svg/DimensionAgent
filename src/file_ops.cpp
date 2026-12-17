@@ -178,6 +178,8 @@ std::string safe_utf8_preview(std::string_view line, std::size_t max_bytes = 240
 
 } // namespace
 
+std::wstring normalized_file_key(const fs::path& path) { return lock_key_for(path); }
+
 std::string sha256_hex(std::string_view bytes) {
     BCRYPT_ALG_HANDLE alg = nullptr;
     if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0)
@@ -230,7 +232,14 @@ FileEditResult edit_file_locked(const FileEditRequest& request,
     const bool has_crlf = original.find("\r\n") != std::string::npos;
     const std::string eol_name = has_crlf ? "CRLF" : "LF";
 
-    if (!request.expected_sha256.empty() && request.expected_sha256 != before_sha) {
+    const auto* batch = request.batch;
+    const bool sibling = !request.expected_sha256.empty() && request.expected_sha256 != before_sha;
+    // Always check the latest trusted receipt against disk, including when an
+    // external editor restored the model's original bytes between two edits.
+    if ((!request.observed_sha256.empty() && request.observed_sha256 != before_sha) ||
+        (sibling && (!batch || request.replace_all || request.observed_sha256.empty() ||
+                     batch->file != request.target_path || batch->root != request.root ||
+                     batch->latest_sha != before_sha || batch->base_sha != request.expected_sha256))) {
         return {false, 0, before_sha, before_sha, eol_name,
                 "并发冲突：文件已被其他队友任务或外部编辑器修改，请先调用 read_file 读取最新内容后再做局部修改"};
     }
@@ -259,17 +268,60 @@ FileEditResult edit_file_locked(const FileEditRequest& request,
                 " 处；为防止误改其他段落，请在 target 中多包含几行上下文使其唯一，或显式传 replaceAll=true"};
     }
 
+    // Uniqueness on the new text alone is insufficient: the first replacement
+    // might have introduced the target, or removed a different occurrence.
+    auto offset = original.find(effective_target);
+    const auto unique_at = [&](std::string_view text, std::size_t pos) {
+        return pos != text.npos && text.find(effective_target, pos + 1) == text.npos;
+    };
+    if (sibling) {
+        const auto start = batch->original.find(effective_target);
+        bool safe = unique_at(batch->original, start) && unique_at(original, offset);
+        if (safe) {
+            const auto end = start + effective_target.size();
+            auto shifted = start;
+            for (const auto& prior : batch->changes) {
+                if (prior.end <= start) shifted = shifted - (prior.end - prior.start) + prior.inserted;
+                else if (prior.start < end) { safe = false; break; }
+            }
+            safe = safe && offset == shifted;
+        }
+        if (!safe)
+            return {false, 0, before_sha, before_sha, eol_name,
+                    "同一批修改的目标重叠、位置变化或原文不唯一，请用 read_file 重新读取后合并修改"};
+        offset = start;
+    }
+
     const std::string updated = replace_occurrences(original, effective_target, effective_replacement, request.replace_all);
     if (updated.size() > kMaxEditableBytes)
         return {false, 0, before_sha, before_sha, eol_name, "替换后文件体积超过 2 MiB 上限"};
 
     const std::string after_sha = sha256_hex(updated);
+    if (auto* state = request.batch) {
+        if (!sibling) {
+            *state = {};
+            if (!request.replace_all && request.observed_sha256 == before_sha && unique_at(original, offset)) {
+                state->file = request.target_path;
+                state->root = request.root;
+                state->base_sha = before_sha;
+                state->original = original;
+            }
+        }
+        // Prepare tracking before writing. Publish the new digest only after
+        // the atomic write succeeds, so a failed operation cannot justify edits.
+        state->latest_sha.clear();
+        if (!state->base_sha.empty()) {
+            state->latest_sha.reserve(after_sha.size());
+            state->changes.push_back({offset, offset + effective_target.size(), effective_replacement.size()});
+        }
+    }
     if (on_before_write)
         on_before_write(original, updated);
 
     AtomicWriteOptions write_opts;
     if (!request.root.empty()) write_opts.existing_root = request.root;
     atomic_write_file(request.target_path, updated, write_opts, stop);
+    if (request.batch && !request.batch->base_sha.empty()) request.batch->latest_sha = after_sha;
 
     const std::size_t applied = request.replace_all ? count : 1U;
     return {true, applied, before_sha, after_sha, eol_name,
@@ -280,7 +332,8 @@ void write_file_locked(const fs::path& root,
                        const fs::path& target_path,
                        std::string_view content,
                        const BeforeFileWriteHook& on_before_write,
-                       std::stop_token stop) {
+                       std::stop_token stop,
+                       std::optional<std::string_view> expected_sha256) {
     auto file_mutex = FileLockRegistry::instance().mutex_for(target_path);
     std::lock_guard<std::mutex> file_lock(*file_mutex);
 
@@ -290,7 +343,19 @@ void write_file_locked(const fs::path& root,
     std::string before;
     const auto ext = extended_path(target_path);
     const auto attrs = GetFileAttributesW(ext.c_str());
-    if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+    if (expected_sha256) {
+        if (attrs == INVALID_FILE_ATTRIBUTES) {
+            const auto error = GetLastError();
+            if (!expected_sha256->empty() || (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND))
+                throw FileVersionConflict("文件已删除或无法访问，请核对目录后再写入");
+        } else {
+            if (expected_sha256->empty())
+                throw FileVersionConflict("目标文件已存在，请先用 read_file 读取现有内容后再写入");
+            before = read_bounded(target_path, kMaxEditableBytes);
+            if (sha256_hex(before) != *expected_sha256)
+                throw FileVersionConflict("并发冲突：文件内容已改变，请调用 read_file 重新读取并合并后再写入");
+        }
+    } else if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
         std::error_code ec;
         const auto sz = fs::file_size(ext, ec);
         if (!ec && sz <= kMaxEditableBytes) {
@@ -304,6 +369,8 @@ void write_file_locked(const fs::path& root,
 
     AtomicWriteOptions write_opts;
     if (!root.empty()) write_opts.existing_root = root;
+    // A create-only write must also fail at rename if another writer wins.
+    if (expected_sha256 && expected_sha256->empty()) write_opts.replace_existing = false;
     atomic_write_file(target_path, content, write_opts, stop);
 }
 

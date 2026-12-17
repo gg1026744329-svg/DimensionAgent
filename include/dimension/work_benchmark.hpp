@@ -4,6 +4,8 @@
 #include <mutex>
 
 namespace dimension {
+// Supported LiveBench tasks that can refine a Ratkin category.
+std::string_view ratkin_benchmark_task_category(std::string_view task);
 // Each entry contains the mean score and competition rank among complete rows in the same release.
 Json parse_livebench_scores(const Json& categories,const std::string& csv);
 class WorkBenchmark {
@@ -13,5 +15,6 @@ class WorkBenchmark {
     Json snapshot_;
 public:
     Json get(std::stop_token stop = {});
+    Json cached();
 };
 }

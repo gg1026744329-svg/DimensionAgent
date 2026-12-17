@@ -3,6 +3,39 @@ import { renderRichMessage } from './markdown-lite.js';
 import { createChangeDiff } from './change-diff-ui.js';
 import { iconNode } from './ui-icons.js';
 import { notifyStreamRendered } from './typing-fx.js';
+import { describeWorkLookup } from './work-operation-receipts.js';
+
+export function mergeMemberStep(entry, st, turnCount = entry.turnCount) {
+  if (!st || typeof st !== 'object') return;
+  const id = String(st.id || 'step-' + (entry.stepSerial = (entry.stepSerial || 0) + 1));
+  const turn = Number(st.turn || turnCount) || 1;
+  const key = JSON.stringify([turn,id]);
+  const old = entry.stepIndex.get(key);
+  const status = st.isError ? 'failed' : String(st.status ||
+    (st.kind === 'tool_end' ? 'completed' : st.kind === 'tool_start' ? 'running' : 'unconfirmed'));
+  if (old && !['running','unconfirmed'].includes(old.status) && ['running','unconfirmed'].includes(status)) return;
+  const row = old || {id, turn, toolName:'', actionCategory:'tool', verb:'', target:'', output:''};
+  for (const key of ['kind','toolName','actionCategory','verb','target','output','read_scope']) {
+    if (st[key]) row[key] = String(st[key]);
+  }
+  row.status = status;
+  row.isError = status === 'failed' || status === 'error';
+  if (old) return;
+  entry.steps.push(row);
+  entry.stepIndex.set(key, row);
+  if (entry.steps.length > 120) {
+    const first = entry.steps.shift();
+    entry.stepIndex.delete(JSON.stringify([first.turn,first.id]));
+    entry.stepsTrimmed = true;
+  }
+}
+
+export function subagentNeedsReview(status, handoff) {
+  if (handoff && !['running','working','queued'].includes(status) &&
+      (handoff.budget_exhausted || handoff.unsettled_call ||
+       ['blocked','unfinished','interrupted'].includes(handoff.outcome))) return true;
+  return ['errored', 'failed', 'incomplete', 'needs_review', 'unconfirmed'].includes(status);
+}
 
 const mk = (tag, className = '', text) => {
   const node = document.createElement(tag);
@@ -33,7 +66,7 @@ function cleanBasename(rawPath) {
 /**
  * 程序化工具分类器（跨所有模型与所有 CLI 100% 统一归一化）
  */
-export function classifyToolAction(toolName, rawArgs) {
+export function classifyToolAction(toolName, rawArgs, receipt) {
   const rawName = String(toolName || '').trim();
   const low = rawName.toLowerCase();
   let parsed = {};
@@ -43,6 +76,8 @@ export function classifyToolAction(toolName, rawArgs) {
     } catch {}
   }
   if (!parsed || typeof parsed !== 'object') parsed = {};
+  const lookup = describeWorkLookup(low, parsed, receipt);
+  if (lookup) return {category:'lookup',verb:lookup.verb,target:lookup.target,fileKey:'',parsed};
 
   // 若后端已预分类（cli_step），直接使用
   if (parsed.__actionCategory && parsed.__displayVerb) {
@@ -61,6 +96,9 @@ export function classifyToolAction(toolName, rawArgs) {
   const cmdVal = parsed.command || parsed.cmd || (Array.isArray(parsed.argv) ? parsed.argv.join(' ') : '');
   const queryVal = parsed.pattern || parsed.query || parsed.regex || '';
 
+  if (low==='view_image') return {category:'read',verb:'查看图片',target:cleanBasename(pathVal)||'图片',fileKey:pathVal,parsed};
+  if (low==='write_stdin') return {category:'other',verb:'继续命令',target:'',fileKey:'',parsed,privateInput:true};
+  if (low==='work_more_tools') return {category:'other',verb:'展开可用工具',target:'',fileKey:'',parsed};
   if (['read_file', 'read', 'view_file', 'cat', 'read_many_files', 'read_work_artifact'].includes(low)) {
     const file = cleanBasename(pathVal) || '文件';
     return { category: 'read', verb: '阅读', target: file, fileKey: pathVal || file, parsed };
@@ -74,7 +112,7 @@ export function classifyToolAction(toolName, rawArgs) {
   }
   if ([
     'terminal', 'bash', 'shell', 'run_command', 'run_in_vm', 'sandbox_exec',
-    'host_exec', 'execute_command', 'command_execution', 'run_shell_command', 'cli_agent_exec',
+    'host_exec', 'exec_command', 'execute_command', 'command_execution', 'run_shell_command', 'cli_agent_exec',
   ].includes(low)) {
     const label = String(descVal || (cmdVal ? String(cmdVal).split('\n')[0].trim() : '') || '').slice(0, 72);
     return { category: 'command', verb: '运行命令', target: label, fileKey: '', parsed };
@@ -135,6 +173,7 @@ export function formatBatchRollupSummary(stats, isRunning = false) {
   const cmdCnt = stats.commands;
   const searchCnt = stats.searches;
   const subCnt = stats.subagents || 0;
+  const lookupCnt = stats.lookups || 0;
   const notifyCnt = stats.notifications;
   const otherCnt = stats.others;
 
@@ -145,11 +184,12 @@ export function formatBatchRollupSummary(stats, isRunning = false) {
 
   if (cmdCnt > 0) primaryPair.push(`运行 ${cmdCnt} 个命令`);
 
-  if (primaryPair.length === 2 && searchCnt === 0 && subCnt === 0 && notifyCnt === 0 && otherCnt === 0) {
+  if (primaryPair.length === 2 && searchCnt === 0 && subCnt === 0 && lookupCnt === 0 && notifyCnt === 0 && otherCnt === 0) {
     return `${primaryPair[0]}和${primaryPair[1]}`;
   }
 
-  if (subCnt > 0) clauses.push(`调用 ${subCnt} 个子 Agent`);
+  if (subCnt > 0) clauses.push(`协作操作 ${subCnt} 次`);
+  if (lookupCnt > 0) clauses.push(`技能与外部工具 ${lookupCnt} 次`);
   if (editCnt > 0) clauses.push(`已编辑 ${editCnt} 个文件`);
   if (readCnt > 0 && editCnt === 0) clauses.push(`已阅读 ${readCnt} 个文件`);
   else if (readCnt > 0 && editCnt > 0) clauses.push(`阅读 ${readCnt} 个文件`);
@@ -168,9 +208,9 @@ export function formatBatchRollupSummary(stats, isRunning = false) {
   return clauses.join('，');
 }
 
-function formatDurationClock(ms, active) {
+function formatDurationClock(ms, active, setupFailed) {
   if (!active && (ms == null || !Number.isFinite(ms) || ms <= 0)) {
-    return '已完成工作';
+    return setupFailed ? '连接未成功' : '已完成工作';
   }
   const totalSec = Math.max(1, Math.floor(Math.max(0, ms || 0) / 1000));
   const hours = Math.floor(totalSec / 3600);
@@ -184,6 +224,7 @@ function formatDurationClock(ms, active) {
   } else {
     timeStr = `${secs}秒`;
   }
+  if (setupFailed) return `连接等待 ${timeStr}`;
   return active ? `正在工作 ${timeStr}` : `工作了 ${timeStr}`;
 }
 
@@ -202,7 +243,9 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
   const headLabel = mk('span', 'wrs-head-clock', '正在工作 1秒');
   const headChev = mk('span', 'wrs-head-chev');
   headChev.innerHTML = STEP_ICONS.chevron;
-  headBar.append(headAvatar, headLabel, headChev);
+  const memberSummary = mk('span', 'wrs-member-summary');
+  memberSummary.hidden = true;
+  headBar.append(headAvatar, headLabel, memberSummary, headChev);
 
   const bodyWrap = mk('div', 'wrs-body');
   const setCollapsed = collapsed => {
@@ -214,7 +257,7 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
   headBar.onclick = () => setCollapsed(!bodyWrap.hidden);
   let finished = false;
 
-  // 2. Bot 代理人守界润色透视区（可选展示）
+  // 2. 任务交接内容（可选展示）
   const brokerZone = mk('div', 'wrs-broker-zone');
   brokerZone.hidden = true;
 
@@ -256,6 +299,7 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
   let lastEventMs = null;
   let explicitDurationMs = null;
   let settledDurationMs = null;
+  let previousAttemptsMs = 0;
   let liveStartedWallMs = null;
   let clockTimer = null;
   let isTurnActive = false;
@@ -265,6 +309,18 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
   let activeThoughtRow = null;
   let activeCommentary = null;
   let lastSettledCommentary = null;
+  // A tool batch breaks stream merging, but leaves the preceding public note
+  // eligible for a pending display edit. Only a change to that note invalidates it.
+  const publicNotes = new WeakMap();
+  const forgetNote = block => {
+    publicNotes.get(block)?.restore?.();
+    publicNotes.delete(block);
+  };
+  const settleNote = (block, text) => {
+    lastSettledCommentary = { block, text };
+    publicNotes.set(block, lastSettledCommentary);
+    return block;
+  };
   const stepMap = new Map(); // callId -> stepEntry
   const webQueries = new Map();
 
@@ -327,11 +383,12 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
     return 0;
   };
 
+  let setupFailed = false;
   const refreshClockText = () => {
     const elapsed = isTurnActive
       ? computeLiveElapsedMs()
       : (settledDurationMs != null ? settledDurationMs : computeSettledDurationMs());
-    headLabel.textContent = formatDurationClock(elapsed, isTurnActive);
+    headLabel.textContent = formatDurationClock((setupFailed ? 0 : previousAttemptsMs) + elapsed, isTurnActive, setupFailed);
   };
 
   const setActiveState = (active, endedIso = '') => {
@@ -394,6 +451,7 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
         commands: 0,
         searches: 0,
         subagents: 0,
+        lookups: 0,
         notifications: 0,
         others: 0,
         thoughts: 0,
@@ -563,6 +621,7 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
       const prev = lastSettledCommentary.text || '';
       const sep = prev && endsWithSentenceStop(prev) ? '\n\n' : '';
       const reused = lastSettledCommentary.block;
+      forgetNote(reused);
       reused.classList.add('is-streaming');
       activeCommentary = { block: reused, text: prev + sep, rafId: 0 };
       lastSettledCommentary = null;
@@ -574,7 +633,12 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
     return activeCommentary;
   };
 
-  const pushCommentaryDelta = (delta, verbatim = false) => {
+  const pushCommentaryDelta = (delta, verbatim = false, completeMessage = false) => {
+    if (completeMessage) {
+      sealCommentary();
+      // A whole CLI message starts a new block even without an intervening tool.
+      lastSettledCommentary = null;
+    }
     const str = String(delta || '');
     if (!str) return;
     ensureHeaderVisible();
@@ -617,9 +681,8 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
       }
       cur.block.classList.remove('is-streaming');
       renderRichMessage(cur.block, cur.text);
-      lastSettledCommentary = { block: cur.block, text: cur.text };
       activeCommentary = null;
-      return cur.block;
+      return settleNote(cur.block, cur.text);
     }
     if (lastSettledCommentary && lastSettledCommentary.block?.parentNode === feed && lastSettledCommentary.block === feed.lastElementChild) {
       const prev = lastSettledCommentary.text || '';
@@ -629,16 +692,16 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
       const merged = text.startsWith(prev)
         ? text
         : (prev + (endsWithSentenceStop(prev) ? '\n\n' : '') + text);
-      renderRichMessage(lastSettledCommentary.block, merged);
-      lastSettledCommentary.text = merged;
-      return lastSettledCommentary.block;
+      const block = lastSettledCommentary.block;
+      forgetNote(block);
+      renderRichMessage(block, merged);
+      return settleNote(block, merged);
     }
     sealCurrentBatch();
     const block = mk('div', 'wrs-commentary');
     renderRichMessage(block, text);
     feed.append(block);
-    lastSettledCommentary = { block, text };
-    return block;
+    return settleNote(block, text);
   };
 
   const sealCommentary = () => {
@@ -650,7 +713,7 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
     if (trimmed) {
       if (cur.block.classList.contains('work-cli-original')) cur.block.textContent = cur.text;
       else renderRichMessage(cur.block, trimmed);
-      lastSettledCommentary = { block: cur.block, text: trimmed };
+      settleNote(cur.block, trimmed);
     } else {
       cur.block.remove();
     }
@@ -674,6 +737,7 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
         sealCommentary();
       }
     } else if (lastSettledCommentary && lastSettledCommentary.text === target && lastSettledCommentary.block === feed.lastElementChild) {
+      forgetNote(lastSettledCommentary.block);
       lastSettledCommentary.block.remove();
       lastSettledCommentary = null;
     }
@@ -691,9 +755,9 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
     resetStageThought();
     lastSettledCommentary = null;
 
-    const key = `${keyPrefix}:${tool.callId || tool.name || Math.random()}`;
+    const key = JSON.stringify([keyPrefix,tool.callId||'',tool.name||'']);
     let entry = stepMap.get(key);
-    const info = classifyToolAction(tool.name, tool.args);
+    const info = classifyToolAction(tool.name, tool.args, tool.lookup);
 
     if (!entry) {
       const batch = ensureBatch();
@@ -702,13 +766,14 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
       else if (info.category === 'command') batch.stats.commands += 1;
       else if (info.category === 'search') batch.stats.searches += 1;
       else if (info.category === 'subagent') batch.stats.subagents += 1;
+      else if (info.category === 'lookup') batch.stats.lookups += 1;
       else if (info.category === 'notify') batch.stats.notifications += 1;
       else batch.stats.others += 1;
 
       const row = mk('details', `wrs-step is-${info.category}`);
       const sum = mk('summary', 'wrs-step-line');
       const ico = mk('span', 'wrs-step-icon');
-      ico.innerHTML = STEP_ICONS[info.category] || STEP_ICONS.other;
+      ico.innerHTML = STEP_ICONS[info.category==='lookup'?'read':info.category] || STEP_ICONS.other;
       const verbEl = mk('span', 'wrs-step-verb', info.verb);
       const targetEl = mk('span', 'wrs-step-target', info.target);
       targetEl.hidden = !info.target;
@@ -727,6 +792,9 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
     }
 
     const st = tool.status || 'running';
+    // Some providers reuse a call id in a later round. A completed step is a
+    // historical receipt, never a placeholder for that future invocation.
+    if (st !== 'running') stepMap.delete(key);
     entry.row.dataset.status = st;
     const nowRunning = st === 'running';
     if (nowRunning && !entry.wasRunning) {
@@ -737,6 +805,7 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
       entry.wasRunning = false;
     }
 
+    if (info.category==='lookup' && st!=='running') entry.verbEl.textContent=info.verb;
     if (info.target && !entry.targetEl.textContent) {
       entry.targetEl.textContent = info.target;
       entry.targetEl.hidden = false;
@@ -748,6 +817,14 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
         ? '失败'
         : (tool.durationMs != null && tool.durationMs > 0 ? `${(tool.durationMs / 1000).toFixed(1)}s` : '');
 
+    if (info.category==='lookup' || info.privateInput) {
+      entry.argsPre.hidden = true;
+      entry.argsPre.textContent = '';
+      entry.outPre.textContent = info.category==='lookup' ? '可在任务概览查看读取记录。' : '可在任务概览查看命令回执。';
+      entry.outPre.hidden = false;
+      entry.batch.refreshSummary();
+      return;
+    }
     // 若为编辑操作且包含修改前后文本，直接挂载内联红绿 Diff
     if (info.parsed?.oldText !== undefined && info.parsed?.newText !== undefined && !entry.detailBox.querySelector('.change-diff')) {
       entry.argsPre.hidden = true;
@@ -766,7 +843,7 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
   };
 
   /**
-   * 渲染 Bot 代理人接单语与可展开的守界润色委托书胶囊
+   * 渲染 Bot 代理人接单语与可展开的交接详情
    */
   const renderBrokerEnrichment = ({ directDispatch = false, platform = '', workspace = '', botName = '伙伴', greeting = '', enrichedPrompt = '', hardConstraints = [], engineName = '', modelLabel = '' } = {}) => {
     brokerZone.replaceChildren();
@@ -783,7 +860,7 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
       const engineBadge = engineName ? ` · 幕后工匠：${engineName}${modelLabel ? ` (${modelLabel})` : ''}` : '';
       sum.append(
         iconNode(directDispatch ? 'terminal' : 'sparkles', 'wrs-broker-ico', 13),
-        mk('span', '', directDispatch ? `原始任务已直达 CLI${engineBadge}` : `已由「${botName}」守界润色委托书${engineBadge}`)
+        mk('span', '', directDispatch ? `原始任务已直达 CLI${engineBadge}` : `查看「${botName}」的任务交接内容${engineBadge}`)
       );
       const body = mk('div', 'wrs-broker-pill-body');
       if (Array.isArray(hardConstraints) && hardConstraints.length) {
@@ -838,6 +915,15 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
       subagentCards.set(sub.id, card);
     }
     const st = sub.status || 'running';
+    const review = subagentNeedsReview(st, sub.handoff);
+    if (card.status !== st || card.review !== review) {
+      card.review = review;
+      card.status = st;
+      const count = Array.from(subagentCards.values()).filter(c => c.review).length;
+      memberSummary.hidden = false;
+      memberSummary.classList.toggle('has-issues', count > 0);
+      memberSummary.textContent = subagentCards.size + ' 个子任务' + (count ? ' · ' + count + ' 项需核对' : '');
+    }
     card.btn.className = `wrs-subagent-card status-${st}`;
     card.roleEl.textContent = sub.nickname || sub.role || '子智能体';
     const typeTag = sub.agentType && sub.agentType !== 'cli' ? ` · ${sub.agentType}` : '';
@@ -848,13 +934,17 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
       running: '运行中',
       waiting: '待命',
       completed: '已完成',
+      incomplete: '未完成',
+      needs_review: '待复核',
+      unconfirmed: '未确认',
       errored: '异常',
       failed: '异常',
       killed: '已解散',
+      offline: '已离线',
       shutdown: '已关闭',
       cancelled: '已取消',
     };
-    card.statusEl.textContent = stLabels[st] || '运行中';
+    card.statusEl.textContent = review && st === 'waiting' ? '待命 · 需核对' : stLabels[st] || '运行中';
 
     const lastStep = Array.isArray(sub.steps) && sub.steps.length ? sub.steps[sub.steps.length - 1] : null;
     const stepCount = Math.max(Number(sub.toolCount) || 0, Array.isArray(sub.steps) ? sub.steps.length : 0);
@@ -870,7 +960,7 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
       } else {
         line = '正在执行子任务…';
       }
-    } else if (st === 'errored' || st === 'failed' || st === 'cancelled') {
+    } else if (['errored','failed','cancelled','incomplete','needs_review','unconfirmed'].includes(st)) {
       line = String(sub.error || (st === 'cancelled' ? '子任务已取消' : '执行异常')).replace(/\s+/g, ' ').slice(0, 96);
     } else if (st === 'shutdown' || st === 'killed') {
       const parts = [st === 'killed' ? '成员已解散' : '线程已关闭'];
@@ -883,15 +973,58 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
       if (dur) parts.push(dur);
       const preview = String(sub.text || '').replace(/\s+/g, ' ').trim().slice(0, 72);
       if (preview) parts.push(preview);
-      line = parts.join(' · ') || '子任务已完成';
+      line = parts.join(' · ') || (st === 'offline' ? '已离线' : '子任务已完成');
     }
     card.sublineEl.textContent = line;
   };
 
   return {
     node: root,
+    showAdvisorProgress(display, source, original) {
+      if (!isTurnActive || finished || (!source && activeCommentary)) return null;
+      // The stream's own commentary and tool bookkeeping stay untouched. A
+      // second delta may have extended the same node while the advisor worked.
+      const note=source && publicNotes.get(source);
+      if (source && (!display.changed || source.parentNode!==feed || note?.restore ||
+          note?.text!==original.trim() || source.contains(document.activeElement) ||
+          window.getSelection()?.containsNode(source,true))) return null;
+      const block=mk('div','wrs-commentary wrs-advisor-progress');
+      block.title=display.botName+' · 旁聊润色';
+      renderRichMessage(block,display.text,{stickers:false});
+      if (!source) {
+        feed.append(block);
+        return ()=>block.remove();
+      }
+      // Leave the source last so a new stream delta can still resume the block.
+      source.hidden=true;
+      source.before(block);
+      const restore=()=>{
+        if(note.restore!==restore)return;
+        block.remove();
+        source.hidden=false;
+        note.restore=null;
+      };
+      note.restore=restore;
+      return restore;
+    },
     setActiveState,
-    finishTurn(endedIso = '') {
+    markActivity: ensureHeaderVisible,
+    resumeTurn(startedIso) {
+      // Each attempt contributes its observed work time. Time between attempts
+      // and engine durations that may span more than one attempt stay out.
+      if (!setupFailed) previousAttemptsMs += settledDurationMs ?? computeSettledDurationMs();
+      setupFailed = false;
+      const started = parseValidMs(startedIso);
+      turnStartMs = started;
+      firstEventMs = started;
+      lastEventMs = started;
+      fallbackEndMs = null;
+      explicitDurationMs = null;
+      settledDurationMs = null;
+      setActiveState(true);
+    },
+    finishTurn(endedIso = '', unavailable = false) {
+      if (unavailable) setupFailed = true;
       setActiveState(false, endedIso);
       if (!finished) setCollapsed(true);
       finished = true;
@@ -939,7 +1072,7 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
     },
     noteEventTime,
     setDurationMs(ms) {
-      if (Number.isFinite(ms) && ms > 0) {
+      if (previousAttemptsMs === 0 && Number.isFinite(ms) && ms > 0) {
         explicitDurationMs = ms;
         settledDurationMs = ms;
         refreshClockText();

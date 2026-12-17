@@ -368,6 +368,7 @@ void http_tests(const std::string& base) {
         require(reply.tool_calls[1].id == "call_a" && reply.tool_calls[1].name == "search" &&
             reply.tool_calls[1].arguments == "{\"q\":\"猫\"}", "tool fragments mismatch");
         require(reply.input_tokens == 123 && reply.output_tokens == 45, "usage mismatch");
+        require(reply.thinking_tokens==16, "Chat reasoning usage mismatch");
     });
     test("non-streaming JSON fallback", [&] {
         std::string thinking;
@@ -377,6 +378,7 @@ void http_tests(const std::string& base) {
         require(reply.text == "JSON答复😀" && thinking == "非流式思考", "JSON text mismatch");
         require(reply.tool_calls.size() == 1 && reply.tool_calls[0].id == "json_call", "JSON tool mismatch");
         require(reply.input_tokens == 7 && reply.output_tokens == 4, "JSON usage mismatch");
+        require(!reply.thinking_tokens, "Malformed optional reasoning usage was accepted");
     });
     test("private Chat DeepSeek dialect disables thinking and sets temperature", [&] {
         auto c = at("chat-sampling");
@@ -398,6 +400,79 @@ void http_tests(const std::string& base) {
         follow.push_back({"tool", "new result", {}, "json_call"});
         require(call_model(c, follow, definitions()).text == "JSON答复😀", "reasoning follow-up failed");
     });
+    const auto ds=[&](const char* path) {
+        auto c=at(path);
+        c.protocol="deepseek-messages"; c.model="deepseek-flash"; c.provider_id="fixture";
+        c.reasoning_effort="max"; c.thinking_enabled=true; c.preserve_reasoning_content=true;
+        return c;
+    };
+    test("DeepSeek Messages preserves signed interleaved blocks, usage and tool results", [&] {
+        const auto c=ds("messages-round");
+        auto h=history();
+        h.push_back({"system","after user"});
+        std::string output,thinking;
+        const auto reply=call_model(c,h,definitions(),[&](auto kind,auto value) {
+            (kind=="text"?output:thinking)+=value;
+        });
+        require(reply.text==output && output=="继续" && thinking=="第一第二","Messages mixed assistant content");
+        require(reply.input_tokens==113 && reply.cached_input_tokens==100 && reply.output_tokens==79,
+                "Messages cache and usage snapshots counted twice");
+        require(reply.thinking_tokens==67,"Messages reasoning usage mismatch");
+        require(reply.tool_calls.size()==2 && reply.tool_calls[0].arguments=="{\"q\":\"测试\"}" &&
+                reply.tool_calls[1].arguments=="{}","Messages tools mismatch");
+        ModelMessage m{"assistant",reply.text,reply.tool_calls,{}};
+        m.reasoning_content=reply.reasoning_content; m.native_replay=reply.native_replay;
+        h.push_back(std::move(m));
+        h.push_back({"tool","{\"error\":true}",{},"first"});
+        h.push_back({"user","later input"});
+        h.push_back({"tool","ok",{},"second"});
+        auto last=call_model(c,h,definitions());
+        require(last.text=="done" && last.input_tokens==22 && !last.cached_input_tokens,
+                "Missing cache information must remain unknown");
+        auto changed=c;
+        changed.provider_id="other";
+        require(call_model(changed,h,definitions()).text=="done","Private replay leaked to other provider");
+        require(call_model(ds("messages-moved"),h,definitions()).text=="done","Private replay leaked to new endpoint");
+        require(reply.native_replay.dump().find(c.base_url)==std::string::npos,"Private endpoint persisted");
+    });
+    test("DeepSeek Messages accepts repair feedback after a direct assistant answer", [&] {
+        auto h=history();
+        h.push_back({"assistant","original response"});
+        h.push_back({"system","missing evidence"});
+        require(call_model(ds("messages-repair"),h,definitions()).text=="done","Repair history was rejected");
+    });
+    test("DeepSeek Messages supports Pro leading instructions and a PNG", [&] {
+        auto c=ds("messages-pro"); c.model="deepseek-v4-pro"; c.reasoning_effort="low";
+        auto h=history(); h.front().content="lead";h[1].images.push_back(fixture_image());h.push_back({"system","extra"});
+        const auto r=call_model(c,h,definitions());
+        require(r.text=="done" && r.input_tokens==22,"Pro Messages JSON fallback");
+    });
+    test("DeepSeek max remains max on the compatibility endpoint", [&] {
+        auto c=ds("work-ds-max"); c.protocol="chat-completions";
+        require(call_model(c,history(),definitions()).text=="ok","Max effort downgraded");
+    });
+    for (const char* path:{"messages-nostop","messages-garbage","messages-index","messages-done",
+                            "messages-truncated","messages-repeat","messages-usage","messages-twice","messages-length"}) {
+        test(path,[&] {
+            try {call_model(ds(path),history(),definitions());}
+            catch (const ModelError& err) {
+                if (std::string_view(path)=="messages-length")
+                    require(err.kind()==ModelFailure::OutputLimit,"Wrong Messages length-stop failure");
+                return;
+            }
+            catch (const std::runtime_error&) {
+                require(std::string_view(path)!="messages-length","Wrong length failure classification");
+                return;
+            }
+            require(false,"Invalid or incomplete Messages response accepted");
+        });
+    }
+    test("DeepSeek Messages validates unmatched calls before transport", [&] {
+        auto h=history();h.pop_back();
+        rejects([&]{call_model(ds("messages-never"),h,definitions());},"Unresolved");
+        h.push_back({"tool","result",{},"incorrect"});
+        rejects([&]{call_model(ds("messages-never"),h,definitions());},"Unpaired");
+    });
     test("full endpoint and query preserved without duplication", [&] {
         auto c = config(base + "/json/v1/chat/completions/?fixture=1");
         require(call_model(c, history(), definitions()).text == "JSON答复😀", "full endpoint failed");
@@ -417,6 +492,7 @@ void http_tests(const std::string& base) {
             reply.tool_calls[0].name == "search" && reply.tool_calls[0].arguments == "{\"q\":\"猫\"}",
             "Responses tool mismatch");
         require(reply.input_tokens == 8 && reply.output_tokens == 9, "Responses usage mismatch");
+        require(reply.thinking_tokens==5,"Responses reasoning usage mismatch");
     });
     test("Responses non-streaming JSON", [&] {
         auto c = at("responses-json"); c.protocol = "responses";
@@ -618,6 +694,17 @@ void http_tests(const std::string& base) {
     test("invalid JSON is redacted", [&] {
         rejects([&] { call_model(at("invalid-json"), history(), definitions()); }, "JSON error");
     });
+    for (const auto* scenario : {"finish-error-tool", "finish-error-json", "finish-error-text", "finish-error-choice"}) {
+        test(scenario, [&] {
+            bool emitted = false;
+            rejects([&] { call_model(at(scenario), history(), definitions(), [&](auto,auto) { emitted = true; }); },
+                std::string_view(scenario) == "finish-error-choice" ? "choice error" : "interrupted generation");
+            require(!emitted, "Rejected terminal frame emitted text");
+        });
+    }
+    test("duplicate tool call ids refused before dispatch", [&] {
+        rejects([&] { call_model(at("duplicate-call-id"), history(), definitions()); }, "duplicate call ID");
+    });
     test("truncated stream refused", [&] {
         rejects([&] { call_model(at("truncated"), history(), definitions()); }, "before a complete");
     });
@@ -649,6 +736,15 @@ void http_tests(const std::string& base) {
     test("incomplete Responses result refused", [&] {
         auto c = at("responses-incomplete"); c.protocol = "responses";
         rejects([&] { call_model(c, history(), definitions()); }, "did not complete");
+    });
+    test("Responses end marker before response.completed discards pending tool", [&] {
+        auto c = at("responses-tool-premature-done"); c.protocol = "responses";
+        try { (void)call_model(c, history(), definitions()); }
+        catch (const ModelError& error) {
+            require(error.kind() == ModelFailure::InvalidToolCall, "Incomplete batch must be eligible for bounded repair");
+            return;
+        }
+        throw std::runtime_error("Returned tool call before response.completed");
     });
     test("JSON total body bound", [&] {
         rejects([&] { call_model(at("huge-json"), history(), definitions()); }, "size limit");

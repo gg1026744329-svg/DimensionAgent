@@ -99,7 +99,7 @@ export function bindContextLimits({ api, dialog }) {
       select.setAttribute('aria-label', label + ' 上下文窗口');
       const id = model.model.split('/').pop().toLowerCase();
       const official = ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp',
-        'deepseek-v4.1-flash-1017', 'deepseek-v4-pro-0813'].includes(id) && model.automatic === 1048576;
+        'deepseek-v4.1-flash-1017', 'deepseek-v4.1-flash-1214', 'deepseek-v4-pro-0813'].includes(id) && model.automatic === 1048576;
       const known = model.source === 'provider' || official;
       const limit = document.createElement('small');
       limit.className = 'ctx-window-limit';

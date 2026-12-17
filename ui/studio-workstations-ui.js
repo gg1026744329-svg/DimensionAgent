@@ -43,7 +43,7 @@ export function bindStudioWorkstations({ api, host }) {
     wrap.style.cssText = 'display:flex;flex-direction:column;gap:16px;';
 
     const statusLine = mk('p', 'studio-ws-status', statusText);
-    statusLine.style.cssText = 'margin:0;font-size:12px;opacity:.82;';
+    statusLine.style.cssText = 'margin:0;font-size:var(--fs-12);opacity:.82;';
     wrap.append(statusLine);
 
     // Section 1: External Subscribed Agent CLIs & Headless Pro Tools
@@ -205,7 +205,7 @@ export function bindStudioWorkstations({ api, host }) {
     const ledgerRows = Array.isArray(capDoc.ledger) ? capDoc.ledger.slice(-6).reverse() : [];
     if (ledgerRows.length) {
       const lgWrap = mk('div', '');
-      lgWrap.style.cssText = 'margin-top:10px;font-size:12px;opacity:.88;';
+      lgWrap.style.cssText = 'margin-top:10px;font-size:var(--fs-12);opacity:.88;';
       lgWrap.append(mk('strong', '', '近期群聊自动沉淀协作记录：'));
       for (const r of ledgerRows) {
         lgWrap.append(mk('div', '', `• ${r.fromBotId} → ${r.toBotId} [${r.status}]：${r.taskSummary || ''}`));

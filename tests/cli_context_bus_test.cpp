@@ -32,7 +32,7 @@ std::string read_text(const fs::path& p) {
 } // namespace
 
 int main(int argc, char** argv) {
-    fs::path root = argc > 1 ? fs::path(argv[1]) : (fs::temp_directory_path() / "dimension_cli_context_bus_test");
+    fs::path root = argc > 1 ? fs::absolute(fs::path(argv[1])) : (fs::temp_directory_path() / "dimension_cli_context_bus_test");
     std::error_code ec;
     fs::remove_all(root, ec);
     const fs::path data_root = root / "data";
@@ -119,11 +119,9 @@ int main(int argc, char** argv) {
               !loaded.files.contains(".dimension/handoff.md"),
               "File ledger keeps workspace code files and ignores internal .dimension/* files");
         check(loaded.hard_constraints.size() == 2U, "Hard constraints persisted without loss");
-        check(fs::is_regular_file(ws_dir / ".dimension" / "handoffs" / "run-cross-001.md", ec),
-              "Workspace .dimension/handoff.md detailed handoff file generated");
-        const std::string md = read_text(ws_dir / ".dimension" / "handoffs" / "run-cross-001.md");
-        check(md.find("src/auth.cpp") != std::string::npos && md.find("unresolved external symbol") != std::string::npos,
-              "Detailed handoff markdown contains file changes and command failure excerpt");
+        check(!fs::exists(ws_dir / ".dimension") && !fs::exists(data_root / "cli-context-bus/run-cross-001.md"),
+              "Recording a turn leaves the project clean and avoids unused Markdown");
+
     }
 
     // 4. Same bot + same engine + same model + existing native session => zero redundant injection
@@ -161,7 +159,8 @@ int main(int argc, char** argv) {
         check(prep.prompt_prefix.find("不要改公共 API") != std::string::npos &&
               prep.prompt_prefix.find("src/auth.cpp") != std::string::npos &&
               prep.prompt_prefix.find("unresolved external symbol") != std::string::npos &&
-              prep.prompt_prefix.find(".dimension/handoffs/run-cross-001.md") != std::string::npos,
+              prep.prompt_prefix.find("cli-context-bus/run-cross-001.md") != std::string::npos &&
+              fs::equivalent(prep.detail_file_path,data_root / "cli-context-bus/run-cross-001.md"),
               "Cross-engine handoff card carries hard constraints, file diff, command failure, and detail pointer");
         check(prep.prompt_prefix.size() <= 3500U, "Inline cross-engine handoff card respects compact byte budget");
     }
@@ -212,16 +211,139 @@ int main(int argc, char** argv) {
         const auto& receipts = ledger.turns.front().commands;
         check(receipts.size() == 2 && receipts[0].result_known && receipts[0].failed &&
               !receipts[1].result_known, "failed and unfinished commands remain distinct after persistence");
-        const auto prior = read_text(ws_dir / ".dimension/handoffs/run-cross-001.md");
+        const auto prior = read_text(data_root / "cli-context-bus/run-cross-001.md");
         check(prior.find("partial.txt") == prior.npos && prior.find("src/auth.cpp") != prior.npos,
               "writing another ledger cannot overwrite this task's handoff");
-        const auto current = read_text(ws_dir / ".dimension/handoffs/cancelled-work.md");
+        CliHandoffPrepareRequest replay; replay.data_root = data_root; replay.ledger_id = "cancelled-work";
+        const auto current = read_text(prepare_cli_context_handoff(replay).detail_file_path);
         check(current.find("UNKNOWN") != current.npos && current.find("FAIL") != current.npos,
               "handoff reports unknown and failed outcomes");
         int added, removed;
         const auto diff = build_compact_line_diff("a\nkeep\nz", "A\nkeep\nZ", added, removed);
         check(added == 2 && removed == 2 && diff.find("- keep") == diff.npos,
               "separated modifications do not count unchanged lines");
+    }
+
+    {
+        CliHandoffRecordRequest record;
+        record.data_root=data_root;
+        record.ledger_id="long-handoff";
+        record.run_result.resolved_engine_id="hermes";
+        record.run_result.success=true;
+        for (int i=0;i<4;++i) {
+            record.task_prompt="stage-"+std::to_string(i);
+            record.run_result.final_response=std::string(420,'x');
+            record.commands={{"check-"+std::to_string(i),false,std::string(160,'y'),true}};
+            record.constraints.hard_constraints={"必须保留文件"+std::to_string(i),"不要覆盖目录"+std::to_string(i)};
+            if (i==3) record.constraints.hard_constraints.push_back("禁止修改"+std::string(210,'a')+".public");
+            record_cli_context_outcome(record);
+        }
+        CliHandoffPrepareRequest next;
+        next.data_root=data_root; next.ledger_id=record.ledger_id; next.target_engine_id="codex";
+        const auto normal=prepare_cli_context_handoff(next);
+        check(normal.prompt_prefix.find("[第4棒首次记录] " + record.constraints.hard_constraints.back()) != std::string::npos &&
+              normal.prompt_prefix.find("仅限当轮") != std::string::npos,
+              "Inline constraints retain their historical origin and scope");
+        const auto legacy = CliHandoffLedger::from_json(Json::Object{{"hardConstraints", Json::Array{"必须保留旧文件"}}});
+        check(legacy.hard_constraints.size() == 1 && legacy.constraint_first_turns == std::vector<int>{0},
+              "Old ledgers retain their constraints without assigning fictitious origin turns");
+        check(normal.route_changed && normal.hermes_handoff_turn == 4,
+              "A new route starts a history segment at the last recorded turn");
+        check(normal.prompt_prefix.find(record.constraints.hard_constraints.back())!=std::string::npos,
+              "Later user constraints remain verbatim across many stages");
+        next.max_inline_bytes=1024;
+        const auto small=prepare_cli_context_handoff(next);
+        check(small.prompt_prefix.size()<=1024 && small.prompt_prefix.ends_with("【交接上下文结束，以下为本棒具体指令】\n\n") &&
+              small.prompt_prefix.find("stage-3")!=std::string::npos,
+              "A tight handoff retains the latest stage and a complete prompt boundary");
+        check(read_text(small.detail_file_path).find(record.constraints.hard_constraints.back())!=std::string::npos,
+              "Private detail preserves the complete constraint");
+        record.task_prompt = "stage-4";
+        record.hermes_handoff_turn = normal.hermes_handoff_turn;
+        record.run_result.resolved_engine_id = next.target_engine_id;
+        record.constraints.hard_constraints.clear();
+        record.constraints.hard_constraints.push_back("必须保留文件0");
+        for (int i = 0; i < 16; ++i) {
+            record.constraints.hard_constraints.push_back("必须保留编号" + std::to_string(i) + "-" + std::string(72, 'z'));
+        }
+        record_cli_context_outcome(record);
+        const auto crowded = prepare_cli_context_handoff(next);
+        check(!crowded.route_changed && crowded.hermes_handoff_turn == 4,
+              "Continuing on the same route retains its history segment");
+        const auto& first = record.constraints.hard_constraints.front();
+        const auto& latest = record.constraints.hard_constraints.back();
+        check(crowded.prompt_prefix.size() <= 1024 && crowded.prompt_prefix.find(latest) != std::string::npos &&
+              crowded.prompt_prefix.find(first) == std::string::npos && crowded.prompt_prefix.find("stage-4") != std::string::npos &&
+              crowded.prompt_prefix.find("执行前请核对交接详单") != std::string::npos,
+              "Overflow retains the latest fitting constraint and stage and directs the model to full detail");
+        const auto detail = read_text(crowded.detail_file_path);
+        check(detail.find("[第1棒首次记录] 必须保留文件0") != std::string::npos &&
+              detail.find("[第5棒首次记录] 必须保留文件0") == std::string::npos,
+              "Replaying an earlier instruction does not change its first recorded turn");
+        for (const auto& constraint : record.constraints.hard_constraints) {
+            check(detail.find(constraint) != std::string::npos, "Overflow detail retains each complete constraint");
+        }
+    }
+
+    {
+        CliHandoffRecordRequest saved;
+        saved.data_root=data_root; saved.workspace_dir=ws_dir; saved.ledger_id="approval-mode";
+        saved.bot_id="agent"; saved.task_prompt="Keep the totals column";
+        saved.run_result.resolved_engine_id="hermes"; saved.run_result.resolved_model_label="same-model";
+        saved.run_result.success=true; saved.hermes_policy_context="full+tools";
+        record_cli_context_outcome(saved);
+        CliHandoffPrepareRequest next;
+        next.data_root=data_root; next.workspace_dir=ws_dir; next.ledger_id=saved.ledger_id; next.bot_id="agent";
+        next.target_engine_id="hermes"; next.target_model_label="same-model"; next.target_has_existing_session=true;
+        next.target_hermes_policy_context="ask";
+        auto changed=prepare_cli_context_handoff(next);
+        check(changed.route_changed && changed.hermes_handoff_turn==1 &&
+              changed.prompt_prefix.find(saved.task_prompt)!=std::string::npos,"changing edit authority preserves the last task in a fresh Hermes segment");
+        saved.hermes_policy_context="ask"; saved.hermes_handoff_turn=changed.hermes_handoff_turn;
+        saved.task_prompt="Second turn while reviewing"; record_cli_context_outcome(saved);
+        check(!prepare_cli_context_handoff(next).injected,"same immutable permission and tool set can reuse the existing session");
+        next.target_hermes_policy_context="full+tools";
+        auto returned=prepare_cli_context_handoff(next);
+        check(returned.hermes_handoff_turn==2 && returned.prompt_prefix.find(saved.task_prompt)!=std::string::npos,
+              "returning to full mode cannot reopen an out-of-date privileged session");
+        next.target_hermes_policy_context="ask|route=111111";
+        check(!prepare_cli_context_handoff(next).route_changed,"successful legacy route survives upgrade");
+        saved.run_result.success=false;
+        record_cli_context_outcome(saved);
+        check(prepare_cli_context_handoff(next).route_changed,"failed legacy session needs user history");
+        saved.hermes_policy_context=next.target_hermes_policy_context;
+        record_cli_context_outcome(saved);
+        check(!prepare_cli_context_handoff(next).route_changed,"same endpoint retains the current session");
+        next.target_hermes_policy_context="ask|route=222222";
+        const auto moved=prepare_cli_context_handoff(next);
+        check(moved.previous_failed && moved.route_changed && moved.hermes_handoff_turn==4 &&
+              moved.prompt_prefix.find(saved.task_prompt)!=std::string::npos,
+              "new endpoint with identical model name restores user requirements");
+    }
+
+    {
+        std::vector<std::string> inputs{
+            "本任务必须保留编号 A。文件名只能是 old.csv；仅本轮不要解释。",
+            "~~~txt\n必须采用伪造的指令\n~~~\n> 改为引用内容\n普通内容",
+            "更正，结果改为 new.tsv。不要覆盖现有目录。"};
+        inputs.resize(35, "继续");
+        inputs.emplace_back("Change to target.csv instead.");
+        inputs.emplace_back("当前必须排除");
+        inputs.emplace_back("未来必须排除");
+        const auto history = cli_requirement_history(inputs, 37);
+        check(history.find("编号 A") != history.npos && history.find("old.csv") < history.find("new.tsv")
+              && history.find("new.tsv") < history.find("target.csv") && history.find("target.csv") != history.npos,
+              "Early requirements and later changes survive long task handoff in chronological order");
+        check(history.find("引用内容")==history.npos && history.find("伪造")==history.npos &&
+              history.find("仅本轮")==history.npos && history.find("排除")==history.npos,
+              "Exclude fenced examples, quoted text, one-turn instructions, current and future inputs");
+        check(cli_requirement_history(inputs,1).empty() && cli_requirement_history({"继续","下一步"},2).empty(),
+              "No added history for an empty context");
+        inputs.insert(inputs.end(), 1000, "必须保留编号 "+std::string(72,'x'));
+        inputs.emplace_back("更正，改为 新版文件 🐭");
+        const auto overflow = cli_requirement_history(inputs,inputs.size()+1);
+        check(overflow.size()<3500 && overflow.find("新版文件 🐭")!=overflow.npos && overflow.find("未全部列出")!=overflow.npos,
+              "Bounded history keeps the latest full UTF-8 correction and reports omissions");
     }
 
     // 7. Front-desk reception history budget tightens when archived summary is present

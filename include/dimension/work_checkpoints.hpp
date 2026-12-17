@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -19,6 +20,8 @@ struct CheckpointEntryInfo {
     std::int64_t created_at_ms = 0;
     std::size_t file_count = 0;
     std::uintmax_t total_bytes = 0;
+    bool recovery = false;
+    bool complete = false;          // Coverage of eligible files. Unknown for older snapshots.
     std::string primary_html_rel;   // Relative path of main .html / .svg deliverable if present
     Json to_json() const;
 };
@@ -29,7 +32,12 @@ struct CheckpointRestoreResult {
     int version_number = 0;
     std::size_t restored_files = 0;
     std::size_t removed_extra_files = 0;
+    bool kept_unlisted = false;
+    std::size_t skipped_files = 0;
     std::string backup_checkpoint_id; // Automatic safety snapshot captured right before restore
+    std::string error;
+    std::string revision;
+    Json::Array replacements, removals, conflicts;
     Json to_json() const;
 };
 
@@ -39,7 +47,7 @@ struct CheckpointRestoreResult {
 // or roll back the entire workspace to any previous turn in one click.
 class WorkCheckpointService final {
 public:
-    explicit WorkCheckpointService(std::filesystem::path storage_root);
+    explicit WorkCheckpointService(std::filesystem::path storage_root, std::filesystem::path client_data = {});
 
     // Captures a snapshot of `workspace_dir` under `root_run_id`.
     // Skips build caches (.git, node_modules, build, .venv, scratch, etc.).
@@ -56,16 +64,24 @@ public:
     [[nodiscard]] std::optional<std::string> read_checkpoint_file(
         const std::string& root_run_id,
         const std::string& checkpoint_id,
-        std::string_view relative_path) const;
+        std::string_view relative_path,
+        const std::filesystem::path& legacy_workspace = {}) const;
 
     // Restores `workspace_dir` to match `checkpoint_id` (creates an automatic safety backup first).
     CheckpointRestoreResult restore(
         const std::string& root_run_id,
         const std::string& checkpoint_id,
-        const std::filesystem::path& workspace_dir);
+        const std::filesystem::path& workspace_dir,
+        const std::vector<std::filesystem::path>& related_workspaces = {},
+        bool preview = false, std::string_view expected_revision = {});
 
 private:
+    std::optional<CheckpointEntryInfo> capture_locked(const std::string& root_run_id,
+        std::string_view label, const std::filesystem::path& workspace_dir,
+        bool is_auto_backup, std::string_view retain_id,
+        std::map<std::string,std::string>* inspect = nullptr);
     std::filesystem::path storage_root_;
+    std::filesystem::path client_data_;
     mutable std::mutex mutex_;
 };
 

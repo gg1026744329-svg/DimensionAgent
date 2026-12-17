@@ -797,6 +797,8 @@ html[data-theme="codexlight"] .thin-scroll::-webkit-scrollbar-thumb:hover {
    温润纸感浅色 / 深邃柔炭暗色 + 极克制细边框 + 舒适阅读排印 + 顶栏与旁聊自然融合
    ========================================================================== */
 
+/* ── 3.0 五套主题色板的唯一来源：codex / codexlight / paperlight / nightink / warmamber 均在本文件定义；
+      design-polish.css 与 styles.css 中的重复声明已删除，新增或调整主题色只改这里。 ── */
 /* ── 3.1 浅色主题（paperlight）：温润米白纸感 + 柔和暖灰侧栏 + 极克制细边框 ── */
 html[data-theme="paperlight"] {
   --color-app: #faf9f5;
@@ -1173,7 +1175,7 @@ html[data-theme="warmamber"] .drawer {
   height: auto;
   padding: 4px 8px 4px 6px;
   border-radius: 9px;
-  font-size: 16.5px;
+  font-size: var(--fs-16);
   font-weight: 700;
   letter-spacing: -0.022em;
   line-height: 1.38;
@@ -1195,7 +1197,7 @@ html[data-theme="warmamber"] .drawer {
   height: 35px;
   padding: 0 9px;
   border-radius: 9px;
-  font-size: 13.5px;
+  font-size: var(--fs-14);
   font-weight: 500;
   transition: background-color 0.15s ease, color 0.15s ease;
 }
@@ -1224,7 +1226,7 @@ html[data-theme="warmamber"] .drawer {
 
 .claude-assistant-turn,
 .claude-assistant-turn.work-message {
-  font-size: 15px;
+  font-size: var(--fs-15);
   line-height: 1.78;
   letter-spacing: 0.005em;
 }
@@ -1290,7 +1292,7 @@ html[data-theme="warmamber"] .drawer {
 .sc-bubble {
   border-radius: 14px;
   padding: 10px 13px;
-  font-size: 13.5px;
+  font-size: var(--fs-14);
   line-height: 1.68;
 }
 

@@ -9,10 +9,10 @@ function Read-Sha256($path) {
 $InstallDir = (Resolve-Path -LiteralPath $InstallDir).Path
 $manifestFile = Join-Path $InstallDir 'native-client.json'
 $config = Get-Content -LiteralPath $manifestFile -Raw -Encoding UTF8 | ConvertFrom-Json
-$baseName = 'app/native-release/public-0.7.36'
+$baseName = 'app/native-release/public-0.7.37'
 $addonName = "$baseName-qq"
 $plan = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'files.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($config.ui -notin @("$baseName/ui", "$addonName/ui")) { throw '此扩展适用于 DimensionAgent v0.7.36 官方安装包。' }
+if ($config.ui -notin @("$baseName/ui", "$addonName/ui")) { throw '此扩展适用于 DimensionAgent v0.7.37 官方安装包。' }
 $running = Get-Process -Name 'DImensionagent','DImensionagent-native' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith("$InstallDir\",[StringComparison]::OrdinalIgnoreCase) }
 if ($running) { throw '请先完全退出此安装目录的 DimensionAgent，再运行添加脚本。' }
 function Assert-Hash($file, $expected) {

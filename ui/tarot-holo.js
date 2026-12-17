@@ -323,7 +323,7 @@
     const onClick = () => {
       if (!stage.classList.contains('is-clickable')) return;
       const key = stage.dataset.tarotKey;
-      if (key) openLightbox(key);
+      if (key) openLightbox(key, stage);
     };
     const onKeyDown = (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
@@ -366,6 +366,32 @@
   let lightboxEl = null;
   let lightboxKey = 'deepseek';
   let lightboxCleanup = null;
+  let lightboxOpener = null;
+  let galleryOpener = null;
+
+  function returnFocus(opener) {
+    if (opener?.isConnected && opener.getClientRects().length) opener.focus({ preventScroll: true });
+  }
+
+  // The gallery can be opened from an unsaved persona editor, and a card can
+  // be opened over the gallery. Handle keys before the underlying shell does.
+  window.addEventListener('keydown', (e) => {
+    const layer = lightboxEl && !lightboxEl.hidden ? lightboxEl : galleryEl && !galleryEl.hidden ? galleryEl : null;
+    if (!layer || e.isComposing || document.querySelector('dialog:modal')) return;
+    if (e.key === 'Tab') {
+      const items = [...layer.querySelectorAll('button:not(:disabled),[tabindex="0"]')].filter(el => el.getClientRects().length);
+      const index = items.indexOf(document.activeElement);
+      if (!items.length || (index >= 0 && (e.shiftKey ? index > 0 : index < items.length - 1))) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      items[e.shiftKey ? items.length - 1 : 0].focus();
+    } else if (e.key === 'Escape') {
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (!e.repeat) (layer === lightboxEl ? closeLightbox : closeGallery)();
+    } else if (layer === lightboxEl && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      stepLightbox(e.key === 'ArrowLeft' ? -1 : 1);
+    }
+  }, true);
 
   function ensureLightbox() {
     if (lightboxEl) return lightboxEl;
@@ -391,12 +417,6 @@
     });
     el.querySelector('#tarotLbPrev').addEventListener('click', () => stepLightbox(-1));
     el.querySelector('#tarotLbNext').addEventListener('click', () => stepLightbox(1));
-    window.addEventListener('keydown', (e) => {
-      if (!lightboxEl || lightboxEl.hidden) return;
-      if (e.key === 'Escape') closeLightbox();
-      else if (e.key === 'ArrowLeft') stepLightbox(-1);
-      else if (e.key === 'ArrowRight') stepLightbox(1);
-    });
     lightboxEl = el;
     return el;
   }
@@ -419,16 +439,20 @@
       <div class="tarot-lb-tip">任意移动鼠标控制 3D 倾角与全息流光 · 方向键切换牌面 · ESC 退出</div>`;
   }
 
-  function openLightbox(key) {
+  function openLightbox(key, opener = document.activeElement) {
     const el = ensureLightbox();
+    if (el.hidden) lightboxOpener = opener;
     el.hidden = false;
     renderLightboxCard(key);
+    el.querySelector('.tarot-lb-close').focus({ preventScroll: true });
   }
 
   function closeLightbox() {
-    if (!lightboxEl) return;
+    if (!lightboxEl || lightboxEl.hidden) return;
     lightboxEl.hidden = true;
     if (lightboxCleanup) { lightboxCleanup(); lightboxCleanup = null; }
+    returnFocus(lightboxOpener);
+    lightboxOpener = null;
   }
 
   function stepLightbox(delta) {
@@ -473,11 +497,6 @@
         if (typeof galleryOnSelect === 'function') galleryOnSelect(botId, BY_KEY[key]);
       }
     });
-    window.addEventListener('keydown', (e) => {
-      if (galleryEl && !galleryEl.hidden && (!lightboxEl || lightboxEl.hidden) && e.key === 'Escape') {
-        closeGallery();
-      }
-    });
     galleryEl = el;
     return el;
   }
@@ -485,6 +504,7 @@
   function openGallery({ onSelectBot } = {}) {
     galleryOnSelect = onSelectBot || null;
     const el = ensureGallery();
+    if (el.hidden) galleryOpener = document.activeElement;
     const grid = el.querySelector('#tarotGalleryGrid');
     grid.innerHTML = TAROT_LIST.map((meta) => `
       <article class="tarot-gallery-item" style="--tarot-glow:${meta.glow};--tarot-accent:${meta.accent};">
@@ -498,13 +518,16 @@
       </article>`).join('');
     el.hidden = false;
     mountInteractiveCards(grid, { maxRy: 22, maxRx: 16 });
+    el.querySelector('.tarot-gal-close').focus({ preventScroll: true });
   }
 
   function closeGallery() {
-    if (!galleryEl) return;
+    if (!galleryEl || galleryEl.hidden) return;
     galleryEl.hidden = true;
     const grid = galleryEl.querySelector('#tarotGalleryGrid');
     if (grid) grid.innerHTML = '';
+    returnFocus(galleryOpener);
+    galleryOpener = null;
   }
 
   window.DimensionTarot = {

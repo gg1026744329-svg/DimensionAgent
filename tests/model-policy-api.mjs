@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import http from 'node:http';
-import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startNative, until } from './archive-export-api.mjs';
@@ -24,6 +25,16 @@ const bot = 'model-policy-fixture', provider = 'policy-primary';
 let app, persisted;
 const api = (...args) => app.api(...args);
 const runPath = id => '/api/dimension/work/runs/' + encodeURIComponent(id);
+const invalidBatches = new Map([
+  ['policy_missing_name', 'missing function name'],
+  ['policy_long_id', 'call ID'],
+  ['policy_nonobject_args', 'JSON object'],
+  ['policy_many_calls', 'maximum 32'],
+  ['policy_batch_bytes', 'maximum 262144'],
+  ['policy_stream_eof', 'stream'],
+  ['policy_partial_frame', 'stream'],
+  ['policy_stream_reset', 'stream'],
+]);
 const route = model => ({ providerId: provider, model });
 const plan = (enabled = true, higher = true) => ({ enabled, routes: {
   simple: route('small'), standard: higher ? route('middle') : null, complex: higher ? route('large') : null,
@@ -35,10 +46,13 @@ const submit = async tag => (await api('/api/dimension/work/runs', { botId: bot,
 const contexts = work => ({ chat: 32768, group: 32768, work, complex: work });
 // Reconstruct the conservative native input reservation from the actual wire
 // request, including tool definitions/results, rather than assuming half a window.
-function inputReserve(body) {
+function inputReserve(body, wire) {
   const bytes = value => Buffer.byteLength(value || '', 'utf8');
   let total = 512;
-  for (const tool of body.tools || []) {
+  // Keep schema numbers exactly as received. Parsing and reserializing an exponent
+  // in JavaScript changes its byte count and can shift the reservation by a token.
+  const lexical = JSON.parse(wire, (_, value, ctx) => typeof value === 'number' ? JSON.rawJSON(ctx.source) : value);
+  for (const tool of lexical.tools || []) {
     const value = tool.function;
     total += Math.ceil((bytes(value.name) + bytes(value.description) + bytes(JSON.stringify(value.parameters)) + 32) / 4);
   }
@@ -110,7 +124,8 @@ async function startFixture() {
       const body = JSON.parse(bytes);
       const tag = body.messages.filter(message => message.role === 'user')
         .map(message => /APPTEST:(policy_[a-z_]+)/.exec(String(message.content))?.[1]).filter(Boolean).at(-1);
-      if (!tag || (!body.tools?.length && tag !== 'policy_budget_chat')) {
+      const inlineReview = body.messages[0]?.role === 'system' && String(body.messages[0].content).startsWith('你负责最后校对。');
+      if (!tag || (!body.tools?.length && tag !== 'policy_budget_chat' && !tag.startsWith('policy_json_') && !inlineReview)) {
         res.writeHead(200, {'content-type': 'application/json'});
         res.end(JSON.stringify({choices: [{message: {content: 'OK'}, finish_reason: 'stop'}]}));
         return;
@@ -119,8 +134,175 @@ async function startFixture() {
       const step = steps.get(tag) ?? 0; steps.set(tag, step + 1);
       assert(step < 10);
       const results = body.messages.filter(message => message.role === 'tool').map(message => JSON.parse(message.content));
-      const record = { tag, step, model: body.model, maxTokens: body.max_tokens, inputReserve: inputReserve(body), artifacts: results.flatMap(result => result.artifacts ?? []) };
+      const record = { tag, step, model: body.model, maxTokens: body.max_tokens, inputReserve: inputReserve(body,bytes), artifacts: results.flatMap(result => result.artifacts ?? []) };
       requests.push(record);
+      if (tag.startsWith('policy_inline_')) {
+        const say = content => {
+          res.writeHead(200, {'content-type':'application/json'});
+          res.end(JSON.stringify({choices:[{message:{content},finish_reason:'stop'}]}));
+        };
+        if (step === 0) return tool(res,tag,step,'read_file',{scope:'project',path:'inline-notes.txt'});
+        if (tag === 'policy_inline_command') {
+          if (step === 1) return tool(res,tag,step,'host_exec',{command:'Get-ChildItem -Name inline-notes.txt'});
+          if (step === 2) return say('已核验文件。用户可以复制：纸本签收。');
+          if (step === 3) {
+            assert.deepEqual(body.tools.map(t=>t.function.name),['task_finish']);
+            return tool(res,tag,step,'task_finish',{summary:'已核验文件，纸本签收。',evidenceCallIds:[tag+'-1']});
+          }
+        }
+        if (step === 1) {
+          if (tag === 'policy_inline_recipient')
+            return tool(res,tag,step,'task_finish',{summary:'已核验文件。用户可复制：纸本签收。',deliveryMode:'complete'});
+          return say('已经签收。可以上架。');
+        }
+        assert.equal(body.tools?.length ?? 0,0);
+        const source = JSON.parse(body.messages.find(m=>m.role==='user').content);
+        assert.equal(source.sources[0].text, '纸本已签收；电子本状态未知。');
+        if (tag.endsWith('recipient') || tag.endsWith('command')) assert.equal(Object.hasOwn(source,'draft'),false);
+        if (step === 2 && tag === 'policy_inline_sentence') return say('{"answer":"已签收。已经上架。"}');
+        if (step === 2 && tag === 'policy_inline_facts') return say('{"answer":"纸本已签收，请安排上架。"}');
+        return say('{"answer":"纸本已签收，电子本状态待确认。"}');
+      }
+      if (tag === 'policy_exec_finish') {
+        if (step === 0) return tool(res,tag,step,'host_exec',{command:'Write-Output 135',acceptanceCheck:true});
+        if (step === 2) {
+          assert.deepEqual(body.tools.map(t=>t.function.name),['task_finish']);
+          return tool(res,tag,step,'task_finish',{summary:'135',evidenceCallIds:[tag+'-0']});
+        }
+        res.writeHead(200,{'content-type':'application/json'});
+        res.end(JSON.stringify({choices:[{message:{content:'135'},finish_reason:'stop'}]}));
+        return;
+      }
+      if (tag === 'policy_plain_finish') return tool(res,tag,step,'task_finish',{summary:'135'});
+      if (tag === 'policy_read_finish' || tag === 'policy_read_and_write') {
+        if (step === 0) return tool(res,tag,step,'read_file',{scope:'project',path:'line-count.txt'});
+        if (step === 1) return tool(res,tag,step,'task_finish',{summary:'只读取了记录。'});
+        res.writeHead(200,{'content-type':'application/json'});
+        res.end(JSON.stringify({choices:[{message:{content:'只读取了记录。'},finish_reason:'stop'}]}));
+        return;
+      }
+      if (tag === 'policy_read_metadata') {
+        if (step === 0) return tool(res,tag,step,'read_file',{scope:'project',path:'line-count.txt'});
+        const receipt=results.at(-1);
+        assert.equal(receipt.result,'甲\r\n\r乙\n尾');
+        assert.deepEqual(receipt.metadata,{path:'line-count.txt',scope:'project',
+          lineCount:4,byteCount:Buffer.byteLength(receipt.result),sha256:createHash('sha256').update('甲\r\n\r乙\n尾').digest('hex')});
+        res.writeHead(200, {'content-type':'application/json'});
+        res.end(JSON.stringify({choices:[{message:{content:'4'},finish_reason:'stop'}]}));
+        return;
+      }
+      if (tag.startsWith('policy_json_')) {
+        const say = content => {
+          res.writeHead(200, {'content-type':'application/json'});
+          res.end(JSON.stringify({choices:[{message:{content},finish_reason:'stop'}]}));
+        };
+        if (tag === 'policy_json_finish') {
+          if (step === 0) return tool(res,tag,step,'write_file',{path:pathFor(tag),content:textFor(tag)});
+          if (step === 1) return tool(res,tag,step,'verify_file',{path:pathFor(tag),expected:textFor(tag)});
+          if (step === 3) assert.deepEqual(body.tools.map(t=>t.function.name),['task_finish']);
+          return tool(res,tag,step,'task_finish',{summary:step === 2 ? 'saved' : '{"saved":true}', evidenceCallIds:[tag+'-1']});
+        }
+        if (tag === 'policy_json_discussion') return say('JSON 是一种数据格式。');
+        if (step === 0) return say(tag === 'policy_json_shape' ? '{}' : '[]\n多余说明');
+        assert.equal(body.tools?.length ?? 0, 0);
+        if (tag === 'policy_json_tool') return tool(res,tag,step,'write_file',{path:pathFor(tag),content:'unexpected'});
+        if (tag === 'policy_json_repeat') return say('still malformed');
+        return say('[9007199254740993,"007"]');
+      }
+      if (tag === 'policy_missing_finish' || tag === 'policy_missing_finish_twice') {
+        if (step === 0) return tool(res, tag, step, 'write_file', {path:pathFor(tag), content:textFor(tag)});
+        if (step === 1) return tool(res, tag, step, 'verify_file', {path:pathFor(tag), expected:textFor(tag)});
+        if (step === 3) {
+          assert.deepEqual(body.tools.map(t=>t.function.name), ['task_finish']);
+          if (tag === 'policy_missing_finish')
+            return tool(res, tag, step, 'task_finish', {summary:'文件已保存并核验', evidenceCallIds:[tag+'-1']});
+        }
+        assert(step === 2 || step === 3);
+        res.writeHead(200, {'content-type':'application/json'});
+        res.end(JSON.stringify({choices:[{message:{content:'文件已保存并核验'},finish_reason:'stop'}]}));
+        return;
+      }
+      if (tag === 'policy_host_preflight') {
+        const check = {command:'python acceptance-probe.py', shell:'cmd', acceptanceCheck:true};
+        const finish = {summary:'验收完成', evidenceCallIds:[tag + '-1']};
+        switch (step) {
+          case 0: return tool(res, tag, step, 'host_exec', {...check,cwd:output});
+          case 1: return tool(res, tag, step, 'write_file', {scope:'project',path:'acceptance-value.txt',content:'fixed'});
+          case 2: return tool(res, tag, step, 'task_finish', finish);
+          case 3: return tool(res, tag, step, 'host_exec', {...check,cwd:'.'});
+          case 4: return tool(res, tag, step, 'task_finish', finish);
+        }
+      }
+      if (tag === 'policy_host_acceptance') {
+        const test = { command: 'python acceptance-probe.py', shell: 'cmd', acceptanceCheck: true };
+        const finish = { summary: '验收完成', evidenceCallIds: [tag + '-1'] };
+        switch (step) {
+          case 0: return tool(res, tag, step, 'host_exec', test);
+          case 1: return tool(res, tag, step, 'write_file', { scope: 'project', path: 'acceptance-value.txt', content: 'fixed' });
+          case 2: return tool(res, tag, step, 'host_exec', { command: test.command, shell: 'powershell' });
+          case 3: return tool(res, tag, step, 'task_finish', finish);
+          case 4:
+            assert(results.at(-1).result.includes('unresolved_acceptance_check'));
+            return tool(res, tag, step, 'host_exec', test);
+          case 5: return tool(res, tag, step, 'task_finish', finish);
+        }
+      }
+      if (invalidBatches.has(tag) && step === 0) {
+        // A valid write at the front makes partial dispatch detectable.
+        const call = (i, name = 'write_file', args = '{}') => ({
+          id: 'rejected-' + i, type: 'function', function: { name, arguments: args }
+        });
+        const first = call(0, 'write_file', JSON.stringify({ path: pathFor(tag), content: 'uncommitted' }));
+        if (['policy_stream_eof', 'policy_partial_frame', 'policy_stream_reset'].includes(tag)) {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          const frame = { choices: [{index: 0, delta: { tool_calls: [{ index: 0, ...first }] }, finish_reason: null}] };
+          res.write('data: ' + JSON.stringify(frame) + '\n\n');
+          if (tag === 'policy_stream_reset') {
+            setTimeout(() => res.destroy(), 150);
+          } else {
+            res.end(tag === 'policy_partial_frame' ? 'data: {"choices":[' : '');
+          }
+          return;
+        }
+        let calls = [first];
+        switch (tag) {
+          case 'policy_missing_name': calls.push(call(1, '')); break;
+          case 'policy_long_id': calls.push({ ...call(1), id: 'x'.repeat(257) }); break;
+          case 'policy_nonobject_args': calls.push(call(1, 'write_file', '[]')); break;
+          case 'policy_many_calls': calls.push(...Array.from({length: 32}, (_, i) => call(i + 1))); break;
+          case 'policy_batch_bytes':
+            calls.push(...Array.from({length: 5}, (_, i) => call(i + 1, 'write_file', JSON.stringify({ content: 'x'.repeat(53000) }))));
+            break;
+        }
+        res.writeHead(200, {'Content-Type': 'application/json'});
+        res.end(JSON.stringify({ choices: [{message: {tool_calls: calls}, finish_reason: 'tool_calls'}] }));
+        return;
+      }
+      if (invalidBatches.has(tag) && step === 1) {
+        assert.equal(results.length, 0);
+        assert(body.messages.some(m => m.role === 'system' && m.content.includes(invalidBatches.get(tag))));
+        return tool(res, tag, step, 'write_file', {path: pathFor(tag), content: textFor(tag)});
+      }
+      if (tag === 'policy_repair_large_file') {
+        const part = '测试'.repeat(6000);
+        const file = pathFor(tag);
+        if (step === 0) return tool(res, tag, step, 'write_file', { path: file, content: part + part });
+        if (step === 1) {
+          assert(body.messages.some(m => m.role === 'system' && m.content.includes('65536')));
+          assert.equal(results.length, 0);
+          return tool(res, tag, step, 'write_file', { path: file, content: part + 'INSERT_HERE' });
+        }
+        if (step === 2) return tool(res, tag, step, 'edit_file', { path: file, target: 'INSERT_HERE', replacement: part });
+      }
+      if (tag === 'policy_repair_bounded') {
+        if (step > 0) assert(body.messages.some(m => m.content.includes(step === 1 ? 'duplicate call ID' : 'JSON error')));
+        const calls = step === 0 ? ['{}', '{}'] : ['{'];
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { tool_calls: calls.map(args => ({
+          id: 'same-id', type: 'function', function: { name: 'write_file', arguments: args }
+        })) }, finish_reason: 'tool_calls' }] }));
+        return;
+      }
       if (tag === 'policy_large_text' && step === 0) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ choices: [{ index: 0, message: {
@@ -182,7 +364,7 @@ try {
     await api('/api/dimension/bots', { id: bot, name: 'Synthetic model policy', mode: 'work' });
     for (const [name, kind, baseUrl] of [[provider, 'openai-chat-compat', fixture.base + '/v1'],
       ['policy-responses', 'openai-responses-compat', fixture.base + '/responses/v1/responses']])
-      await api('/api/providers', { name, entry: { kind, baseUrl, spec: { model: 'small' } }, secretValue: 'synthetic-policy-key' });
+      await api('/api/providers', { name, entry: { kind, baseUrl, spec: { model: 'small', contextWindow: 1048576 } }, secretValue: 'synthetic-policy-key' });
     await api('/api/dimension/bots/' + bot + '/activate', {});
     await api('/api/dimension/work/settings', { botId: bot, cliEngine: 'builtin', workspaceMode: 'windows_native', projectCwd: output, approvalMode: 'full' }, 'PATCH');
     const contextView = await api('/api/dimension/context-limits');
@@ -241,12 +423,104 @@ try {
     }
     fixture.mode = 'ready';
   });
+  await check('Failed Windows acceptance requires a fresh successful run of that command', async () => {
+    await writeFile(path.join(output, 'acceptance-value.txt'), 'broken');
+    await writeFile(path.join(output, 'acceptance-probe.py'), "from pathlib import Path\np = Path('acceptance-log.txt')\nwith p.open('a') as f: f.write('run\\n')\nraise SystemExit(0 if Path('acceptance-value.txt').read_text() == 'fixed' else 1)\n");
+    const tag = 'policy_host_acceptance';
+    const done = await settled((await submit(tag)).id);
+    assert.equal(requests(tag).length, 6);
+    assert.deepEqual((await readFile(path.join(output, 'acceptance-log.txt'), 'utf8')).trim().split(/\r?\n/), ['run', 'run', 'run']);
+    assert.equal(await readFile(path.join(output, 'acceptance-value.txt'), 'utf8'), 'fixed');
+    const snapshot = JSON.parse(await readFile(path.join(data, 'work-runs/runs', done.id, 'snapshot.json'), 'utf8'));
+    assert.deepEqual(snapshot.tools.map(t => t.execution.error), [true, false, false, true, false, false]);
+  });
+  await check('Rejected working directory requires a fresh executed check and permits a corrected directory', async () => {
+    const tag='policy_host_preflight';
+    const done=await settled((await submit(tag)).id);
+    const state=JSON.parse(await readFile(path.join(data,'work-runs/runs',done.id,'snapshot.json'),'utf8'));
+    assert.deepEqual(state.tools.map(t=>t.execution.error),[true,false,true,false,false]);
+    assert.equal(state.tools[0].state,'finished');
+    assert.equal(state.tools[0].execution.metadata.commandNotStarted,true);
+    assert.match(state.tools[2].execution.result,/did not start/);
+    assert.equal(JSON.parse(state.tools[3].execution.result).exitCode,0);
+  });
   await check('ordinary work stays on initial model with real verified output', async () => {
     const tag = 'policy_normal', run = await submit(tag), done = await settled(run.id);
     assert.equal(upgrades(done).length, 0);
     assert(requests(tag).every(request => request.model === 'small'));
     assert(requests(tag).every(request => request.maxTokens === 256000));
     assert.equal(await readFile(checkedFixtureFile(done.artifacts[0]), 'utf8'), fixture.textFor(tag));
+  });
+  await check('Verified work gets one finish-only retry after a text reply', async () => {
+    for (const [tag, status] of [['policy_missing_finish','completed'], ['policy_missing_finish_twice','failed']]) {
+      const done = await settled((await submit(tag)).id, status);
+      assert.equal(requests(tag).length, 4);
+      const snapshot = JSON.parse(await readFile(path.join(data,'work-runs/runs',done.id,'snapshot.json'),'utf8'));
+      assert.deepEqual(snapshot.tools.map(t=>t.call.name), status === 'completed'
+        ? ['write_file','verify_file','task_finish'] : ['write_file','verify_file']);
+    }
+  });
+  await check('Machine-readable replies verify the whole value and retry without replaying work', async () => {
+    for (const tag of ['policy_json_text','policy_json_shape','policy_json_repeat','policy_json_tool',
+                       'policy_json_finish','policy_json_discussion']) {
+      const writing = tag === 'policy_json_finish', prose = tag === 'policy_json_discussion';
+      const prompt = prose ? '解释 JSON 对象和数组的区别。' :
+        writing ? '写一个文件，只返回 JSON 对象。' : '告诉我结果，只返回 JSON 数组。';
+      const {run} = await api('/api/dimension/work/runs',{botId:bot,text:prompt+' APPTEST:'+tag,requestId:tag});
+      const blocked = tag === 'policy_json_repeat' || tag === 'policy_json_tool';
+      const done = await settled(run.id, blocked ? 'interrupted' : 'completed');
+      const state = JSON.parse(await readFile(path.join(data,'work-runs/runs',run.id,'snapshot.json'),'utf8'));
+      assert.equal(requests(tag).length, writing ? 4 : prose ? 1 : 2);
+      assert.deepEqual(state.tools.map(t=>t.call.name), writing ? ['write_file','verify_file','task_finish','task_finish'] : []);
+      if (blocked) { assert.match(done.error,/invalid_json_reply/); assert.equal(state.response,''); }
+      else assert.equal(state.response,writing ? '{"saved":true}' : prose ? 'JSON 是一种数据格式。' : '[9007199254740993,"007"]');
+    }
+  });
+  await check('Read receipts expose measured line and byte counts alongside unchanged source text', async () => {
+    await writeFile(path.join(output,'line-count.txt'),'甲\r\n\r乙\n尾');
+    const {run} = await api('/api/dimension/work/runs',{botId:bot,text:'读取文件并告诉我行数。APPTEST:policy_read_metadata',
+      requestId:'policy_read_metadata'});
+    await settled(run.id);
+    assert.equal(requests('policy_read_metadata').length,2);
+  });
+  await check('Read-only evidence can finish a research question but cannot discharge a separate write request', async () => {
+    for (const tag of ['policy_read_finish','policy_read_and_write']) {
+      const needsWrite = tag === 'policy_read_and_write';
+      const text = '只看日志，能确认软件写入了记录吗？' + (needsWrite ? '然后生成 report.txt。' : '') + ' APPTEST:' + tag;
+      const {run} = await api('/api/dimension/work/runs',{botId:bot,text,requestId:tag});
+      await settled(run.id, needsWrite ? 'failed' : 'completed');
+      const state = JSON.parse(await readFile(path.join(data,'work-runs/runs',run.id,'snapshot.json'),'utf8'));
+      assert.deepEqual(state.tools.map(t=>t.call.name),['read_file','task_finish']);
+      assert.equal(state.tools[1].execution.error,needsWrite);
+    }
+  });
+  await check('Pure questions can return a summary-only answer with no action receipt', async () => {
+    const {run} = await api('/api/dimension/work/runs',{botId:bot,text:'What is 2 hours and 15 minutes in minutes? APPTEST:policy_plain_finish',requestId:'plain-finish'});
+    const result = await settled(run.id);
+    assert.equal(result.response,'135');
+    assert.equal(requests('policy_plain_finish').length,1);
+  });
+  await check('A successful command verification can supply a missing finish without re-execution', async () => {
+    const {id}=await submit('policy_exec_finish');
+    await settled(id);
+    const state=JSON.parse(await readFile(path.join(data,'work-runs/runs',id,'snapshot.json'),'utf8'));
+    assert.deepEqual(state.tools.map(t=>t.call.name),['host_exec','task_finish']);
+    assert.equal(state.response,'135');
+  });
+  await check('Inline editing uses source receipts, preserves completion evidence and retries a multi-sentence draft once', async () => {
+    await writeFile(path.join(output,'inline-notes.txt'),'纸本已签收；电子本状态未知。');
+    for (const [tag,prompt] of [['policy_inline_sentence','请读 inline-notes.txt，用一句话告诉我签收情况。'],
+                                ['policy_inline_facts','读 inline-notes.txt，只依据原记录用一句话告诉我签收情况。'],
+                                ['policy_inline_command','读 inline-notes.txt，拟一段可直接发送的答复。'],
+                                ['policy_inline_recipient','读 inline-notes.txt，写可直接发送的答复。']]) {
+      const {run} = await api('/api/dimension/work/runs',{botId:bot,text:prompt+' APPTEST:'+tag,requestId:tag});
+      const done=await settled(run.id);
+      assert.equal(done.response,'纸本已签收，电子本状态待确认。');
+      assert.equal(requests(tag).length,tag.endsWith('recipient')?3:tag.endsWith('command')?5:4);
+      const state=JSON.parse(await readFile(path.join(data,'work-runs/runs',run.id,'snapshot.json'),'utf8'));
+      assert.deepEqual(state.tools.map(t=>t.call.name),tag.endsWith('command') ? ['read_file','host_exec','task_finish'] :
+        tag.endsWith('recipient') ? ['read_file','task_finish'] : ['read_file']);
+    }
   });
   await check('transient model failure upgrades once and reuses successful side-effect receipt', async () => {
     const tag = 'policy_transient', run = await submit(tag), done = await settled(run.id);
@@ -308,14 +582,36 @@ try {
     assert.equal(writes.length, 2); assert(writes.every(tool => tool.state === 'finished' && !tool.execution.error));
     assert.equal(await readFile(checkedFixtureFile(done.artifacts[0]), 'utf8'), fixture.textFor(tag));
   });
+  await check('Oversized UTF-8 write recovers through native write and edit tools with exact file contents', async () => {
+    const tag = 'policy_repair_large_file', done = await settled((await submit(tag)).id);
+    assert.equal(requests(tag).length, 4);
+    assert.equal(await readFile(checkedFixtureFile(done.artifacts[0]), 'utf8'), '测试'.repeat(12000));
+  });
+  await check('Duplicate IDs and malformed JSON reject the whole batch and stop after two repairs', async () => {
+    const tag = 'policy_repair_bounded', done = await settled((await submit(tag)).id, 'interrupted');
+    assert.equal(requests(tag).length, 3);
+    assert.match(done.error, /JSON error/);
+    const native = JSON.parse(await readFile(path.join(data, 'work-runs/runs', done.id, 'snapshot.json'), 'utf8'));
+    assert.equal(native.tools.length, 0);
+  });
   await check('Repeated output truncation pauses for explicit continuation instead of failing or looping', async () => {
     const tag = 'policy_output_bounded', run = await submit(tag), done = await settled(run.id, 'interrupted');
     assert.equal(requests(tag).length, 3); assert.equal(upgrades(done).length, 0);
     assert.match(done.error, /model_output_limit_reached/);
     const native = JSON.parse(await readFile(path.join(data, 'work-runs/runs', run.id, 'snapshot.json'), 'utf8'));
     assert.equal(native.tools.length, 1); assert.equal(native.tools[0].state, 'finished');
-    assert.equal(await readFile(checkedFixtureFile(path.join(data, 'workspaces', run.id, fixture.pathFor?.(tag) ?? `policy/${tag}.txt`)), 'utf8'), fixture.textFor(tag));
+    assert.equal(await readFile(checkedFixtureFile(native.tools[0].execution.artifacts[0]), 'utf8'), fixture.textFor(tag));
   });
+  for (const tag of invalidBatches.keys()) {
+    await check(tag + ' rejects the entire batch and completes on a corrected reply', async () => {
+      const done = await settled((await submit(tag)).id);
+      const snapshot = JSON.parse(await readFile(path.join(data, 'work-runs/runs', done.id, 'snapshot.json'), 'utf8'));
+      assert.deepEqual(snapshot.tools.map(t => t.call.name), ['write_file', 'task_finish']);
+      assert(snapshot.tools.every(t => t.state === 'finished' && !t.execution.error && !t.call.id.startsWith('rejected-')));
+      assert.equal(requests(tag).length, 3);
+      assert.equal(await readFile(checkedFixtureFile(done.artifacts[0]), 'utf8'), fixture.textFor(tag));
+    });
+  }
   await check('A 300000-byte model body and 160000-byte thinking chunk complete through the real model parser', async () => {
     const tag = 'policy_large_text', run = await submit(tag), done = await settled(run.id);
     const native = JSON.parse(await readFile(path.join(data, 'work-runs/runs', run.id, 'snapshot.json'), 'utf8'));
@@ -331,7 +627,7 @@ try {
     await configure({ maxTokens: 30000, contextWindow: 32768 });
     const bounded = 'policy_budget_context'; await settled((await submit(bounded)).id);
     assert(requests(bounded).every(request => request.maxTokens === Math.min(30000, 32768 - request.inputReserve)));
-    await configure({});
+    await configure({ contextWindow: 1048576 });
     // Updating Chat context limits must NOT override or shrink Work model capability window
     await api('/api/dimension/context-limits', { limits: { chat: 16384, group: 24576, work: 32768, complex: 32768 } }, 'PUT');
     const afterChatCustom = await api('/api/dimension/context-limits');
@@ -372,6 +668,18 @@ try {
     assert.equal(restored.status, 'completed'); assert.equal(upgrades(restored).length, 1);
     assert.equal(upgrades(restored)[0].routeReason, 'model_http_503');
     assert.equal(fixture.requests.length, count);
+  });
+  await check('A project enclosing the client retains project files without capturing private state or other checkpoints', async () => {
+    const store = path.join(data, 'work-checkpoints'), files = [];
+    for (const entry of await readdir(store,{withFileTypes:true})) {
+      if (!entry.isDirectory()) continue;
+      const history = JSON.parse(await readFile(path.join(store,entry.name,'index.json'),'utf8'));
+      for (const cp of history.checkpoints) {
+        if (cp.workspaceRoot && path.resolve(cp.workspaceRoot) === output) files.push(...cp.files);
+      }
+    }
+    assert(files.includes('acceptance-value.txt'),'the enclosing project still has useful snapshots');
+    assert(!files.some(name=>/^data(?:\/|$)/i.test(name)),'private state leaked into workspace history');
   });
 } catch (error) { failures.push(String(error.stack ?? error)); process.exitCode = 1; }
 finally {

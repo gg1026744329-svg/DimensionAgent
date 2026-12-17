@@ -9,6 +9,7 @@ function esc(value) {
   }[ch]));
 }
 
+const copyTimers = new WeakMap();
 let copyDelegated = false;
 function ensureCopyDelegation() {
   if (copyDelegated || typeof document === 'undefined') return;
@@ -22,15 +23,14 @@ function ensureCopyDelegation() {
     const code = block?.querySelector('code')?.textContent ?? '';
     try {
       await copyMessageText(code);
-      const prev = btn.textContent;
+      clearTimeout(copyTimers.get(btn));
       btn.textContent = '已复制 ✓';
       btn.classList.add('is-copied');
-      setTimeout(() => {
-        if (btn.isConnected) {
-          btn.textContent = prev || '复制';
-          btn.classList.remove('is-copied');
-        }
-      }, 1800);
+      copyTimers.set(btn, setTimeout(() => {
+        btn.textContent = '复制';
+        btn.classList.remove('is-copied');
+        copyTimers.delete(btn);
+      }, 1800));
     } catch {
       messageActionNotice('复制失败，请手动选中代码复制');
     }
@@ -70,7 +70,7 @@ function renderInline(raw, opts = {}) {
   );
 
   // 2. Protect sticker shortcodes [sticker:id]
-  text = text.replace(/\[sticker:([^\]\r\n]{1,80})\]/g, (_, id) => {
+  if (opts.stickers !== false) text = text.replace(/\[sticker:([^\]\r\n]{1,80})\]/g, (_, id) => {
     const url = esc(stickerUrl(id));
     return stash(`<img src="${url}" alt="[表情包]" class="chat-sticker" loading="lazy">`);
   });

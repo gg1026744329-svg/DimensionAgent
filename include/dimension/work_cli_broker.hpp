@@ -113,10 +113,13 @@ struct NormalizedCliEvent {
     std::string detected_dev_url;  // Auto-captured http://localhost:<port> / http://127.0.0.1:<port>
     std::int64_t duration_ms = 0;
     bool is_error = false;
+    bool cli_eligibility_denied = false;
     int exit_code = 0;
     std::int64_t input_tokens = 0;
     std::int64_t output_tokens = 0;
     std::optional<int> cached_input_tokens;
+    // Complete messages replace the fallback answer. Streaming deltas extend it.
+    bool complete_message = false;
     Json to_json() const;
 };
 
@@ -127,13 +130,20 @@ struct WorkspaceFileDelta {
     std::string before_content;    // Populated for modified text files <= 512 KiB for inline Diff
     std::string after_content;
     std::uintmax_t bytes = 0;
+    bool before_available = false;
+    bool after_available = false;
+    std::string after_sha256;
 };
 
 struct CliHarnessRunRequest {
+    std::function<bool(const Json&, std::stop_token)> confirm_hermes_action;
     std::string engine_id = "auto";      // "auto", "hermes", "kimi-code", "claude-code", "codex", "opencode", "qwen-code", "gemini-cli"
     std::string model_source = "work";   // "work" (inject Dimension Work-slot model/key) or "native" (use CLI's own login/config)
     std::string bot_id;
     std::string session_key;             // Deterministic per-(threadRoot, botId) key for persistent native CLI sessions
+    int hermes_handoff_turn = 0;
+    Json hermes_work_turn;               // Native host identity for one solo Work input. Never supplied by a model.
+    std::string hermes_handoff_context;
     std::string prompt;                  // Enriched prompt to execute
     PreservedConstraintSet constraints;
     ModelConfig work_slot_model;         // Dimension Work-slot endpoint, API key, and model
@@ -144,6 +154,7 @@ struct CliHarnessRunRequest {
     std::filesystem::path data_root;     // Dimension native-data-v1 root (hosts per-Bot isolated CLI homes)
     std::filesystem::path app_root;      // Dimension deploy root (hosts native-runtime/cli-kit & runtime/node)
     Json work_plugin_context;            // Hermes launcher paths, with a run-scoped tool grant when authorized.
+    std::string hermes_approval_mode;     // Set by the Work host only for an executing main/member task.
     std::filesystem::path wsl_executable;
     std::string sandbox_distribution;
     bool require_exact_engine = false;
@@ -152,6 +163,7 @@ struct CliHarnessRunRequest {
     bool file_prompt_for_batch = false; // Keep project file contents out of cmd.exe argument parsing.
     bool use_worktree = false;           // Optional git worktree isolation for concurrent multi-bot edits
     bool read_only_reception = false;    // Read-only Work reception/orchestration mode (no workspace writes, no skills/MCP)
+    bool require_hermes_patch = false;   // The user explicitly specified the edit method for existing files.
     std::string execution_policy = "host_only"; // "host_only" | "sandbox_first" | "sandbox_only" | "host_prefer"
     bool require_sandbox = false;        // Hard-enforce Bubblewrap WSL sandbox execution (never fall back to host)
     bool require_workspace_boundary = false; // Reject engines that cannot enforce workspace directory isolation
@@ -184,7 +196,25 @@ struct CliHarnessRunResult {
     std::int64_t input_tokens = 0;
     std::int64_t output_tokens = 0;
     std::optional<int> cached_input_tokens;
+    // Session totals above can span many separate requests.
+    std::optional<int> last_context_tokens;
+    std::optional<int> last_cached_tokens;
+    std::optional<int> last_prompt_tokens;
+    int last_prompt_window = 0;
+    // Display metadata from a validated, admission-bound receipt. Does not
+    // participate in tool execution, budget checks or context compression.
+    Json hermes_work_usage;
+    int hermes_iteration_limit = 0;
+    std::string hermes_unknown_turn;
+    bool hermes_stop_unconfirmed = false;
+    bool hermes_never_submitted = false;
+    bool hermes_tools_unavailable = false;
+    bool cli_eligibility_denied = false;
     std::vector<WorkspaceFileDelta> file_deltas;
+    // Mixed Hermes commands can leave changes without an attributable writer.
+    // Expose only relative paths to the overview, never content or undo data.
+    std::vector<std::string> observed_paths;
+    std::size_t observed_count = 0;
     Json to_json() const;
 };
 
@@ -194,6 +224,8 @@ using BrokerCaller = std::function<ModelReply(const ModelConfig&, const std::vec
 // 1. Deterministically extracts hard user constraints (no tests, no skills, no network, etc.)
 //    so they can never be diluted or dropped by persona enrichment.
 PreservedConstraintSet extract_preserved_constraints(std::string_view raw_prompt);
+// Returns the latest explicit patch instruction or release in an authored message.
+std::optional<bool> hermes_patch_edit_instruction(std::string_view user_text);
 
 // 2. Strips any speech-length / verbosity / roleplay-terse constraints that could accidentally
 //    suppress engineering output quality if leaked into a coding CLI prompt.
@@ -226,12 +258,13 @@ std::string compose_persona_delivery(const std::string& bot_name,
                                      const BrokerCaller& caller = {},
                                      std::stop_token stop = {});
 
-// 5. Discovers all 8 mainstream Agent CLIs across WSL Bubblewrap sandbox (/opt/dimension-tools),
-//    Windows host, and bundled cli-kit, resolving active runtime according to execution_policy.
+// Host discovery reads installed files and cached catalogs only. An explicit
+// refresh may run the selected CLI, or "*" for the CLI settings inventory.
 std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::path& app_root,
                                                          const std::filesystem::path& wsl_executable = {},
                                                          const std::string& sandbox_distribution = {},
-                                                         std::string_view execution_policy = "host_only");
+                                                         std::string_view execution_policy = "host_only",
+                                                         std::string_view live_engine = {});
 
 // 5b. Sandbox CLI environment probe, controlled in-sandbox downloader/uninstaller, and interactive login launcher.
 struct SandboxCliEnvironmentStatus {
@@ -337,6 +370,7 @@ void classify_tool_for_rollup(std::string_view tool_name,
 // 8. Builds the command-line arguments and isolated per-Bot environment for any supported CLI harness
 //    (exposed for deterministic unit testing as well as live execution).
 struct PreparedCliInvocation {
+    bool injected_work_model = false;
     std::string engine_id;
     std::string engine_name;
     std::string platform; // "windows" or "wsl"
@@ -349,6 +383,7 @@ struct PreparedCliInvocation {
     std::string stdin_payload;
     bool close_stdin_to_stop = false;
     std::string model_label;
+    std::string hermes_route_signature;
     bool use_bwrap_sandbox = false;
     std::string linux_workspace_path;
     std::string linux_home_path;
@@ -361,6 +396,9 @@ struct PreparedCliInvocation {
     std::string userns_script_linux;
 };
 
+const CliHarnessDescriptor& select_cli_harness(const CliHarnessRunRequest& req,
+                                               const std::vector<CliHarnessDescriptor>& discovered);
+
 PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
                                              const std::vector<CliHarnessDescriptor>& discovered = {});
 
@@ -368,7 +406,8 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
 //    per-Bot persistent session continuity, JobObject cancellation, and automatic file delta harvesting.
 CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
                                     const CliEventCallback& on_event = {},
-                                    std::stop_token stop = {});
+                                    std::stop_token stop = {},
+                                    const std::vector<CliHarnessDescriptor>& discovered = {});
 
 // 10. Official local CLI reception adapter (Work lead & Chat/Group reception): serializes native messages
 //     & allowed tools into a read-only prompt and parses structured <dimension_tool_call> blocks back
@@ -424,7 +463,8 @@ ModelReply call_cli_as_work_lead(const ModelConfig& config,
                                  std::stop_token stop = {},
                                  const std::filesystem::path& wsl_executable = {},
                                  const std::string& sandbox_distribution = {},
-                                 const std::string& execution_policy = "host_only");
+                                 const std::string& execution_policy = "host_only",
+                                 const Json& hermes_launcher = {});
 
 std::vector<std::string> parse_antigravity_models_output(std::string_view raw);
 std::string sanitize_wsl_stderr_line(std::string_view raw);

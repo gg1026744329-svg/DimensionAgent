@@ -483,7 +483,8 @@ std::string LivingMemoryEngine::build_prompt(
     const std::string& query,
     const std::set<Id>& muted_ids,
     std::optional<std::int64_t> now_ms,
-    bool chat_affect_softening) const {
+    bool chat_affect_softening,
+    WorkEpisodeRecall work_episodes) const {
 
     const std::int64_t now = clock_now_ms(now_ms);
     const std::string bounded_q = clip_codepoints(query, 2048);
@@ -606,7 +607,7 @@ std::string LivingMemoryEngine::build_prompt(
     } catch (...) {}
 
     // 2c. Automatic Work -> Chat Collaboration Bridge
-    if (!state_copy.work_episodes.empty()) {
+    if (work_episodes == WorkEpisodeRecall::Conversation && !state_copy.work_episodes.empty()) {
         struct ScoredWorkEp {
             const WorkBridgeEpisode* ep;
             double score;

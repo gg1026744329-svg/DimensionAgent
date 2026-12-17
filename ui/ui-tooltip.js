@@ -44,8 +44,11 @@ function scrubNodeTitle(el) {
     el.removeAttribute('data-dim-tip');
     return;
   }
-  const clean = raw.length > MAX_TIP_LENGTH ? `${raw.slice(0, MAX_TIP_LENGTH - 1)}…` : raw;
+  const limit = el.dataset.dimTipDetail === '1' ? 1200 : MAX_TIP_LENGTH;
+  const clean = raw.length > limit ? `${raw.slice(0, limit - 1)}…` : raw;
   el.setAttribute('data-dim-tip', clean);
+  if (el.dataset.dimTipDetail === '1' && el === hoverTarget && tipEl?.classList.contains('is-visible') && tipEl.textContent !== clean)
+    positionAndShow(el);
 }
 
 function scrubSubtree(root) {
@@ -94,6 +97,7 @@ function positionAndShow(target) {
   }
 
   const el = ensureTipEl();
+  el.classList.toggle('dim-tooltip-detail', target.dataset.dimTipDetail === '1');
   el.textContent = text;
   el.style.left = '0px';
   el.style.top = '0px';

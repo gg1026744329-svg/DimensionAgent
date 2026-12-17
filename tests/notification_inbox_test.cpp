@@ -21,8 +21,18 @@ Json notice(const std::string& id, const std::string& kind = "completed", const 
 int wmain(int argc, wchar_t** argv) {
     try {
         if (argc != 2) throw std::runtime_error("isolated absolute output directory required");
-        const std::filesystem::path root = std::filesystem::path(argv[1]) / std::to_wstring(_getpid());
-        if (!root.is_absolute()) throw std::runtime_error("absolute test directory required");
+        const std::filesystem::path parent(argv[1]);
+        if (!parent.is_absolute()) throw std::runtime_error("absolute test directory required");
+        // Windows can reuse a PID while its prior fixture still exists.
+        // Reserve a fresh folder atomically, never reset another run's data.
+        std::filesystem::create_directories(parent);
+        std::filesystem::path root;
+        const auto stem=std::to_wstring(_getpid());
+        for (unsigned i=0;;++i) {
+            if (i>=1024) throw std::runtime_error("could not reserve isolated inbox test directory");
+            root=parent/(stem+L"-"+std::to_wstring(i));
+            if (std::filesystem::create_directory(root)) break;
+        }
         const auto file = root / L"notification-inbox.json";
         {
             NotificationInbox inbox(file, 3);

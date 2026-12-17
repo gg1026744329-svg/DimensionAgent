@@ -1,13 +1,27 @@
 // Work 左侧极简会话栏控制器（对标图五）：
 // 仅展示单人 Work 会话；
-// 默认视图上下分为「项目」（按真实本机项目目录归组）与「最近」（按活跃时间倒序单行平铺）。
+// 默认每条会话只出现一次。按时间查看时平铺所有会话，置顶优先。
 import { openMessageMenu, messageActionNotice } from './message-context-ui.js';
 import { svgIcon } from './ui-icons.js';
+import { workUserText } from './work-attachment-drafts.js';
 
 const VIEW_MODE_KEY = 'dimension-work-sidebar-view';
 const EXPANDED_KEY = 'dimension-work-sidebar-expanded';
 
-const ACTIVE_STATUSES = new Set(['queued', 'planning', 'running', 'waiting-approval', 'stopping']);
+const ACTIVE_STATUSES = new Set(['queued', 'planning', 'running', 'waiting', 'waiting-approval', 'stopping']);
+const ATTENTION = new Map([
+  ['waiting-approval', '待批准'], ['interrupted', '已中断'], ['blocked', '受阻'],
+  ['failed', '执行出错'], ['partial', '阶段交付'],
+]);
+
+function taskStatus(status) {
+  const label = document.createElement('span');
+  label.className = 'wrt-task-status';
+  label.dataset.status = status;
+  label.textContent = ATTENTION.get(status);
+  return label;
+}
+
 const PROCESS_STATUSES = new Set([
   'queued', 'planning', 'running', 'waiting-approval', 'stopping',
   'completed', 'partial', 'failed', 'cancelled', 'interrupted', 'blocked', 'waiting',
@@ -88,7 +102,27 @@ function buildProjectGroups(soloItems) {
     }
     map.get(key).items.push(item);
   }
-  return [...map.values()];
+  const groups = [...map.values()];
+  // Add only enough ancestry to tell identically named folders apart.
+  const siblings = new Map();
+  for (const group of groups) {
+    const label = group.label.toLowerCase();
+    if (!siblings.has(label)) siblings.set(label, []);
+    siblings.get(label).push(group);
+  }
+  for (const matches of siblings.values()) {
+    if (matches.length < 2) continue;
+    const parts = matches.map(g => g.fullPath.split(/[\\/]/).filter(Boolean));
+    for (let depth = 2; ; depth++) {
+      const labels = parts.map(p => p.slice(-depth).join(' / '));
+      if (new Set(labels.map(s => s.toLowerCase())).size === labels.length ||
+          parts.every(p => p.length <= depth)) {
+        matches.forEach((g, i) => { g.label = labels[i]; });
+        break;
+      }
+    }
+  }
+  return groups;
 }
 
 function sortedRosterBots(bots, byBot, isBotPinned) {
@@ -102,7 +136,7 @@ function sortedRosterBots(bots, byBot, isBotPinned) {
 function deriveThreadTitle(item) {
   const custom = String(item?.customTitle || '').trim();
   if (custom) return custom;
-  const firstLine = String(item?.text || '').replace(/\s+/g, ' ').trim();
+  const firstLine = String(item?.titleText ?? workUserText(item?.text)).trim().replace(/\s+/g, ' ');
   if (!firstLine) return '未命名会话';
   return firstLine.length > 48 ? `${firstLine.slice(0, 48)}…` : firstLine;
 }
@@ -132,6 +166,8 @@ export function createWorkRosterTree({
   onGroupContextMenu, // 保留参数签名兼容
   promptText,         // ({ title, value, placeholder, confirmLabel }) => Promise<string|null>
   confirmDanger,      // ({ title, message, confirmLabel }) => Promise<boolean>
+  onViewModeChange,
+  onFocusedSnapshot,
   onThreadDeleted,    // (runId, deletedIds) => void
 } = {}) {
   // 保持未使用回调参数的向后兼容性引用
@@ -144,6 +180,7 @@ export function createWorkRosterTree({
   if (!host) {
     return {
       refresh: async () => {},
+      syncRunStates: () => {},
       render: () => {},
       setVisible: () => {},
       items: () => [],
@@ -156,10 +193,11 @@ export function createWorkRosterTree({
     };
   }
 
-  let viewMode = 'all'; // 'all' | 'project'
+  const validMode = mode => ['recent', 'project', 'attention'].includes(mode) ? mode : 'all';
+  let viewMode = 'all';
   try {
     const saved = localStorage.getItem(VIEW_MODE_KEY);
-    viewMode = saved === 'project' ? 'project' : 'all';
+    viewMode = validMode(saved);
   } catch {}
 
   let collapsedProjects = new Set();
@@ -173,9 +211,12 @@ export function createWorkRosterTree({
   };
 
   let catalogItems = [];
+  const catalogById = new Map();
+  const awaitingCatalog = new Map();
   let catalogFingerprint = '';
   let lastRenderKey = '';
   let loading = false;
+  let refreshPending = false;
   let refreshTimer = 0;
   let filterQuery = '';
 
@@ -183,6 +224,39 @@ export function createWorkRosterTree({
   const treeBody = document.createElement('div');
   treeBody.className = 'wrt-body';
   host.append(treeBody);
+
+  // A catalog reply can move a new run into its project while the user is
+  // clicking it. Keep the hit target mounted through the browser's click.
+  // State still advances immediately. Repaint once from the newest snapshot.
+  let pressedPointer=null, stableUntil=0, redrawPending=false, redrawTimer=0;
+  function flushAfterPointer() {
+    clearTimeout(redrawTimer);
+    redrawTimer=0;
+    if(!redrawPending || pressedPointer!==null)return;
+    redrawTimer=setTimeout(()=>{
+      redrawTimer=0;
+      if(redrawPending)render();
+    },Math.max(0,Math.ceil(stableUntil-performance.now())));
+  }
+  function endPointer(event) {
+    if(event?.pointerId!=null && event.pointerId!==pressedPointer)return;
+    pressedPointer=null;
+    stableUntil=0;
+    flushAfterPointer();
+  }
+  treeBody.addEventListener('pointermove',event=>{
+    if(pressedPointer!==null || event.buttons || !event.target.closest('button'))return;
+    stableUntil=performance.now()+200;
+  });
+  treeBody.addEventListener('pointerdown',event=>{
+    if(event.isPrimary && event.target.closest('button'))pressedPointer=event.pointerId;
+  },true);
+  treeBody.addEventListener('pointerleave',()=>{
+    if(pressedPointer===null)endPointer();
+  });
+  window.addEventListener('pointerup',endPointer,true);
+  window.addEventListener('pointercancel',endPointer,true);
+  window.addEventListener('blur',()=>endPointer());
 
   function pickDefaultSoloBotId(bots, activeState) {
     const validIds = new Set(bots.map(b => b.id));
@@ -216,10 +290,11 @@ export function createWorkRosterTree({
   }
 
   function setViewMode(mode) {
-    const normalized = mode === 'project' ? 'project' : 'all';
+    const normalized = validMode(mode);
     if (viewMode !== normalized) {
       viewMode = normalized;
       try { localStorage.setItem(VIEW_MODE_KEY, viewMode); } catch {}
+      onViewModeChange?.(viewMode);
     }
     render(true);
     return viewMode;
@@ -240,36 +315,80 @@ export function createWorkRosterTree({
     render(true);
   }
 
+  function paintCatalog() {
+    const nextFp = JSON.stringify(catalogItems.map(it => [
+      it.id, it.status, it.updatedAt, it.customTitle, it.titleText, it.text, it.createdAt,
+      it.projectCwd, it.managedWorkspace, it.botId, it.pinned,
+    ]));
+    if (nextFp === catalogFingerprint) return;
+    catalogFingerprint = nextFp;
+    render(true);
+  }
+
+  // Session snapshots and SSE can overtake a slow catalog read. Project only
+  // versioned run state, leaving titles, visibility and ownership to the catalog.
+  function syncRunStates(runs) {
+    let changed = false, started = false;
+    for (const run of runs) {
+      if (!run?.id || !Number.isSafeInteger(run.lastSeq) || run.lastSeq <= 0 ||
+          !PROCESS_STATUSES.has(run.status) || isGroupWorkItem(run)) continue;
+      const item = catalogById.get(run.id);
+      const known = item || awaitingCatalog.get(run.id);
+      if (known && (known.botId !== run.botId || known.lastSeq >= run.lastSeq)) continue;
+      if (!item) {
+        // The first receipt of a new task can arrive before its directory entry.
+        awaitingCatalog.set(run.id, {botId:run.botId, status:run.status, lastSeq:run.lastSeq});
+        if (awaitingCatalog.size > 1000) awaitingCatalog.delete(awaitingCatalog.keys().next().value);
+        continue;
+      }
+      item.lastSeq = run.lastSeq;
+      if (item.status === run.status) continue;
+      started ||= !ACTIVE_STATUSES.has(item.status) && ACTIVE_STATUSES.has(run.status);
+      item.status = run.status;
+      changed = true;
+    }
+    if (changed) paintCatalog();
+    if (started) scheduleNextRefresh();
+  }
+
   async function refresh() {
-    if (loading) return;
+    if (loading) {
+      refreshPending = true;
+      return;
+    }
     loading = true;
     try {
       const res = await api('/api/dimension/work/catalog');
       if (Array.isArray(res?.items)) {
         // 彻底过滤所有群聊记录与尚无实际过程的空会话占位条目，仅保留真实单人 Work 会话
         const soloOnly = res.items.filter(hasWorkProcess);
-        const nextFp = JSON.stringify(soloOnly.map(it => [
-          it.id,
-          it.status,
-          it.updatedAt,
-          it.customTitle,
-          it.text,
-          it.createdAt,
-          it.projectCwd,
-          it.managedWorkspace,
-          it.botId,
-          it.pinned,
-        ]));
-        catalogItems = soloOnly;
-        if (nextFp !== catalogFingerprint) {
-          catalogFingerprint = nextFp;
-          render(true);
+        for (const item of soloOnly) {
+          const known = catalogById.get(item.id) || awaitingCatalog.get(item.id);
+          if (known && known.botId === item.botId && known.lastSeq > item.lastSeq) {
+            item.lastSeq = known.lastSeq;
+            item.status = known.status;
+          }
+          awaitingCatalog.delete(item.id);
         }
+        const started = !catalogItems.some(it => ACTIVE_STATUSES.has(it.status)) &&
+          soloOnly.some(it => ACTIVE_STATUSES.has(it.status));
+        catalogItems = soloOnly;
+        catalogById.clear();
+        for (const item of catalogItems) catalogById.set(item.id,item);
+        if (started) scheduleNextRefresh();
+        paintCatalog();
+        const active = getActiveState?.();
+        const focused = active?.runId && !active.isNewThread && catalogById.get(active.runId);
+        if (focused) onFocusedSnapshot?.(focused);
       }
     } catch {
       // 网络短暂抖动时保留上次缓存目录
     } finally {
       loading = false;
+      if (refreshPending) {
+        refreshPending = false;
+        if (!host.hidden) void refresh();
+      }
     }
   }
 
@@ -310,7 +429,7 @@ export function createWorkRosterTree({
     const ok = confirmDanger
       ? await confirmDanger({
           title: '删除这条工作会话？',
-          message: `将移除「${title}」的会话记录（如有运行中任务将一并停止），但工作区内的本地项目文件会安全保留。`,
+          message: `将停止「${title}」中运行的任务，删除会话记录、旁聊和草稿。工作区内的项目文件会保留。`,
           confirmLabel: '删除会话',
         })
       : true;
@@ -320,7 +439,7 @@ export function createWorkRosterTree({
     catalogItems = catalogItems.filter(row => !removedIds.has(row.id));
     onThreadDeleted?.(item.id, [...removedIds]);
     render(true);
-    messageActionNotice('已删除工作会话');
+    messageActionNotice(res?.draftCleanupFailed ? '会话已删除，部分草稿或旁聊文件未能清理' : '已删除工作会话');
   }
 
   function openThreadMenu(item, anchor, event) {
@@ -362,7 +481,7 @@ export function createWorkRosterTree({
 
   function renderThreadRow(item, activeState, { indented = false } = {}) {
     const isCurrent = !activeState.isNewThread && activeState.runId === item.id;
-    const isRunning = ACTIVE_STATUSES.has(item.status);
+    const isRunning = ACTIVE_STATUSES.has(item.status) && !ATTENTION.has(item.status);
     const title = deriveThreadTitle(item);
     const hasCustomProj = isRealLocalProjectCwd(item.projectCwd, item.managedWorkspace);
 
@@ -379,10 +498,12 @@ export function createWorkRosterTree({
 
     const mainBtn = document.createElement('button');
     mainBtn.type = 'button';
+    if (isCurrent) mainBtn.setAttribute('aria-current', 'page');
     mainBtn.className = 'wrt-thread-btn wrt-v5-btn';
     mainBtn.title = hasCustomProj ? `${title}\n${item.projectCwd}` : title;
     mainBtn.innerHTML = `<span class="wrt-thread-title">${esc(title)}</span>${isRunning ? `<span class="wrt-spinner" role="status" aria-label="运行中" title="任务进行中">${SPINNER_SVG}</span>` : ''}`;
 
+    if (ATTENTION.has(item.status)) mainBtn.append(taskStatus(item.status));
     mainBtn.onclick = () => {
       onSelectThread?.({
         kind: 'bot',
@@ -451,6 +572,8 @@ export function createWorkRosterTree({
     for (const proj of projectGroups) {
       const closedKey = `closed:proj:${proj.key}`;
       const isOpen = hasQuery || !collapsedProjects.has(closedKey);
+      const current = !activeState.isNewThread && proj.items.find(it => it.id === activeState.runId);
+      const running = proj.items.some(it => ACTIVE_STATUSES.has(it.status) && !ATTENTION.has(it.status));
 
       const groupBox = document.createElement('div');
       groupBox.className = `wrt-v5-proj-group${isOpen ? ' is-open' : ''}`;
@@ -468,11 +591,37 @@ export function createWorkRosterTree({
         <span class="wrt-v5-proj-ico" aria-hidden="true">${svgIcon('folder', 14)}</span>
         <span class="wrt-v5-proj-name">${esc(proj.label)}</span>
       `;
+      if (hasQuery) headBtn.setAttribute('aria-disabled', 'true');
+      if (!isOpen) {
+        if (current) {
+          headBtn.classList.add('is-current');
+          headBtn.setAttribute('aria-current', 'location');
+          headBtn.title += '\n' + deriveThreadTitle(current);
+        }
+        const count = document.createElement('span');
+        count.className = 'wrt-project-count';
+        count.textContent = String(proj.items.length);
+        headBtn.append(count);
+        const status = [...ATTENTION.keys()].find(key => proj.items.some(it => it.status === key));
+        if (status) headBtn.append(taskStatus(status));
+        if (running) {
+          const spinner = document.createElement('span');
+          spinner.className = 'wrt-spinner';
+          spinner.setAttribute('role', 'status');
+          spinner.setAttribute('aria-label', '运行中');
+          spinner.innerHTML = SPINNER_SVG;
+          headBtn.append(spinner);
+        }
+      }
       headBtn.onclick = () => {
+        if (hasQuery) return;
         if (collapsedProjects.has(closedKey)) collapsedProjects.delete(closedKey);
         else collapsedProjects.add(closedKey);
         saveCollapsed();
         render(true);
+        [...treeBody.querySelectorAll('.wrt-v5-proj-group')]
+          .find(group => group.dataset.projectPath === proj.fullPath)
+          ?.querySelector('.wrt-v5-proj-head')?.focus({preventScroll:true});
       };
 
       const quickNew = document.createElement('button');
@@ -507,20 +656,36 @@ export function createWorkRosterTree({
 
   function renderAllV5(soloItems, activeState, hasQuery) {
     const frag = document.createDocumentFragment();
-    const projectGroups = buildProjectGroups(soloItems);
+    const attentionOnly = viewMode === 'attention';
+    if (attentionOnly) {
+      soloItems = soloItems.filter(it => ATTENTION.has(it.status));
+      soloItems.sort((a,b) => Number(b.status === 'waiting-approval') - Number(a.status === 'waiting-approval'));
+      const reset = document.createElement('button');
+      reset.type = 'button';
+      reset.className = 'wrt-mode-chip';
+      reset.textContent = '返回全部';
+      reset.onclick = () => setViewMode('all');
+      frag.append(reset);
+    }
+    const projectGroups = viewMode === 'all' ? buildProjectGroups(soloItems) : [];
 
     // 第一区块：项目（仅当存在绑定了真实本机项目目录的会话时展示）
     const projectSection = renderProjectSection(projectGroups, activeState, hasQuery);
     if (projectSection) frag.append(projectSection);
 
-    // 第二区块：最近（按最近活跃时间倒序平铺全部单人会话，置顶项排最前）
+    // Collapsing a folder must not move its children into the flat list.
+    if (projectSection) {
+      soloItems = soloItems.filter(it => !isRealLocalProjectCwd(it.projectCwd, it.managedWorkspace));
+      if (!soloItems.length) return frag;
+    }
+    const heading = attentionOnly ? '需要关注' : projectSection ? '其他会话' : '最近';
     const recentSection = document.createElement('section');
     recentSection.className = 'wrt-section wrt-v5-section is-recent';
-    recentSection.setAttribute('aria-label', '最近');
+    recentSection.setAttribute('aria-label', heading);
 
     const recentHeading = document.createElement('h3');
     recentHeading.className = 'wrt-v5-heading';
-    recentHeading.textContent = '最近';
+    recentHeading.textContent = heading;
     recentSection.append(recentHeading);
 
     const listWrap = document.createElement('div');
@@ -531,7 +696,7 @@ export function createWorkRosterTree({
       empty.className = 'wrt-empty-hint';
       empty.textContent = hasQuery
         ? '没有匹配的会话或项目记录'
-        : '发送任务后将自动记入会话列表';
+        : attentionOnly ? '暂时没有需要关注的任务' : '发送任务后将自动记入会话列表';
       listWrap.append(empty);
     } else {
       for (const item of soloItems) {
@@ -577,6 +742,14 @@ export function createWorkRosterTree({
 
   function render(force = true) {
     if (host.hidden) return;
+    if(pressedPointer!==null || performance.now()<stableUntil) {
+      redrawPending=true;
+      if(!redrawTimer)flushAfterPointer();
+      return;
+    }
+    redrawPending=false;
+    clearTimeout(redrawTimer);
+    redrawTimer=0;
     const bots = getBots?.() || [];
     const extQuery = String(getQuery?.() || '').trim();
     const queries = [filterQuery, extQuery]
@@ -607,12 +780,64 @@ export function createWorkRosterTree({
     }
     soloItems.sort(compareThreadsDesc);
 
+    // The shortcut is independent of filters and folder expansion. It only navigates.
+    const approvals = catalogItems.filter(it => it.status === 'waiting-approval' &&
+      (activeState.isNewThread || it.id !== activeState.runId)).sort(compareThreadsDesc);
+    const queue = document.createElement('div');
+    queue.className = 'wrt-approval-queue';
+    const oldQueue = treeBody.querySelector('.wrt-approval-queue');
+    const queueScroll = oldQueue?.scrollTop || 0;
+    const focusedJump = oldQueue?.contains(document.activeElement) && document.activeElement.dataset.targetRun;
+    const focused = treeBody.contains(document.activeElement) ? document.activeElement : null;
+    const focusedRun = focused?.closest('.wrt-thread')?.dataset.runId;
+    const focusedProject = focused?.closest('.wrt-v5-proj-head-row')?.parentElement.dataset.projectPath;
     const prevScroll = treeBody.scrollTop;
     treeBody.replaceChildren(
       viewMode === 'project'
         ? renderProjectOnly(soloItems, activeState, hasQuery)
         : renderAllV5(soloItems, activeState, hasQuery)
     );
+    for (const target of approvals) {
+      const jump = document.createElement('button');
+      jump.dataset.targetRun = target.id;
+      jump.type = 'button';
+      jump.className = 'wrt-approval-jump';
+      const label = document.createElement('span');
+      label.textContent = '待你批准';
+      const title = document.createElement('span');
+      title.className = 'wrt-approval-title';
+      const owner = botMap.get(target.botId) || target.botId;
+      const project = isRealLocalProjectCwd(target.projectCwd, target.managedWorkspace)
+        ? formatProjectLabel(target.projectCwd) : '';
+      const context = document.createElement('span');
+      context.className = 'wrt-approval-context';
+      context.textContent = [owner, project].filter(Boolean).join(' · ');
+      title.textContent = deriveThreadTitle(target);
+      jump.title = [title.textContent, target.projectCwd].filter(Boolean).join('\n');
+      jump.append(label, context, title);
+      jump.onclick = () => onSelectThread?.({
+        kind: 'bot', id: target.botId, runId: target.id, projectCwd: target.projectCwd || '',
+      });
+      queue.append(jump);
+    }
+    if (approvals.length) {
+      treeBody.prepend(queue);
+      queue.scrollTop = queueScroll;
+      if (focusedJump) [...queue.children].find(btn => btn.dataset.targetRun === focusedJump)?.focus({preventScroll:true});
+    }
+    // Refreshes can reorder projects. Restore the same action on the same
+    // task, never the action now occupying its old screen position.
+    if (focusedRun) {
+      const row = treeBody.querySelector('.wrt-thread[data-run-id="' + CSS.escape(focusedRun) + '"]');
+      const action = focused.matches('.is-danger') ? '.is-danger' :
+        focused.matches('.wrt-row-action-btn') ? '.wrt-row-action-btn:not(.is-danger)' : '.wrt-thread-btn';
+      row?.querySelector(action)?.focus({preventScroll:true});
+    } else if (focusedProject) {
+      const group = treeBody.querySelector('.wrt-v5-proj-group[data-project-path="' + CSS.escape(focusedProject) + '"]');
+      group?.querySelector(focused.matches('.wrt-v5-proj-new') ? '.wrt-v5-proj-new' : '.wrt-v5-proj-head')?.focus({preventScroll:true});
+    } else if (focused?.matches('.wrt-mode-chip')) {
+      treeBody.querySelector('.wrt-mode-chip')?.focus({preventScroll:true});
+    }
     treeBody.scrollTop = prevScroll;
   }
 
@@ -638,6 +863,10 @@ export function createWorkRosterTree({
   function setVisible(visible) {
     host.hidden = !visible;
     clearTimeout(refreshTimer);
+    if(!visible){
+      redrawPending=false;
+      endPointer();
+    }
     if (visible) {
       render(false);
       void refresh().finally(scheduleNextRefresh);
@@ -646,6 +875,7 @@ export function createWorkRosterTree({
 
   return {
     refresh,
+    syncRunStates,
     render,
     setVisible,
     setViewMode,

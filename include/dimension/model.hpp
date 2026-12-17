@@ -13,6 +13,16 @@
 
 namespace dimension {
 
+// Exact API names only. A gateway's namespaced deployment can have an
+// unrelated protocol despite a similar display label.
+inline constexpr bool deepseek_flash_model(std::string_view model) {
+    return model=="deepseek-flash" || model=="deepseek-v4-flash" ||
+        model=="deepseek-v4-flash-vision-exp";
+}
+inline constexpr bool deepseek_v4_model(std::string_view model) {
+    return deepseek_flash_model(model) || model=="deepseek-v4-pro";
+}
+
 struct ToolCall {
     std::string id;
     std::string name;
@@ -46,12 +56,15 @@ struct ModelImage {
     std::string base64_data;
     unsigned width = 0;
     unsigned height = 0;
+    // Temporary Work file observations only. Never serialized as an image
+    // field. Used to keep tool labels correct when the user sent the same PNG.
+    std::string local_call_id;
 };
 
 // Inline, canonical base64 PNG only. Dimensions must match IHDR, each axis is
 // at most 8192, and total pixels at most 16 Mi. Invalid data throws a fixed
 // std::runtime_error without exposing pixels or base64. The plural form also
-// enforces the two-image limit; call_model enforces it across all messages.
+// enforces the group limit. call_model enforces it across all messages.
 void validate_model_image(const ModelImage& image, std::stop_token stop = {});
 void validate_model_images(const std::vector<ModelImage>& images, std::stop_token stop = {});
 
@@ -70,12 +83,17 @@ struct ModelMessage {
     // Provider-specific reasoning attached to this assistant turn. It is only
     // serialized when the active model configuration explicitly requests it.
     std::string reasoning_content;
+    // Ordered block lengths and provider-scoped signatures only. Actual text,
+    // reasoning and tool parameters remain in the ordinary fields above.
+    Json native_replay;
 };
 
 struct ModelTool {
     std::string name;
     std::string description;
     Json parameters;
+    // Work-only scheduling hint. Not part of any model's tool schema.
+    bool defer_for_first_turn = false;
 };
 
 struct ModelConfig {
@@ -110,8 +128,8 @@ struct ModelConfig {
     int first_response_timeout_ms = 0;
 };
 
-enum class ModelFailure { Cancelled, Timeout, Transport, Http, OutputLimit, ContextWindowExceeded };
-enum class ModelSubmission { Unknown, NotSent, PossiblySent };
+enum class ModelFailure { Cancelled, Timeout, Transport, Http, OutputLimit, ContextWindowExceeded, InvalidToolCall, VisionUnsupported };
+enum class ModelSubmission { Unknown, NotSent, PossiblySent, CliEligibilityDenied };
 class ModelError final : public std::runtime_error {
 public:
     ModelError(ModelFailure kind, std::string message, int http_status = 0,
@@ -134,6 +152,11 @@ struct ModelReply {
     int output_tokens = 0;
     std::string reasoning_content;
     std::optional<int> cached_input_tokens;
+    Json native_replay;
+    // Reasoning is a subset of output, never added to it.
+    std::optional<int> thinking_tokens;
+    bool vision_fallback = false;
+    int input_images = 0;
 };
 
 std::optional<int> reported_cache_tokens(const Json& usage);

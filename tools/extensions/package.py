@@ -2,8 +2,8 @@ from pathlib import Path
 import hashlib,json,zipfile, tempfile, shutil, subprocess
 import argparse
 
-parser = argparse.ArgumentParser(description="Build v0.7.36 optional extensions from verified release payloads.")
-parser.add_argument("--core", required=True, type=Path, help="v0.7.36 release directory containing native, runtime and ui")
+parser = argparse.ArgumentParser(description="Build v0.7.37 optional extensions from verified release payloads.")
+parser.add_argument("--core", required=True, type=Path, help="v0.7.37 release directory containing native, runtime and ui")
 parser.add_argument("--full", required=True, type=Path, help="v0.7.35 gateway-enabled release directory")
 parser.add_argument("--ratkin", required=True, type=Path, help="v0.7.35 Ratkin resource archive")
 parser.add_argument("--output", required=True, type=Path)
@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(dir=out) as work:
     for n in ['native/DImensionagent-native.exe','runtime/qq-bridge-sandbox.mjs']:
         (overlay/n).parent.mkdir(exist_ok=True)
         shutil.copyfile(full/n,overlay/n)
-    with zipfile.ZipFile(out/'DimensionAgent-0.7.36-QQ-Expansion.zip','w',zipfile.ZIP_DEFLATED,compresslevel=7) as z:
+    with zipfile.ZipFile(out/'DimensionAgent-0.7.37-QQ-Expansion.zip','w',zipfile.ZIP_DEFLATED,compresslevel=7) as z:
         plan = []
         for f in sorted(overlay.rglob('*')):
             if not f.is_file(): continue
@@ -43,8 +43,8 @@ with tempfile.TemporaryDirectory(dir=out) as work:
             if sha(b) == base: continue
             plan.append(dict(path=n, sha256=sha(b), base=base))
             put(z,'extension/payload/'+n,b)
-        add_scripts(z,'qq',plan,'本包适用于 v0.7.36。添加后可在扩展中枢配置 QQ / TIM 与 OneBot。')
-with zipfile.ZipFile(args.ratkin) as old,zipfile.ZipFile(out/'DimensionAgent-0.7.36-Ratkin-Expansion.zip','w',zipfile.ZIP_DEFLATED) as z:
+        add_scripts(z,'qq',plan,'本包适用于 v0.7.37。添加后可在扩展中枢配置 QQ / TIM 与 OneBot。')
+with zipfile.ZipFile(args.ratkin) as old,zipfile.ZipFile(out/'DimensionAgent-0.7.37-Ratkin-Expansion.zip','w',zipfile.ZIP_DEFLATED) as z:
  plan=[]
  for n in old.namelist():
   if not n.startswith('ui/'):continue

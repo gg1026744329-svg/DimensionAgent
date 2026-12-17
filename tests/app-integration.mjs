@@ -311,7 +311,7 @@ async function integration() {
     const artifacts = await api(`/api/dimension/work/tasks/${id}/artifacts`);
     assert.equal(artifacts.files.length, 1);
     assert.equal(artifacts.files[0].available, true);
-    const expectedPath = path.join(dataDirectory, 'workspaces', id, fixture.pathFor(tag));
+    const expectedPath = path.join(directory, 'workspaces', id, fixture.pathFor(tag));
     assert.equal(path.resolve(artifacts.files[0].path), expectedPath);
     assert.equal(await readFile(expectedPath, 'utf8'), fixture.textFor(tag));
     const response = await fetch(app.base + artifacts.files[0].url);
@@ -359,6 +359,7 @@ async function integration() {
         assert.equal(roster.bot.id, id);
         assert.equal(roster.bot.work, true);
         assert.equal(roster.bots.find((bot) => bot.id === id)?.work, true);
+        await api('/api/dimension/work/settings', {botId:id,cliEngine:'builtin',approvalMode:'auto'}, 'PATCH');
       }
       await api('/api/providers', { name: 'synthetic', entry: { kind: 'openai-chat-compat', baseUrl: fixture.baseUrl,
         spec: { model: 'fixture-flash' } }, secretValue: syntheticKey });
@@ -389,103 +390,23 @@ async function integration() {
       assert.ok(history.messages.some((message) => message.role === 'user' && message.text === 'APPTEST:chat_error'));
       assert.ok(!JSON.stringify(frames).includes(syntheticKey));
     });
-    await check('Chat explicit new-task command creates one durable private Work run', async () => {
-      const begin = frames.length;
-      const text = '/work new -- APPTEST:chat_bridge_new';
-      websocket.send(JSON.stringify({ type: 'msg', botId: botA, text, requestId: 'chat-bridge-new' }));
-      const receipt = await until(() => frames.slice(begin).find((frame) => /已创建私聊 Work 新任务：run-/.test(frame.text ?? '')), 'Chat new-task receipt');
-      const runId = /已创建私聊 Work 新任务：(run-[a-z0-9-]+)/.exec(receipt.text)?.[1];
-      assert.ok(runId);
-      const run = await assertDelivery(runId, 'chat_bridge_new');
-      assert.equal(run.botId, botA);
-      assert.equal(run.groupId, '');
-      const modelCalls = fixture.records.length;
-      websocket.send(JSON.stringify({ type: 'msg', botId: botA, text, requestId: 'chat-bridge-new' }));
-      await sleep(150);
-      assert.equal(fixture.records.length, modelCalls);
-      const history = await api(`/api/dimension/bots/${botA}/history?limit=99`);
-      assert.equal(history.messages.filter((message) => message.text === text).length, 1);
-      assert.equal(history.messages.filter((message) => message.text?.includes(runId) && message.text.includes('已创建私聊 Work 新任务')).length, 1);
-      const sessions = await api(`/api/dimension/work/sessions?botId=${botA}&limit=99`);
-      assert.equal(sessions.runs.filter((item) => item.id === runId).length, 1);
-    });
-    await check('Chat Work Chat continuity preserves decisions, artifacts and one real run state', async () => {
-      const send = (text, requestId) => websocket.send(JSON.stringify({ type: 'msg', botId: botA, text, requestId }));
-      fixture.gate('continuity_initial');
-      let begin = frames.length;
-      send('/work new -- APPTEST:continuity_initial', 'continuity-new');
-      const created = await until(() => frames.slice(begin).find(frame => /已创建私聊 Work 新任务：run-/.test(frame.text ?? '')), 'continuity Chat creation');
-      const id = /已创建私聊 Work 新任务：(run-[a-z0-9-]+)/.exec(created.text)?.[1];
-      assert(id); workIds.push(id); await fixture.pending('continuity_initial');
-
-      begin = frames.length;
-      const supplement = `/work add ${id} -- RELEASE 明确补充可编辑格式`;
-      send(supplement, 'continuity-supplement');
-      await until(() => frames.slice(begin).some(frame => frame.text?.includes('已向 Work 提交补充')), 'explicit supplement receipt');
-      await assertDelivery(id, 'continuity_initial');
-      assert.equal((await getRun(id)).inputCount, 2);
-      const callsBeforeReplay = fixture.records.length;
-      send(supplement, 'continuity-supplement'); await sleep(120);
-      assert.equal(fixture.records.length, callsBeforeReplay);
-      assert.equal((await getRun(id)).inputCount, 2);
-
-      begin = frames.length; send(`/work status ${id}`, 'continuity-consultation');
-      const consultation = await until(() => frames.slice(begin).find(frame => frame.text?.includes('当前 Bot 的 Work 状态')), 'read-only consultation');
-      assert(consultation.text.includes('completed') && consultation.text.includes('明确补充可编辑格式'));
-      assert.equal((await getRun(id)).inputCount, 2);
-
-      begin = frames.length;
-      const change = `/work change ${id} -- APPTEST:continuity_change\nRELEASE 推翻旧步骤，改为最新版`;
-      send(change, 'continuity-change');
-      const changedReceipt = await until(() => frames.slice(begin).find(frame => frame.text?.includes('变更影响')), 'change impact receipt');
-      assert(changedReceipt.text.includes('已有 1 项产物保留'));
-      assert(changedReceipt.text.includes('外部副作用不会自动撤销'));
-      assert(changedReceipt.text.includes('受影响产物需重新核验'));
-      const changed = await completed(id);
-      assert.equal(changed.attempt, 2); assert.equal(changed.answer, 'Verified delivery continuity_change');
-      assert.equal(changed.runStatus, 'completed'); assert.equal(changed.inputCount, 3);
-      const changedArtifacts = await api(`/api/dimension/work/tasks/${id}/artifacts`);
-      assert.deepEqual(changedArtifacts.files.map(file => file.name).sort(), ['continuity_change.txt', 'continuity_initial.txt']);
-      const callsBeforeChangeReplay = fixture.records.length;
-      send(change, 'continuity-change'); await sleep(120);
-      assert.equal(fixture.records.length, callsBeforeChangeReplay);
-      assert.equal((await getRun(id)).attempt, 2); assert.equal((await getRun(id)).inputCount, 3);
-
-      const resumed = await api(`/api/dimension/work/runs/${id}/resume`, {
-        requestId: 'continuity-work-decision', text: 'APPTEST:continuity_work\nRELEASE Work 中最新的决定',
-      });
-      assert.equal(resumed.run.id, id); assert.equal(resumed.run.attempt, 3);
-      const fromWork = await completed(id);
-      assert.equal(fromWork.answer, 'Verified delivery continuity_work');
-      assert.equal(fromWork.latestDecision.text, 'APPTEST:continuity_work\nRELEASE Work 中最新的决定');
-      assert.equal(fromWork.artifacts.length, 3);
-
-      begin = frames.length; send(`/work status ${id}`, 'continuity-final-status');
-      const finalStatus = await until(() => frames.slice(begin).find(frame => frame.text?.includes('当前 Bot 的 Work 状态')), 'Chat reads Work-updated run');
-      assert(finalStatus.text.includes('completed') && finalStatus.text.includes('attempt 3'));
-      assert(finalStatus.text.includes('Work 中最新的决定'));
-      assert.equal((await getRun(id)).runStatus, 'completed');
-
-      const handoff = await api(`/api/dimension/work/runs/${id}/handoff`, { includeFiles: false });
-      assert.equal(handoff.task.latestDecision.text, fromWork.latestDecision.text);
-      assert.equal(handoff.task.latestDecision.kind, 'supplement');
-      assert.equal(handoff.task.requirements[2].kind, 'change');
-      assert(handoff.task.requirements[2].text.includes('推翻旧步骤，改为最新版'));
-      assert.equal(handoff.task.artifactIds.length, 3); assert.equal(handoff.artifacts.length, 3);
-      assert.deepEqual(handoff.task.unresolvedItems, []);
-      assert.equal(handoff.automaticResume, false); assert.equal(handoff.requiresNewUserTask, true);
-
-      const beforeWrong = await getRun(id); begin = frames.length;
-      send('/work change run-deadbeef -- 不得影响其他 run', 'continuity-wrong-run');
-      await until(() => frames.slice(begin).some(frame => frame.text?.includes('Work操作未执行')), 'wrong run isolated');
-      assert.equal((await getRun(id)).sequence, beforeWrong.sequence);
-      const workCount = (await api(`/api/dimension/work/sessions?botId=${botA}&limit=99`)).runs.length;
-      await chat('continuity_new_topic');
-      assert.equal((await getRun(id)).inputCount, beforeWrong.inputCount);
-      assert.equal((await api(`/api/dimension/work/sessions?botId=${botA}&limit=99`)).runs.length, workCount);
-      const history = await api(`/api/dimension/bots/${botA}/history?limit=99`);
-      assert.equal(history.messages.filter(message => message.text === supplement).length, 1);
-      assert.equal(history.messages.filter(message => message.text === change).length, 1);
+    await check('private Chat treats Work commands as conversation and deduplicates delivery', async () => {
+      const sessions = () => api(`/api/dimension/work/sessions?botId=${botA}&limit=99`);
+      const before = (await sessions()).runs.map(run => run.id);
+      for (const command of ['new -- relax', 'stop run-deadbeef']) {
+        const text = '/work '+command+' APPTEST:chat_only';
+        const requestId = 'chat-only-'+command;
+        const send = () => websocket.send(JSON.stringify({type:'msg',botId:botA,text,requestId}));
+        const begin=frames.length;
+        send();
+        await until(()=>frames.slice(begin).some(f=>!f.history && f.role==='assistant' && f.text==='Chat reply chat_only 🙂'),'ordinary Chat reply');
+        const calls=fixture.records.length;
+        send(); await sleep(150);
+        assert.equal(fixture.records.length,calls);
+        const history=await api(`/api/dimension/bots/${botA}/history?limit=99`);
+        assert.equal(history.messages.filter(m=>m.role==='user'&&m.text===text).length,1);
+      }
+      assert.deepEqual((await sessions()).runs.map(run=>run.id),before);
     });
     await check('Work executes write, verify and evidence-backed task_finish', async () => {
       baseline = (await submit('basic')).run.id;
@@ -528,7 +449,7 @@ async function integration() {
       assert.equal(first.run.id, result.run.id); assert.equal(first.duplicate, true);
       const run = await assertDelivery(result.run.id, 'dedupe');
       assert.equal(await executedWrites(run.id), 1);
-      const file = path.join(dataDirectory, 'workspaces', run.id, fixture.pathFor('dedupe'));
+      const file = path.join(directory, 'workspaces', run.id, fixture.pathFor('dedupe'));
       const before = await stat(file);
       const requests = fixture.records.length;
       const replay = await api('/api/dimension/work/runs', { botId: botA, text: 'APPTEST:dedupe', requestId: 'request-dedupe' });
@@ -629,14 +550,9 @@ async function integration() {
       restartRun = (await submit('restart')).run.id;
       const pending = await fixture.pending('restart');
       websocket.close(); websocket = null;
-      await app.stop();
-      await until(() => pending.record.aborted, 'shutdown cancelled upstream');
-      // Simulate a crash after the graceful snapshot: loading must recover the
-      // pending run without emitting a fresh takeover notification.
-      const recoveryPath = path.join(dataDirectory, 'work-runs', 'runs', restartRun, 'snapshot.json');
-      const recovery = JSON.parse(await readFile(recoveryPath, 'utf8'));
-      recovery.status = 'running';
-      await writeFile(recoveryPath, JSON.stringify(recovery));
+      assert(app.child.kill());
+      await app.exit;
+      await until(() => pending.record.aborted, 'crash disconnected upstream');
       const notificationCountBeforeRestart = allNotifications().length;
       app = await launch();
       assert.equal((await getRun(restartRun)).status, 'interrupted');

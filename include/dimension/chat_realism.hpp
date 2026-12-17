@@ -62,10 +62,6 @@ struct GroupDesireDecision {
 // Returns a concise local weekday + time-of-day anchor in Simplified Chinese.
 std::string current_local_time_anchor();
 
-// True only when the user's message plausibly touches Work task status/control,
-// keeping everyday private Chat free of robotic `/work ...` manuals.
-bool has_work_control_intent(std::string_view user_text);
-
 // True when the user explicitly asks the whole group to weigh in.
 bool is_group_broadcast_call(std::string_view user_text);
 

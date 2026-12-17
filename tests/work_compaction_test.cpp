@@ -42,6 +42,11 @@ void meter() {
     CHECK(work_tool_tokens({}) == 512);
     ModelMessage text{"user", "a", {}, {}};
     CHECK(work_message_tokens(text) == 10); // ceil((4 + 1 + 32) / 4)
+    auto reasoning=text;
+    reasoning.reasoning_content=std::string(4000,'r');
+    CHECK(work_message_tokens(reasoning)==1010);
+    reasoning.native_replay=Json::Object{{"blocks",Json::Array{}}};
+    CHECK(work_message_tokens(reasoning)>1010);
     text.images.push_back({"image/png", "", 32, 32});
     CHECK(work_message_tokens(text) == 10 + 2052);
     std::vector<ModelTool> tools{{"read", "description", Json::Object{{"type", "object"}}}};
@@ -73,6 +78,24 @@ void pruning() {
     CHECK(contents(source) == original);
     auto restored = work_compaction_state_from_json(Json::parse(work_compaction_state_json(pruned.state).dump()));
     CHECK(contents(work_compacted_messages(source, restored)) == contents(pruned.messages));
+    using O = Json::Object;
+    using A = Json::Array;
+    for (const std::string action : {"status","wait","history"}) {
+        const auto key = action == "history" ? "handoffs" : "roster";
+        const O receipt{{"tool","verify_file"},{"target","共享.txt"},{"file_state","changed"},{"result",unicode}};
+        const O handoff{{"receipts",A{receipt}},{"next_action","recheck_changed_files"}};
+        const Json page = O{{key,A{O{{"handoff",handoff}}}},{"next_after_seq",37},{"has_more",true}};
+        const Json wrapper = O{{"metadata",O{{"action",action}}},{"result",page.dump()}};
+        source.back().content = wrapper.dump();
+        const auto projected = work_compacted_messages(source, restored);
+        const auto parsed = Json::parse(Json::parse(projected.back().content).at("result").as_string());
+        CHECK(parsed.at("details_omitted").as_bool());
+        CHECK(parsed.at("next_after_seq").as_number() == 37 && parsed.at("has_more").as_bool());
+        const auto& h = parsed.at(key).as_array().front().at("handoff");
+        CHECK(h.at("next_action").as_string() == "recheck_changed_files");
+        CHECK(h.at("receipts").as_array().front().at("target").as_string() == "共享.txt");
+        CHECK(source.back().content == wrapper.dump());
+    }
     source.back().content = std::string(8192, 'x');
     auto forced = compact_work_context(source, {}, budget, configuration(), {}, {}, WorkCompactionMode::ContextOverflow);
     CHECK(forced.pruned_results == 0 && forced.messages.back().content == source.back().content);
@@ -156,12 +179,39 @@ void failures_and_cancellation() {
 }
 void passes_and_overflow() {
     int calls = 0;
-    auto callback = [&](const auto&, const auto&, const auto&, auto, auto) { ++calls; return ModelReply{"Historical progress remains unverified where receipts do not prove completion.", {}}; };
+    auto callback = [&](const auto&, const std::vector<ModelMessage>& request, const auto&, auto, auto) {
+        ++calls;
+        if (calls==2) {
+            const auto note=Json::parse(request[1].content);
+            CHECK(!note.at("previousHistoricalNote").as_string().empty());
+            const auto& previous=note.at("previousUserRequirements").as_array();
+            CHECK(previous.size()==1 && previous[0].at("text").as_string()=="Original task: preserve exact artifacts and verify them.");
+            CHECK(request[1].content.find("Original system rules")==std::string::npos);
+            CHECK(work_context_tokens(request)<=7100);
+        }
+        return ModelReply{"Historical progress remains unverified where receipts do not prove completion.", {}};
+    };
     const auto large = history(80);
     const auto limited = compact_work_context(large, {}, limits(), configuration(), callback);
     CHECK(limited.model_calls == 2 && calls == 2 && limited.changed && !limited.within_budget);
     CHECK(limited.reason == "compaction_pass_limit");
     CHECK(compact_work_context(large, limited.state, limits(), configuration(), callback).model_calls == 0);
+    auto edited=large;
+    edited.insert(edited.begin()+4,{"user","改成只读，不改文件。",{},{}});
+    edited.push_back({"user","Recent tail should remain outside earlier summaries.",{},{}});
+    int passes=0;
+    auto steer=[&](const auto&, const std::vector<ModelMessage>& request,const auto&,auto,auto) {
+        const auto note=Json::parse(request[1].content);
+        CHECK(request[1].content.find("Recent tail")==std::string::npos);
+        if (++passes==2) {
+            const auto& previous=note.at("previousUserRequirements").as_array();
+            CHECK(previous.size()==2);
+            CHECK(previous[1].at("text").as_string()=="改成只读，不改文件。");
+        }
+        return ModelReply{"Progress note that omits the original request.",{}};
+    };
+    const auto steered=compact_work_context(edited,{},limits(),configuration(),steer);
+    CHECK(passes==2 && steered.changed && steered.status=="summarized");
     auto short_history = history(10, 600);
     const auto automatic = compact_work_context(short_history, {}, limits(), configuration(), callback);
     CHECK(automatic.status == "not_needed" && automatic.model_calls == 0);

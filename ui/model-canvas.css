@@ -12,7 +12,7 @@
   overflow: hidden;
   background: var(--color-panel);
   color: var(--color-ink);
-  font-size: 12.5px;
+  font-size: var(--fs-13);
 }
 
 /* ---------- Top Toolbar ---------- */
@@ -53,7 +53,7 @@
   background: transparent;
   color: var(--color-ink-secondary);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 2px 7px;
   border-radius: 7px;
   cursor: pointer;
@@ -74,7 +74,7 @@
 }
 .mc-crumb-sep {
   flex: none;
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--color-ink-tertiary);
   user-select: none;
 }
@@ -85,7 +85,7 @@
 .mc-run-input,
 .mc-apv-input {
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--color-ink);
   background: var(--color-raised);
   border: 1px solid var(--color-composer-ring, var(--color-edge));
@@ -121,7 +121,7 @@
   background: var(--color-raised);
   color: var(--color-ink);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -220,7 +220,7 @@
 .mc-collapse-bar .mc-run-input { flex: 1 1 130px; min-width: 0; }
 
 .mc-add-sec {
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 700;
   color: var(--color-ink-tertiary);
   padding: 6px 8px 3px;
@@ -242,13 +242,13 @@
   cursor: pointer;
 }
 .mc-add-item strong {
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   font-weight: 600;
   line-height: 1.35;
   color: var(--color-ink);
 }
 .mc-add-item span {
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1.35;
   color: var(--color-ink-secondary);
 }
@@ -286,7 +286,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   min-width: 0;
 }
 .mc-run-badge {
@@ -294,7 +294,7 @@
   padding: 2px 8px;
   border-radius: 999px;
   font-weight: 600;
-  font-size: 11px;
+  font-size: var(--fs-11);
   border: 1px solid var(--color-edge);
   background: var(--color-raised);
 }
@@ -335,7 +335,7 @@
   background: color-mix(in srgb, #4f46e5 9%, var(--color-panel));
 }
 .mc-collapse-title {
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
   color: var(--color-ink);
 }
@@ -479,7 +479,7 @@
   margin: 0 auto;
   padding: 1px 7px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: var(--fs-11);
   font-weight: 600;
   line-height: 18px;
   max-width: 120px;
@@ -502,6 +502,24 @@
   background: color-mix(in srgb, #e08b1a 12%, var(--color-panel));
 }
 
+/* ---------- 节点类型 / 运行状态色板：唯一来源，规则里不要写裸色值 ---------- */
+:root {
+  --mc-tone-default: #5b6fe6;
+  --mc-tone-input: #3b82f6;
+  --mc-tone-action: #0ea5e9;
+  --mc-tone-ref: #10b981;
+  --mc-tone-agent: #d97757;
+  --mc-tone-compress: #8b5cf6;
+  --mc-tone-gate: #e58e15;
+  --mc-tone-logic: #c026d3;
+  --mc-tone-func: #4f46e5;
+  --mc-run-running: #4f62dc;
+  --mc-run-waiting: #e58e15;
+  --mc-run-completed: #129968;
+  --mc-run-failed: #dc3c3c;
+  --mc-wire-target: #14b898;
+}
+
 /* ---------- HTML Node Chips ---------- */
 .mc-nodes-layer {
   position: absolute;
@@ -511,7 +529,7 @@
 }
 
 .mc-node {
-  --mc-tone: #5b6fe6;
+  --mc-tone: var(--mc-tone-default);
   pointer-events: auto;
   position: absolute;
   width: 216px;
@@ -533,35 +551,35 @@
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--mc-tone) 24%, transparent), 0 8px 24px rgba(15, 23, 42, 0.16);
 }
 .mc-node.is-wire-target {
-  border-color: #14b898;
-  box-shadow: 0 0 0 3px rgba(20, 184, 152, 0.28);
+  border-color: var(--mc-wire-target);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mc-wire-target) 28%, transparent);
 }
 
-.mc-node.is-tone-input    { --mc-tone: #3b82f6; }
-.mc-node.is-tone-action   { --mc-tone: #0ea5e9; }
-.mc-node.is-tone-ref      { --mc-tone: #10b981; }
-.mc-node.is-tone-agent    { --mc-tone: #d97757; }
-.mc-node.is-tone-compress { --mc-tone: #8b5cf6; }
-.mc-node.is-tone-gate     { --mc-tone: #e58e15; }
-.mc-node.is-tone-logic    { --mc-tone: #c026d3; }
+.mc-node.is-tone-input    { --mc-tone: var(--mc-tone-input); }
+.mc-node.is-tone-action   { --mc-tone: var(--mc-tone-action); }
+.mc-node.is-tone-ref      { --mc-tone: var(--mc-tone-ref); }
+.mc-node.is-tone-agent    { --mc-tone: var(--mc-tone-agent); }
+.mc-node.is-tone-compress { --mc-tone: var(--mc-tone-compress); }
+.mc-node.is-tone-gate     { --mc-tone: var(--mc-tone-gate); }
+.mc-node.is-tone-logic    { --mc-tone: var(--mc-tone-logic); }
 .mc-node.is-tone-func {
-  --mc-tone: #4f46e5;
-  outline: 2px solid color-mix(in srgb, #4f46e5 24%, transparent);
+  --mc-tone: var(--mc-tone-func);
+  outline: 2px solid color-mix(in srgb, var(--mc-tone-func) 24%, transparent);
   outline-offset: 2px;
 }
 
 /* Live run status states */
 .mc-node.is-run-running {
-  border-color: #4f62dc;
+  border-color: var(--mc-run-running);
   animation: mcNodePulse 1.4s ease-in-out infinite;
 }
 .mc-node.is-run-waiting_approval {
-  border-color: #e58e15;
-  box-shadow: 0 0 0 3px rgba(229, 142, 21, 0.28);
+  border-color: var(--mc-run-waiting);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mc-run-waiting) 28%, transparent);
 }
 .mc-node.is-run-completed {
-  border-color: #129968;
-  box-shadow: 0 0 0 2px rgba(18, 153, 104, 0.24), 0 8px 20px rgba(18, 153, 104, 0.14);
+  border-color: var(--mc-run-completed);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mc-run-completed) 24%, transparent), 0 8px 20px color-mix(in srgb, var(--mc-run-completed) 14%, transparent);
 }
 .mc-node.is-run-skipped {
   opacity: 0.44;
@@ -571,13 +589,13 @@
   box-shadow: none;
 }
 .mc-node.is-run-failed {
-  border-color: #dc3c3c;
-  box-shadow: 0 0 0 2px rgba(220, 60, 60, 0.24);
+  border-color: var(--mc-run-failed);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mc-run-failed) 24%, transparent);
 }
 
 @keyframes mcNodePulse {
-  0%, 100% { box-shadow: 0 0 0 2px rgba(79, 98, 220, 0.22), 0 6px 18px rgba(15, 23, 42, 0.12); }
-  50%      { box-shadow: 0 0 0 5px rgba(79, 98, 220, 0.36), 0 8px 24px rgba(79, 98, 220, 0.22); }
+  0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--mc-run-running) 22%, transparent), 0 6px 18px rgba(15, 23, 42, 0.12); }
+  50%      { box-shadow: 0 0 0 5px color-mix(in srgb, var(--mc-run-running) 36%, transparent), 0 8px 24px color-mix(in srgb, var(--mc-run-running) 22%, transparent); }
 }
 
 .mc-node-head {
@@ -592,7 +610,7 @@
 
 .mc-node-badge {
   flex: none;
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 700;
   letter-spacing: 0.03em;
   padding: 1px 6px;
@@ -604,7 +622,7 @@
 .mc-node-title {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   font-weight: 600;
   color: var(--color-ink);
   overflow: hidden;
@@ -614,7 +632,7 @@
 
 .mc-node-iter {
   flex: none;
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 700;
   padding: 1px 5px;
   border-radius: 999px;
@@ -630,7 +648,7 @@
 }
 
 .mc-node-sub {
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   line-height: 1.4;
   color: var(--color-ink-secondary);
   display: -webkit-box;
@@ -642,7 +660,7 @@
 
 .mc-node-tag {
   align-self: flex-start;
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 5px;
@@ -655,7 +673,7 @@
 }
 
 .mc-node-live {
-  font-size: 10.5px;
+  font-size: var(--fs-11);
   line-height: 1.35;
   padding: 2px 6px;
   border-radius: 6px;
@@ -698,7 +716,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 9px;
+  font-size: var(--fs-10);
   font-weight: 700;
   color: #ffffff;
   z-index: 4;
@@ -753,7 +771,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--color-ink) 88%, #000);
   color: var(--color-panel);
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   font-weight: 500;
   pointer-events: none;
   z-index: 15;
@@ -797,7 +815,7 @@
   background: color-mix(in srgb, var(--color-panel) 90%, transparent);
   backdrop-filter: blur(8px);
   box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--color-ink-secondary);
 }
 
@@ -831,7 +849,7 @@
   background: transparent;
   color: var(--color-ink);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   font-weight: 600;
   padding: 2px 6px;
   border-radius: 6px;
@@ -867,7 +885,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: var(--color-ink);
 }
 .mc-apv-head-right {
@@ -881,7 +899,7 @@
   background: var(--color-raised);
   color: var(--color-ink-secondary);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--fs-11);
   padding: 2px 7px;
   border-radius: 7px;
   cursor: pointer;
@@ -894,7 +912,7 @@
   padding: 8px 12px;
 }
 .mc-apv-iter {
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 700;
   padding: 2px 8px;
   border-radius: 999px;
@@ -903,7 +921,7 @@
 }
 .mc-apv-hint {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--color-ink-secondary);
 }
 .mc-apv-preview {
@@ -915,7 +933,7 @@
   border: 1px solid var(--color-edge);
   background: var(--color-raised);
   font-family: var(--font-mono, ui-monospace, Consolas, monospace);
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
@@ -957,7 +975,7 @@
   border-bottom: 1px solid var(--color-edge);
 }
 .mc-insp-head strong {
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: var(--color-ink);
 }
 
@@ -967,7 +985,7 @@
   border-radius: 8px;
   background: color-mix(in srgb, #5b6fe6 8%, var(--color-raised));
   border: 1px solid color-mix(in srgb, #5b6fe6 22%, var(--color-edge));
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   line-height: 1.45;
   color: var(--color-ink-secondary);
 }
@@ -978,7 +996,7 @@
   gap: 4px;
 }
 .mc-field-lbl {
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   font-weight: 600;
   color: var(--color-ink-secondary);
 }
@@ -995,7 +1013,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--color-ink);
   cursor: pointer;
 }
@@ -1017,7 +1035,7 @@
   border: 1px solid var(--color-edge);
   background: var(--color-raised);
   font-family: var(--font-mono, ui-monospace, Consolas, monospace);
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
@@ -1028,10 +1046,10 @@
   border-radius: 8px;
   background: color-mix(in srgb, #dc3c3c 12%, var(--color-panel));
   color: #c83232;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
 }
 .mc-insp-arts {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--color-ink-secondary);
   word-break: break-all;
 }
@@ -1053,7 +1071,7 @@
   background: var(--color-raised);
   color: var(--color-ink-secondary);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
   cursor: pointer;
   transition: all 0.14s ease;
@@ -1104,7 +1122,7 @@
 .mc-rule-add {
   align-self: flex-start;
   height: 26px;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
 }
 
 /* ---------- Work Group / Solo Linked Blueprint Banner ---------- */
@@ -1117,7 +1135,7 @@
   padding: 6px 12px;
   background: linear-gradient(90deg, color-mix(in srgb, #6366f1 13%, var(--color-panel)), color-mix(in srgb, #c026d3 9%, var(--color-panel)));
   border-bottom: 1px solid color-mix(in srgb, #6366f1 28%, var(--color-edge));
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .mc-work-link-info {
   display: flex;
@@ -1130,7 +1148,7 @@
   flex: none;
   padding: 2px 7px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 700;
   background: color-mix(in srgb, #6366f1 18%, var(--color-panel));
   color: color-mix(in srgb, #4f46e5 88%, var(--color-ink));
@@ -1167,7 +1185,7 @@
   padding: 0;
   border: 0;
   border-radius: 0;
-  font-size: 13.5px;
+  font-size: var(--fs-14);
   line-height: 1;
   background: transparent;
 }
@@ -1196,7 +1214,7 @@
 }
 .mc-ctx-head {
   padding: 4px 8px 5px;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   font-weight: 700;
   color: var(--color-ink);
   border-bottom: 1px solid var(--color-edge);
@@ -1207,7 +1225,7 @@
 }
 .mc-ctx-sec {
   padding: 3px 8px 2px;
-  font-size: 10.5px;
+  font-size: var(--fs-11);
   font-weight: 700;
   letter-spacing: 0.03em;
   color: var(--color-ink-tertiary);
@@ -1229,7 +1247,7 @@
   background: transparent;
   color: var(--color-ink);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   text-align: left;
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease;
@@ -1254,7 +1272,7 @@
 }
 .mc-ctx-kbd {
   flex: none;
-  font-size: 10.5px;
+  font-size: var(--fs-11);
   color: var(--color-ink-tertiary);
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
 }
@@ -1274,7 +1292,7 @@
   background: var(--color-raised);
   color: var(--color-ink);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--fs-11);
   cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;

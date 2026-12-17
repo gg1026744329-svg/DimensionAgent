@@ -1,5 +1,6 @@
 #include "dimension/model.hpp"
 #include "dimension/network_proxy.hpp"
+#include "dimension/message_context.hpp"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -23,18 +24,29 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
 namespace dimension {
+namespace {
+std::optional<int> optional_token_count(const Json* item) {
+    if (!item || !item->is_number()) return {};
+    const double value = item->as_number();
+    if (!(value >= 0 && value <= 2147483647) || std::floor(value) != value) return {};
+    return static_cast<int>(value);
+}
+std::optional<int> reported_thinking_tokens(const Json& usage) {
+    for (const auto* key : {"output_tokens_details", "completion_tokens_details"})
+        if (const auto* details = usage.find(key); details && details->is_object())
+            for (const auto* field : {"thinking_tokens", "reasoning_tokens"})
+                if (auto value = optional_token_count(details->find(field))) return value;
+    return {};
+}
+}
 std::optional<int> reported_cache_tokens(const Json& usage) {
     if (!usage.is_object()) return {};
-    const auto count = [](const Json* item) -> std::optional<int> {
-        if (!item || !item->is_number()) return {};
-        const double value = item->as_number();
-        if (value < 0 || value > 2147483647 || std::floor(value) != value) return {};
-        return static_cast<int>(value);
-    };
+    const auto count = optional_token_count;
     for (const auto* key : {"prompt_cache_hit_tokens", "cache_read_input_tokens", "cached_input_tokens", "cached_tokens", "cache_read"})
         if (auto value = count(usage.find(key))) return value;
     for (const auto* key : {"prompt_tokens_details", "input_tokens_details"})
@@ -306,6 +318,8 @@ void charge_json(std::size_t& used, const Json& value, std::size_t limit,
     } else charge(used, 32U, limit, request_text_error);
 }
 
+#include "deepseek_request.inc"
+
 std::string request_body(const ModelConfig& config,
                          const std::vector<ModelMessage>& messages,
                          const std::vector<ModelTool>& tools, bool responses,
@@ -338,6 +352,8 @@ std::string request_body(const ModelConfig& config,
         text(message.content);
         text(message.tool_call_id);
         if (config.preserve_reasoning_content) text(message.reasoning_content);
+        if (config.protocol=="deepseek-messages" && !message.native_replay.is_null())
+            charge_json(used,message.native_replay,text_limit,stop,deadline);
         for (const auto& call : message.tool_calls) {
             if (call.id.empty() || call.name.empty()) fail("Incomplete model tool call in history");
             charge(used, 128U, text_limit, request_text_error);
@@ -360,6 +376,15 @@ std::string request_body(const ModelConfig& config,
     for (const auto& message : messages)
         for (const auto& image : message.images) validate_image(image, stop, deadline);
 
+    if (config.temperature &&
+        (!std::isfinite(*config.temperature) || *config.temperature < 0.0 || *config.temperature > 2.0))
+        fail("Invalid model temperature");
+    if (config.protocol=="deepseek-messages") {
+        auto result=Json(deepseek_request(config,messages,tools,stop,deadline)).dump();
+        if (result.size()>request_limit) fail(request_error);
+        check_active(stop,deadline);
+        return result;
+    }
     Json::Array input;
     for (const auto& message : messages) {
         check_active(stop, deadline);
@@ -391,7 +416,7 @@ std::string request_body(const ModelConfig& config,
         } else {
             Json::Object item{{"role", message.role}, {"content", std::move(content)}};
             if (message.role == "tool") item.emplace("tool_call_id", message.tool_call_id);
-            if (message.role == "assistant" && config.preserve_reasoning_content)
+            if (message.role == "assistant" && config.preserve_reasoning_content && !message.native_replay.is_object())
                 item.emplace("reasoning_content", message.reasoning_content);
             if (!message.tool_calls.empty()) {
                 Json::Array calls;
@@ -403,9 +428,6 @@ std::string request_body(const ModelConfig& config,
             input.emplace_back(std::move(item));
         }
     }
-    if (config.temperature &&
-        (!std::isfinite(*config.temperature) || *config.temperature < 0.0 || *config.temperature > 2.0))
-        fail("Invalid model temperature");
     Json::Object body{{"model", config.model}, {"stream", true},
         {responses ? "input" : "messages", std::move(input)},
         {responses ? "max_output_tokens" : "max_tokens", config.max_output_tokens}};
@@ -416,9 +438,11 @@ std::string request_body(const ModelConfig& config,
         body.emplace("stream_options", Json::Object{{"include_usage", true}});
         if (config.thinking_enabled)
             body.emplace("thinking", Json::Object{{"type", *config.thinking_enabled ? "enabled" : "disabled"}});
-        if (!config.reasoning_effort.empty()) {
-            const std::string api_eff =
-                (config.reasoning_effort == "xhigh" || config.reasoning_effort == "max")
+        if (!config.reasoning_effort.empty() &&
+            !(deepseek_v4_model(config.model) && config.thinking_enabled == false)) {
+            const std::string api_eff = deepseek_v4_model(config.model)
+                ? deepseek_effort(config.reasoning_effort)
+                : (config.reasoning_effort == "xhigh" || config.reasoning_effort == "max")
                     ? std::string("high")
                     : config.reasoning_effort;
             body.emplace("reasoning_effort", api_eff);
@@ -470,7 +494,7 @@ struct Endpoint {
     bool secure{};
 };
 
-Endpoint endpoint(const std::string& base_url, bool responses, bool catalog = false) {
+Endpoint endpoint(const std::string& base_url, bool responses, bool catalog = false, bool messages = false) {
     if (base_url.empty() || base_url.size() > 16384U) fail("Invalid model base URL");
     for (unsigned char c : base_url)
         if (c <= 0x20U || c == 0x7FU || c == '#' || c == '\\') fail("Invalid model base URL");
@@ -488,9 +512,10 @@ Endpoint endpoint(const std::string& base_url, bool responses, bool catalog = fa
     result.host.assign(parts.lpszHostName, parts.dwHostNameLength);
     if (parts.dwUrlPathLength) result.path.assign(parts.lpszUrlPath, parts.dwUrlPathLength);
     while (!result.path.empty() && result.path.back() == L'/') result.path.pop_back();
-    const std::wstring_view suffix = responses ? L"/responses" : L"/chat/completions";
+    const std::wstring_view suffix = messages ? L"/messages" : responses ? L"/responses" : L"/chat/completions";
     const std::wstring_view other = responses ? L"/chat/completions" : L"/responses";
-    if (result.path.ends_with(other)) fail("Model endpoint does not match protocol");
+    if (result.path.ends_with(other) || (messages && result.path.ends_with(L"/chat/completions")) ||
+        (!messages && result.path.ends_with(L"/messages"))) fail("Model endpoint does not match protocol");
     if (catalog) {
         if (result.path.ends_with(suffix)) result.path.resize(result.path.size() - suffix.size());
         result.path += L"/models";
@@ -663,21 +688,44 @@ int index_member(const Json& value, std::string_view key, bool required = true) 
     return result;
 }
 
+std::string lower_error_field(const Json* field) {
+    if (!field || !field->is_string() || field->as_string().size() > 16384U) return {};
+    auto text = field->as_string();
+    for (auto& c : text) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    return text;
+}
+
+// Do not infer a missing capability from a bad tool schema, rejected file
+// format or interrupted stream. Never expose the service's raw error body.
+bool vision_unsupported_error(const Json& value) {
+    const auto* nested = value.find("error");
+    const auto& error = nested && nested->is_object() ? *nested : value;
+    for (const auto* key : {"code","type"}) {
+        const auto code = lower_error_field(error.find(key));
+        if (code=="unsupported_image_input" || code=="image_input_not_supported" ||
+            code=="vision_not_supported" || code=="model_not_multimodal" ||
+            code=="unsupported_vision" || code=="model_does_not_support_images") return true;
+    }
+    const auto text = lower_error_field(error.find("message"));
+    for (const char* term : {"model does not support images","model does not support image input",
+             "model doesn't support images","model does not support vision","model does not support multimodal",
+             "image inputs are not supported by this model","image input is not supported by this model",
+             "images are not supported by this model","only supported by certain models with vision",
+             "model only supports text input","模型不支持图片输入","模型不支持图像输入",
+             "模型不支持视觉","模型不支持多模态","模型仅支持文本输入"})
+        if (text.find(term)!=std::string::npos) return true;
+    return false;
+}
+
 bool context_window_error(const Json& value) {
     const auto* nested = value.find("error");
     const auto& error = nested && nested->is_object() ? *nested : value;
-    const auto lower_string = [](const Json* field) {
-        if (!field || !field->is_string() || field->as_string().size() > 16384U) return std::string{};
-        auto text = field->as_string();
-        for (auto& c : text) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
-        return text;
-    };
     for (const auto* key : {"code", "type"}) {
-        const auto code = lower_string(error.find(key));
+        const auto code = lower_error_field(error.find(key));
         if (code == "context_length_exceeded" || code == "context_window_exceeded" ||
             code == "max_context_length_exceeded" || code == "maximum_context_length_exceeded") return true;
     }
-    const auto message = lower_string(error.find("message"));
+    const auto message = lower_error_field(error.find("message"));
     const auto has = [&](std::string_view term) { return message.find(term) != std::string::npos; };
     if (has("not exceed") || has("not been exceeded") || has("not too long")) return false;
     return ((has("context length") || has("context window")) &&
@@ -697,28 +745,47 @@ bool context_window_error(const Json& value) {
 class ReplyReader {
 public:
     ReplyReader(bool responses, ModelChunk callback, std::stop_token stop, Clock::time_point deadline,
-                const ModelPayloadLimits& limits)
-        : responses_(responses), callback_(std::move(callback)), stop_(stop), deadline_(deadline), limits_(limits) {}
+                const ModelPayloadLimits& limits, const ModelConfig* messages_config=nullptr)
+        : responses_(responses), callback_(std::move(callback)), stop_(stop), deadline_(deadline), limits_(limits),
+          messages_config_(messages_config) {}
 
     bool done() const noexcept { return done_; }
     void active() const { check_active(stop_, deadline_); }
+
+    void reject_unfinished_tools() const {
+        if (!calls_.empty() && !terminal_)
+            throw ModelError(ModelFailure::InvalidToolCall, "Tool call stream interrupted before completion; resend the complete batch");
+    }
 
     void event(std::string_view text, std::string_view event_name) {
         check_active(stop_, deadline_);
         if (done_) return;
         if (text == "[DONE]") {
-            if (responses_ && !terminal_) fail("Responses stream ended without completion");
+            if (messages_config_) {
+                reject_unfinished_tools();
+                fail("Missing DeepSeek message_stop");
+            }
+            if (responses_ && !terminal_) {
+                reject_unfinished_tools();
+                fail("Responses stream ended without completion");
+            }
             done_ = true;
             terminal_ = true;
             return;
         }
-        const auto value = Json::parse(text, limits_.sse_event_bytes);
+        Json value;
+        try { value = Json::parse(text, limits_.sse_event_bytes); }
+        catch (const std::runtime_error&) {
+            reject_unfinished_tools();
+            throw;
+        }
         active();
         if (!value.is_object()) fail("Model response is not an object");
         if (event_name == "error") provider_error(value, "Model provider returned a stream error");
         if (const auto* error = value.find("error"); error && !error->is_null())
             provider_error(value, "Model provider returned an error");
-        if (responses_) read_responses_event(value, event_name);
+        if (messages_config_) messages_event(value,event_name,true);
+        else if (responses_) read_responses_event(value, event_name);
         else read_chat(value, true);
     }
 
@@ -729,7 +796,8 @@ public:
         if (!value.is_object()) fail("Model response is not an object");
         if (const auto* error = value.find("error"); error && !error->is_null())
             provider_error(value, "Model provider returned an error");
-        if (responses_) read_response_object(value);
+        if (messages_config_) messages_event(value,{},false);
+        else if (responses_) read_response_object(value);
         else read_chat(value, false);
         terminal_ = true;
         done_ = true;
@@ -737,14 +805,22 @@ public:
 
     ModelReply finish() {
         check_active(stop_, deadline_);
+        reject_unfinished_tools();
         if (!terminal_ || !seen_) fail("Model stream ended before a complete response");
+        std::set<std::string> call_ids;
         for (auto& [index, call] : calls_) {
-            (void)index;
-            if (call.id.empty() || call.name.empty() || call.arguments.empty())
-                fail("Model returned an incomplete tool call");
+            const auto invalid = [&](const char* reason) {
+                throw ModelError(ModelFailure::InvalidToolCall, "Tool call #" + std::to_string(index + 1) + ": " + reason);
+            };
+            if (call.id.find_first_not_of(" \t\r\n") == std::string::npos) invalid("missing call ID");
+            if (!call_ids.insert(call.id).second) invalid("duplicate call ID; resend the complete batch with distinct IDs");
+            if (call.name.find_first_not_of(" \t\r\n") == std::string::npos) invalid("missing function name");
+            if (call.arguments.empty()) invalid("missing arguments; use {} for an empty object");
             // Never return a partial function argument document to the runner.
-            if (!Json::parse(call.arguments, limits_.output_bytes).is_object())
-                fail("Model tool arguments must be a JSON object");
+            bool object = false;
+            try { object = Json::parse(call.arguments, limits_.output_bytes).is_object(); }
+            catch (const std::runtime_error&) { invalid("JSON error: arguments must be one complete JSON object"); }
+            if (!object) invalid("arguments must be a JSON object");
             active();
             reply_.tool_calls.push_back(std::move(call));
         }
@@ -795,6 +871,8 @@ private:
         target = snapshot;
     }
 
+#include "deepseek_stream.inc"
+
     void text_content(const Json& value) {
         const auto* content = value.find("content");
         if (!content || content->is_null()) return;
@@ -812,6 +890,7 @@ private:
         if (!item || item->is_null()) return;
         if (!item->is_object()) fail("Invalid model usage object");
         if (auto cache = reported_cache_tokens(*item)) reply_.cached_input_tokens = cache;
+        if (auto thinking = reported_thinking_tokens(*item)) reply_.thinking_tokens = thinking;
         if (const auto* input = item->find(responses ? "input_tokens" : "prompt_tokens"))
             if (!input->is_null()) reply_.input_tokens = nonnegative_integer(*input);
         if (const auto* output = item->find(responses ? "output_tokens" : "completion_tokens"))
@@ -824,6 +903,20 @@ private:
         if (!choices || !choices->is_array()) fail("Model response is missing choices");
         for (const auto& choice : choices->as_array()) {
             if (index_member(choice, "index", false) != 0) continue;
+            // A terminal frame can still signal a failed generation, even
+            // with well-formed text or complete tool arguments and [DONE].
+            if (const auto* error = choice.find("error"); error && !error->is_null())
+                provider_error(choice, "Model provider returned a choice error");
+            auto finish = string_member(choice, "finish_reason");
+            for (auto& c : finish) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+            if (finish == "length" || finish == "max_tokens" || finish == "max_output_tokens")
+                throw ModelError(ModelFailure::OutputLimit, "Model output token limit reached");
+            if (finish == "content_filter") fail("Model output was filtered");
+            if (finish == "error" || finish == "failed" || finish == "failure" ||
+                finish == "abort" || finish == "aborted" || finish == "cancelled" ||
+                finish == "canceled" || finish == "insufficient_system_resource" ||
+                finish == "timeout" || finish == "incomplete" || finish == "server_error")
+                fail("Model provider interrupted generation before completion");
             const auto* payload = choice.find(streaming ? "delta" : "message");
             if (payload && payload->is_object()) {
                 seen_ = true;
@@ -834,7 +927,7 @@ private:
                 emit("text", string_member(*payload, "refusal"));
                 if (const auto* calls = payload->find("tool_calls"); calls && !calls->is_null()) {
                     if (!calls->is_array() || calls->as_array().size() > tool_limit)
-                        fail("Invalid model tool call list");
+                        throw ModelError(ModelFailure::InvalidToolCall, "Invalid tool call list; send one call at a time");
                     int position = 0;
                     for (const auto& item : calls->as_array()) {
                         const int index = streaming ? index_member(item, "index") : position;
@@ -851,12 +944,7 @@ private:
                     }
                 }
             } else if (!streaming) fail("Model response is missing a message");
-            const auto& finish = string_member(choice, "finish_reason");
-            if (!finish.empty()) {
-                if (finish == "length") throw ModelError(ModelFailure::OutputLimit, "Model output token limit reached");
-                if (finish == "content_filter") fail("Model output was filtered");
-                terminal_ = true;
-            }
+            if (!finish.empty()) terminal_ = true;
         }
     }
 
@@ -1050,8 +1138,9 @@ std::size_t model_image_context_cost(const ModelImage& image) {
 
 ModelReply call_model(const ModelConfig& config, const std::vector<ModelMessage>& messages,
                       const std::vector<ModelTool>& tools, ModelChunk chunk, std::stop_token stop) {
-    if (config.protocol != "chat-completions" && config.protocol != "responses")
-        fail("Unsupported model protocol (expected chat-completions or responses)");
+    const bool native_messages = config.protocol == "deepseek-messages";
+    if (config.protocol != "chat-completions" && config.protocol != "responses" && !native_messages)
+        fail("Unsupported model protocol (expected chat-completions, responses or deepseek-messages)");
     if (config.timeout_ms <= 0) fail("Invalid model timeout");
     if (config.idle_timeout_ms < 0 || config.connect_timeout_ms < 0 || config.first_response_timeout_ms < 0)
         fail("Invalid model phase timeout");
@@ -1064,13 +1153,16 @@ ModelReply call_model(const ModelConfig& config, const std::vector<ModelMessage>
     };
     check_active(stop, deadline);
     const bool responses = config.protocol == "responses";
-    const auto target = endpoint(config.base_url, responses);
+    const auto target = endpoint(config.base_url, responses, false, native_messages);
     const auto body = request_body(config, messages, tools, responses, stop, deadline);
     if (config.api_key.size() > 8192U) fail("Invalid model API key");
     for (unsigned char c : config.api_key)
         if (c < 0x21U || c > 0x7EU) fail("Invalid model API key");
     std::wstring headers = L"Content-Type: application/json\r\nAccept: text/event-stream, application/json\r\n";
-    if (!config.api_key.empty()) headers += L"Authorization: Bearer " + wide(config.api_key) + L"\r\n";
+    if (native_messages) headers += L"anthropic-version: 2023-06-01\r\n";
+    if (!config.api_key.empty()) {
+        headers += (native_messages ? L"x-api-key: " : L"Authorization: Bearer ") + wide(config.api_key) + L"\r\n";
+    }
     check_active(stop, deadline);
 
     struct AcquiredModelSession {
@@ -1220,14 +1312,21 @@ ModelReply call_model(const ModelConfig& config, const std::vector<ModelMessage>
                     if (bytes.size() > error_limit - error_body.size()) break;
                     error_body += bytes;
                 }
-                bool overflow = false;
+                bool overflow = false, no_vision = false;
                 if (complete) {
-                    try { overflow = context_window_error(Json::parse(error_body, error_limit)); }
+                    try {
+                        const auto envelope = Json::parse(error_body, error_limit);
+                        overflow = context_window_error(envelope);
+                        no_vision = status!=413U && std::any_of(messages.begin(),messages.end(),
+                            [](const ModelMessage& m){return !m.images.empty();}) && vision_unsupported_error(envelope);
+                    }
                     catch (const std::runtime_error&) { /* Malformed error envelopes remain HTTP errors. */ }
                 }
                 check_active(stop, deadline);
                 if (overflow) throw ModelError(ModelFailure::ContextWindowExceeded,
                     "模型服务报告上下文窗口已超限（Model context window exceeded）", static_cast<int>(status));
+                if (no_vision) throw ModelError(ModelFailure::VisionUnsupported,
+                    "模型服务明确拒绝图片输入（Image input unsupported）", static_cast<int>(status));
             }
             throw ModelError(ModelFailure::Http, "Model HTTP error " + std::to_string(status), static_cast<int>(status));
         }
@@ -1241,13 +1340,25 @@ ModelReply call_model(const ModelConfig& config, const std::vector<ModelMessage>
         if (!streaming && !content_type.empty() && content_type != L"application/json" && !content_type.ends_with(L"+json"))
             fail("Unsupported model response content type");
 
-        ReplyReader reader(responses, chunk, stop, deadline, config.payload_limits);
+        ReplyReader reader(responses, chunk, stop, deadline, config.payload_limits, native_messages ? &config : nullptr);
         SseReader sse(reader, config.payload_limits);
         std::size_t received = 0;
         std::string json;
         while (!reader.done()) {
             const auto read_until = received == 0 && config.first_response_timeout_ms ? first_deadline : io_deadline();
-            const auto bytes = request.read(stop, read_until);
+            std::string_view bytes;
+            try { bytes = request.read(stop, read_until); }
+            catch (const ModelError& error) {
+                if (!stop.stop_requested() && (error.kind() == ModelFailure::Transport || error.kind() == ModelFailure::Timeout))
+                    reader.reject_unfinished_tools();
+                throw;
+            }
+            catch (const std::runtime_error&) {
+                // WinHTTP may report a broken chunked response as
+                // ERROR_WINHTTP_INVALID_SERVER_RESPONSE while reading its body.
+                if (!stop.stop_requested()) reader.reject_unfinished_tools();
+                throw;
+            }
             if (bytes.empty()) break;
             charge(received, bytes.size(), config.payload_limits.response_bytes, response_error);
             if (streaming) sse.feed(bytes);
@@ -1261,6 +1372,7 @@ ModelReply call_model(const ModelConfig& config, const std::vector<ModelMessage>
     for (unsigned attempt = 0; ; ++attempt) {
         try {
             auto reply = execute_request(attempt != 0);
+            for (const auto& message:messages) reply.input_images+=static_cast<int>(message.images.size());
             if (is_unknown_host_auto) {
                 record_auto_proxy_host_outcome(config.base_url, used_proxy);
             }

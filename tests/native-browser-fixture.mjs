@@ -1,5 +1,6 @@
 // Isolated headless Chrome. CDP input targets this test page only; no host input.
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -39,9 +40,44 @@ export class Cdp {
     return result.result.value;
   }
 }
+
+// Pause a single settings PATCH in this test page, without changing the native server.
+export async function holdPermissionSave(browser, botId, mode) {
+  const evaluate = browser.evaluate;
+  const id = JSON.stringify(randomUUID());
+  await evaluate(`(() => {
+    const original = window.fetch;
+    const gates = window.__testPermissionGates ??= {};
+    const gate = gates[${id}] = {held:false};
+    window.fetch = function(input, options = {}) {
+      const url = new URL(input, location.href);
+      if (url.pathname === '/api/dimension/work/settings' && options.method === 'PATCH') {
+        const value = JSON.parse(options.body);
+        if (value.botId === ${JSON.stringify(botId)} && value.approvalMode === ${JSON.stringify(mode)}) {
+          window.fetch = original;
+          gate.held = true;
+          return new Promise(resolve => {
+            const unavailable = () => Response.json({error:'Test permission save failed'}, {status:503});
+            gate.release = outcome => resolve(outcome === 'lost-response'
+              ? original.call(window, input, options).then(async r => { await r.text(); return unavailable(); })
+              : outcome ? original.call(window, input, options) : unavailable());
+          });
+        }
+      }
+      return original.call(window, input, options);
+    };
+  })()`);
+  return {
+    held: () => until(() => evaluate(`window.__testPermissionGates[${id}].held`), 'permission save held'),
+    release: outcome => evaluate(`window.__testPermissionGates[${id}].release(${JSON.stringify(outcome)})`),
+  };
+}
+
 export async function startBrowser(config, origin, chromePath = 'C:/Program Files/Google/Chrome/Application/chrome.exe') {
   const profile = path.join(config.output, 'chrome-profile');
   await mkdir(profile, { recursive: true });
+  const debuggerFile=path.join(profile,'DevToolsActivePort');
+  const previous=await readFile(debuggerFile,'utf8').catch(e=>{if(e.code==='ENOENT')return '';throw e;});
   const child = spawn(chromePath, ['--headless=new', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', '--user-data-dir=' + profile,
     '--window-size=1440,1300', '--force-device-scale-factor=1', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
     '--disable-component-update', '--disable-sync', '--disable-default-apps', '--disable-extensions', '--disable-client-side-phishing-detection',
@@ -50,13 +86,26 @@ export async function startBrowser(config, origin, chromePath = 'C:/Program File
   const processEntry = { label: 'chrome', child, stdout: '', stderr: '' }; config.processes.push(processEntry);
   child.stdout.on('data', bytes => { processEntry.stdout += bytes; }); child.stderr.on('data', bytes => { processEntry.stderr += bytes; });
   child.on('error', error => { processEntry.error = error; });
-  const port = await until(async () => {
+  const {pages,browser} = await until(async () => {
     if (processEntry.error) throw Object.assign(processEntry.error, { fatal: true });
-    return Number((await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]);
-  }, 'Chrome debugging port');
-  const pages = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
+    if (child.exitCode!==null) throw Object.assign(Error('Test Chrome exited before opening its debugger'),{fatal:true});
+    const announced = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)(\/devtools\/browser\/[a-zA-Z0-9-]+)/.exec(processEntry.stderr);
+    const record=announced ? null : await readFile(debuggerFile,'utf8');
+    if(!announced && (!record.trim()||record===previous))return false;
+    const [port,endpoint]=announced ? announced.slice(1) : record.trim().split(/\r?\n/);
+    if(!/^\d+$/.test(port)||!endpoint?.startsWith('/devtools/browser/'))return false;
+    const origin='http://127.0.0.1:'+port;
+    const browser=await (await fetch(origin+'/json/version',{signal:AbortSignal.timeout(3000)})).json();
+    if(new URL(browser.webSocketDebuggerUrl).pathname!==endpoint)return false;
+    const pages=await (await fetch(origin+'/json/list',{signal:AbortSignal.timeout(3000)})).json();
+    return pages.some(p=>p.type==='page')&&{pages,browser};
+  }, 'Chrome debugging port',45000).catch(async error=>{
+    // This child has its own fixture profile. startBrowser cannot hand it back on a failed launch.
+    if(child.pid && child.exitCode===null && child.signalCode===null)
+      await promisify(execFile)('taskkill.exe',['/PID',String(child.pid),'/T','/F'],{windowsHide:true}).catch(()=>{});
+    throw error;
+  });
   const page = pages.find(value => value.type === 'page'); assert(page);
-  const browser = await (await fetch('http://127.0.0.1:' + port + '/json/version')).json();
   const exceptions = [], requests = [], responses = [], blockedExternal = [], screenshots = [];
   const cdp = await Cdp.connect(page.webSocketDebuggerUrl, exceptions), browserCdp = await Cdp.connect(browser.webSocketDebuggerUrl, exceptions);
   cdp.on('Runtime.exceptionThrown', value => exceptions.push(value.exceptionDetails.exception?.description || value.exceptionDetails.text));
@@ -86,11 +135,14 @@ export async function startBrowser(config, origin, chromePath = 'C:/Program File
   await cdp.call('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
   await cdp.call('Page.navigate', { url: origin + '/dimension-ui/' });
   const evaluate = expression => cdp.evaluate(expression);
-  async function click(selector, button = 'left') {
+  async function click(selector, button = 'left', { scroll = true } = {}) {
     let previous;
     const point = await until(async () => {
-      const current = await evaluate(`(() => {const el=document.querySelector(${JSON.stringify(selector)});if(!el||el.hidden||el.disabled)return null;el.scrollIntoView({block:'center',inline:'nearest'});const r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,top=document.elementFromPoint(x,y);return r.width>0&&r.height>0&&top&&(top===el||el.contains(top))?{x,y}:null})()`);
+      const current = await evaluate(`(() => {const el=document.querySelector(${JSON.stringify(selector)});if(!el||el.hidden||el.disabled)return null;
+        const hit=()=>{const r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,top=document.elementFromPoint(x,y);return r.width>0&&r.height>0&&top&&(top===el||el.contains(top))?{x,y}:null};
+        const visible=hit();if(visible||!${!!scroll})return visible;el.scrollIntoView({block:'center',inline:'nearest'});return hit()})()`);
       const stable = current && previous && Math.abs(current.x - previous.x) < 0.5 && Math.abs(current.y - previous.y) < 0.5;
+      if(current&&!stable)await cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',...current});
       previous = current; return stable ? current : null;
     }, 'clickable ' + selector);
     await cdp.call('Input.dispatchMouseEvent', { type: 'mousePressed', button, clickCount: 1, ...point });
@@ -124,7 +176,12 @@ export async function startBrowser(config, origin, chromePath = 'C:/Program File
     }
     cdp.socket.close(); browserCdp.socket.close();
     const result = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      'Get-CimInstance Win32_Process | Where-Object { $_.Name -eq "chrome.exe" -and $_.CommandLine -and $_.CommandLine.Contains($env:DIMENSION_TEST_CHROME_PROFILE) } | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress'],
+      `$ErrorActionPreference='Stop'; $timer=[Diagnostics.Stopwatch]::StartNew();
+       do {
+         $left=@(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:DIMENSION_TEST_CHROME_PROFILE) });
+         if(!$left.Count){exit 0}; Start-Sleep -Milliseconds 150
+       } while($timer.Elapsed.TotalSeconds -lt 8);
+       $left | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress`],
       { cwd: config.output, windowsHide: true, timeout: 15000, env: { ...process.env, DIMENSION_TEST_CHROME_PROFILE: profile } });
     assert.equal(result.stdout.trim(), '', 'No residual test Chrome processes');
     assert.equal(child.exitCode, 0, 'Chrome exits normally');

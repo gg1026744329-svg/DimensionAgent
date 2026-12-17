@@ -1,0 +1,7 @@
+#pragma once
+#include <string_view>
+namespace dimension::ratkin_assets {
+inline constexpr std::string_view guide = R"ratkin(@RATKIN_GUIDE@)ratkin";
+inline constexpr std::string_view categories = R"ratkin(@RATKIN_CATEGORIES@)ratkin";
+inline constexpr std::string_view table = R"ratkin(@RATKIN_TABLE@)ratkin";
+}

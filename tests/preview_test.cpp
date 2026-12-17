@@ -29,7 +29,11 @@ Result request(std::string url,const wchar_t* method=L"GET",const wchar_t* heade
 }
 int wmain(int argc,wchar_t** argv){
     try{
-        const auto root=fs::absolute(fs::path(argc>1?argv[1]:L"test-data/preview"))/std::to_string(GetCurrentProcessId());fs::create_directories(root);
+        // A reused process id can refer to an earlier run's hard-link fixture.
+        const auto parent=fs::absolute(fs::path(argc>1?argv[1]:L"test-data/preview"));
+        fs::create_directories(parent);
+        const auto root=parent/(std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));
+        check(fs::create_directory(root),"new preview fixture");
         dimension::atomic_write_file(root/"index.html","<!doctype html><script src='main.js'></script>");
         dimension::atomic_write_file(root/"main.js","document.title='actual-script';");
         dimension::atomic_write_file(root/".env","SYNTHETIC_SECRET");
@@ -41,6 +45,13 @@ int wmain(int argc,wchar_t** argv){
         auto page=request(url);check(page.status==200&&page.body=="<!doctype html><script src='main.js'></script>","HTML cross-origin");
         auto shimmed=request(url+"?shim=1");
         check(shimmed.status==200&&shimmed.body.starts_with("<!doctype html><script>")&&shimmed.body.find("localStorage")!=std::string::npos,"opaque storage shim preserves doctype");
+        auto inspected=request(url+"?shim=1&inspect=1");
+        check(inspected.status==200&&inspected.body.find("__dimensionRenderReport")!=std::string::npos,"inspection bootstraps before project scripts");
+        check(inspected.body.find("duplicateIds")!=std::string::npos && shimmed.body.find("duplicateIds")==std::string::npos,"live ID audit is inspection-only");
+        check(shimmed.body.find("__dimensionRenderReport")==std::string::npos,"normal previews have no inspection hooks");
+        const auto single=preview.url(root/"index.html","index.html",{{"index.html","index.html"}});
+        check(single!=url&&request(single).status==200&&request(single.substr(0,single.find_last_of('/')+1)+"main.js").status==404,
+              "single-file inspection grants no other files");
         check(page.headers.find(L"sandbox allow-scripts")!=page.headers.npos,"opaque document CSP");
         check(page.headers.find(L"Access-Control-Allow-Origin: *")!=page.headers.npos||page.headers.find(L"access-control-allow-origin: *")!=page.headers.npos,"module CORS");
         check(request(prefix+"main.js").body=="document.title='actual-script';","relative module");

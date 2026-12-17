@@ -20,6 +20,9 @@ struct AtomicWriteOptions {
     // Optional project boundary: it and all its ancestors must already exist.
     // Only descendants may be created. This is not a substitute for ownership.
     std::filesystem::path existing_root;
+    // On supported Windows filesystems, discard the private staging file if
+    // the process exits while streaming or flushing its contents.
+    bool discard_interrupted_stage = false;
 };
 // Absolute local Windows paths only. Pins all directories against replacement,
 // rejects reparse/multi-link destinations, writes a random exclusive CREATE_NEW

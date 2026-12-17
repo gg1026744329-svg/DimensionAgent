@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <map>
 #include <optional>
 #include <stop_token>
 #include <stdexcept>
@@ -31,11 +32,26 @@ struct WorkBlocked : std::runtime_error {
         : std::runtime_error(message), plan_phase(std::move(phase)) {}
 };
 
+struct FileEditBatch;
 struct RunExecutionContext {
     std::string run_id;
     std::string bot_id;
     std::string group_id;
     unsigned attempt = 1;
+    // Per-call, executor-owned version. Empty with tracking means create only.
+    std::string file_sha256{};
+    bool track_file = false;
+    bool whole_file = false;
+    // Populated only for a multi-file apply_patch by the run's own receipts.
+    std::map<std::string,std::pair<std::string,bool>> patch_versions{};
+    // Only consecutive edit_file calls in one model response can share this.
+    std::shared_ptr<FileEditBatch> edit_batch{};
+    // Reusing a delivered answer needs no additional catalog by default.
+    // This hint never changes tool authorization or the stored conversation.
+    bool recalling_answer = false;
+    // Number of inputs at the start of a new text-only follow-up. Only a
+    // matching local task may keep the original focused catalog. Never stored.
+    std::size_t followup_inputs = 0;
 };
 
 // Evidence comes from the trusted executor, never from model prose. An artifact
@@ -52,6 +68,8 @@ struct ToolExecution {
     // this result, interrupt the current input revision for explicit resume.
     // Reused receipts and results from a stale input revision cannot pause.
     std::string pause_reason;
+    // Executor-only versions of workspace artifacts, keyed by their durable path.
+    Json file_proofs;
 };
 
 using RunModelCaller = std::function<ModelReply(
@@ -130,12 +148,15 @@ struct RunCallbacks {
     RunModelCaller compaction_model;
     std::function<bool(const RunExecutionContext&)> direct_cli;
     std::function<bool(const RunExecutionContext&)> passthrough_cli;
+    // Returns a recoverable delivery error when selected file evidence no longer
+    // matches the workspace. Runs outside the service lock before acceptance.
+    std::function<std::string(const Json&, std::stop_token)> check_delivery_files;
 };
 
 // The model may receive 65 definitions including task_finish. Work reserves
-// two of the 64 other slots for its local progress tools.
+// three of the 64 other slots for its plan and handoff tools.
 inline constexpr std::size_t run_callback_tool_limit = 64;
-inline constexpr std::size_t work_callback_tool_limit = run_callback_tool_limit - 2;
+inline constexpr std::size_t work_callback_tool_limit = run_callback_tool_limit - 3;
 
 struct RunOptions {
     std::size_t max_context_chars = 120000;
@@ -203,6 +224,12 @@ public:
                          bool queue = false, Json input_context = {}, Json assigned_route = {}, bool plan_first = false);
     RunSubmission steer(const std::string& run_id, const std::string& text,
                         const std::string& request_id, Json input_context = {});
+    RunSubmission follow(const std::string& run_id, const std::string& text,
+                         const std::string& request_id, Json input_context, bool resume_stopped);
+    // A successful steering acknowledgement waits for any earlier Hermes call
+    // that was already executing when this input was saved.
+    bool wait_for_hermes_stop(const std::string& run_id, const std::string& request_id,
+                              std::chrono::milliseconds timeout);
     Json cancel(const std::string& run_id);
     // Cancels every private run for this Bot without a history page limit.
     // Other Bots and group runs are untouched. A return only acknowledges the
@@ -214,7 +241,9 @@ public:
     // Terminal runs become a new attempt. Inputs, context and tool receipts stay.
     // An old callback must first have returned; otherwise resume rejects.
     RunSubmission resume(const std::string& run_id, const std::string& request_id,
-                         const std::string& text = {}, Json input_context = {}, unsigned plan_attempt = 0, bool user_work = false);
+                         const std::string& text = {}, Json input_context = {}, unsigned plan_attempt = 0,
+                         bool user_work = false, unsigned recover_attempt = 0, unsigned continuation_attempt = 0,
+                         unsigned resolve_unknown_attempt = 0);
     // Persists blueprint metadata onto a run's routePlan without altering scheduling state.
     Json bind_blueprint(const std::string& run_id, Json blueprint_meta);
     // Atomically updates a run's routePlan (e.g. locked preflight / explicit workspace switch) and optional planPhase.
@@ -225,13 +254,21 @@ public:
 
     bool wait_until_terminal(const std::string& run_id, std::chrono::milliseconds timeout, std::stop_token stop) const;
     std::string cli_input(const std::string& run_id, std::size_t count, bool latest_only = false) const;
+    std::string cli_pending_input(const std::string& run_id, std::size_t count, Json* previous_ratkin = nullptr) const;
     std::vector<std::string> input_texts(const std::string& run_id) const;
+    std::string failed_delivery_history(const std::string& run_id, std::size_t current_input) const;
     Json verified_outputs(const std::string& run_id) const;
     Json brief_json(const std::string& run_id) const;
+    // Acceptance receipts with the same run revision as the artifact inventory.
+    Json delivery_snapshot(const std::string& run_id, bool include_history = false) const;
+    std::string request_destination(const std::string& bot, const std::string& request_id) const;
     Json get(const std::string& run_id) const;
     // Last measured Work projection or provider-reported Chat input usage.
     // JSON null means unknown. This never scans history or dispatches a model.
     Json context_usage(const std::string& run_id) const;
+    // Read selected route, scope and counters atomically, without hydrating
+    // the transcript or copying a potentially large task answer.
+    Json usage_snapshot(const std::string& run_id, bool include_replies = false) const;
     // Trusted gate event only; does not change scheduling status. An obsolete
     // attempt cannot append UI approval events to a newer/terminal attempt.
     void approval_event(const RunExecutionContext&, const std::string& approval_id, bool waiting);

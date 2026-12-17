@@ -90,9 +90,17 @@ void run_all(const fs::path& root) {
     CHECK(p_after_work.find("[当下心境余温") != std::string::npos);
     CHECK(p_after_work.find("相处默契备忘") != std::string::npos);
 
-    // Private Chat explicitly softens stale affect; the default Work/legacy path above is unchanged.
+    for (const auto& group : {"", "grp-dev"}) {
+        const auto isolated = engine.build_prompt("asuna",group,"温润琥珀陶土前端美化重构",{},t0,false,
+                                                  WorkEpisodeRecall::Exclude);
+        CHECK(isolated.find("温润琥珀陶土前端美化重构") == std::string::npos);
+        CHECK(isolated.find("双层悬浮输入卡") == std::string::npos);
+        if (std::string(group).empty()) CHECK(isolated.find("独立开发者") != std::string::npos);
+    }
+    // Private Chat explicitly softens stale affect and still recalls completed work.
     const std::string p_chat_soft = engine.build_prompt(
         "asuna", "", "刚才咱们改完的新界面感觉怎么样", {}, t0, true);
+    CHECK(p_chat_soft.find("双层悬浮输入卡") != std::string::npos);
     CHECK(p_chat_soft.find("[早前心境背景") != std::string::npos);
     CHECK(p_chat_soft.find("[过往相处备忘（仅参考）]") != std::string::npos);
     CHECK(p_chat_soft.find("以上只描述过去，不决定本轮态度") != std::string::npos);

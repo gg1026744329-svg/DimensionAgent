@@ -28,7 +28,7 @@
   background: var(--color-menu, var(--color-raised));
   color: var(--color-ink);
   box-shadow: var(--shadow-xl);
-  font-size: 13.5px;
+  font-size: var(--fs-14);
   line-height: 1.5;
   overflow-wrap: anywhere;
   pointer-events: auto;
@@ -43,7 +43,7 @@
   height: 18px;
   margin-top: 1px;
   border-radius: 50%;
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 700;
   background: var(--color-accent-soft);
   color: var(--color-accent-text);
@@ -62,7 +62,7 @@
   border-radius: 6px;
   background: transparent;
   color: var(--color-ink-tertiary);
-  font-size: 15px;
+  font-size: var(--fs-15);
   line-height: 1;
   cursor: pointer;
 }
@@ -84,14 +84,14 @@
   background: color-mix(in srgb, var(--color-panel) 70%, transparent);
   color: var(--color-ink-secondary);
   box-shadow: none;
-  font-size: 13px;
+  font-size: var(--fs-13);
   line-height: 1.55;
   text-align: center;
 }
 .transcript .bubble.system .system-source {
   display: block;
   margin-bottom: 2px;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   letter-spacing: 0.04em;
   color: var(--color-accent-text);
   opacity: 0.85;
@@ -115,7 +115,7 @@
   background: var(--color-raised);
   color: var(--color-ink-secondary);
   box-shadow: var(--shadow-lg);
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   white-space: nowrap;
 }
 .chat-connection-bar[hidden] { display: none; }
@@ -158,7 +158,7 @@
   border-radius: 8px;
   background: transparent;
   color: var(--color-ink-tertiary);
-  font-size: 15px;
+  font-size: var(--fs-15);
   line-height: 1;
   letter-spacing: 0.04em;
   cursor: pointer;
@@ -185,7 +185,7 @@
   background: transparent;
   color: var(--color-ink-secondary);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   cursor: pointer;
 }
 .hub-back-btn:hover { background: var(--color-menu-hover); color: var(--color-ink); }
@@ -207,7 +207,7 @@ dialog > .hub-back-btn, .modal > .hub-back-btn { margin: 14px 0 4px 18px !import
 
 /* ───────── 设置：界面动效分段选择 / 跟随系统时标出生效主题 ───────── */
 .cs-motion { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--color-hairline); }
-.cs-motion-label { display: block; margin-bottom: 8px; font-size: 13px; font-weight: 600; color: var(--color-ink); }
+.cs-motion-label { display: block; margin-bottom: 8px; font-size: var(--fs-13); font-weight: 600; color: var(--color-ink); }
 .cs-motion-seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--color-control); }
 .cs-motion-opt {
   min-width: 64px;
@@ -218,7 +218,7 @@ dialog > .hub-back-btn, .modal > .hub-back-btn { margin: 14px 0 4px 18px !import
   background: transparent;
   color: var(--color-ink-secondary);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-13);
   cursor: pointer;
 }
 .cs-motion-opt:hover { color: var(--color-ink); }
@@ -235,7 +235,7 @@ dialog > .hub-back-btn, .modal > .hub-back-btn { margin: 14px 0 4px 18px !import
   border-radius: 999px;
   background: var(--color-accent);
   color: var(--color-accent-ink);
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 18px;
 }
 html[lang="en"] .cs-theme-card.is-auto::after { content: "Auto"; }

@@ -299,8 +299,9 @@ try {
         return row?.status === 'completed' ? row : null;
     }, 'browser submitted Work task completes', 25000);
     const runSelector = `.work-run[data-run-id="${run.id}"]`;
-    await waitFor(() => visible(`${runSelector} .deliverable-name`), 'verified Work artifact');
-    assert.equal(await cdp.evaluate(`document.querySelector(${JSON.stringify(runSelector+' .deliverable-tree-path')}).textContent`), 'deliveries/browser.txt');
+    const dockArtifact = '#workDock button.work-tri-item:has(.work-tri-ext)';
+    await waitFor(() => visible(dockArtifact), 'verified Work artifact in task overview');
+    assert.equal(await cdp.evaluate(`document.querySelector('${dockArtifact} .work-tri-name').textContent`), 'browser');
     const artifacts = await api(`/api/dimension/work/tasks/${run.id}/artifacts`);
     assert.equal(artifacts.files.length, 1);
     const artifact = artifacts.files[0];
@@ -308,7 +309,14 @@ try {
     await waitFor(()=>cdp.evaluate(`(()=>{const steps=[...document.querySelectorAll('#workDock .work-tri-step')];
       return ['failed','completed'].every(st=>steps.some(row=>row.classList.contains('status-'+st) && row.textContent.includes('核验文件')));})()`),
       'completed run retains the failed verification and its successful retry');
-    pass('Work overview preserves failed and successful verification attempts separately');
+    for (const [status,expected] of [['failed','实际内容与 expected 不同'],['completed','Exact UTF-8 content verified']]) {
+      const detail = '#workDock .work-tri-step.status-'+status+' .work-tri-receipt';
+      await click(detail+' summary');
+      await waitFor(()=>cdp.evaluate(`document.querySelector('${detail}').open && document.querySelector('${detail} .work-tri-receipt-body').innerText.includes(${JSON.stringify(expected)})`),'matching verification receipt '+status);
+      assert(!(await cdp.evaluate(`document.querySelector('${detail}').textContent`)).includes('incorrect fixture content'));
+      await click(detail+' summary');
+    }
+    pass('Actual failed verification and successful retry expose separate matching receipts in the overview');
     const artifactPath = resolve(artifact.path);
     assert(artifactPath.startsWith(resolve(outputDirectory) + (process.platform === 'win32' ? '\\' : '/')));
     const originalBytes = await readFile(artifactPath);
@@ -332,9 +340,27 @@ try {
     assert.equal(await visible(rollup), !before);
     if (before) await click(runSelector + ' .wrs-work-header');
     await screenshot('04-work-process');
-    await click(runSelector + ' .deliverable-actions button.deliverable-btn:not(.is-primary)');
+    await click(dockArtifact);
     await waitFor(() => cdp.evaluate(`document.querySelector('#workDock .work-dock-code')?.textContent === 'Delivered by browser\\n猫🙂\\n'`), 'preview contains complete UTF-8 artifact');
     await screenshot('05-artifact-preview');
+    const dockLayout = () => cdp.evaluate(`(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect();
+        const dock = rect('#workDock'), chat = rect('#transcript'), input = rect('#composerInput');
+        const stacked = document.querySelector('#workspace').classList.contains('work-dock-stacked');
+        const fits = r => r.width > 0 && r.height > 0 && r.left >= -1 && r.right <= innerWidth + 1 && r.top >= -1 && r.bottom <= innerHeight + 1;
+        const separate = r => stacked ? r.bottom <= dock.top + 1 : r.right <= dock.left + 1;
+        return {stacked, usable: [dock, chat, input].every(fits) && [chat, input].every(separate)};
+    })()`);
+    assert.deepEqual(await dockLayout(), {stacked:false, usable:true});
+    await viewport(800);
+    await waitFor(async () => (await dockLayout()).stacked, 'task pane stacks below conversation');
+    assert.deepEqual(await dockLayout(), {stacked:true, usable:true});
+    await fill('#composerInput', '验收后再发');
+    await viewport(1440);
+    await waitFor(async () => !(await dockLayout()).stacked, 'task pane returns alongside conversation');
+    assert.deepEqual(await dockLayout(), {stacked:false, usable:true});
+    assert.equal(await cdp.evaluate("document.querySelector('#composerInput').value"), '验收后再发');
+    pass('Artifact dock keeps transcript and editable draft visible across narrow and wide layouts');
     await escape();
     await waitFor(() => cdp.evaluate(`document.querySelector('#workDock').hidden`), 'Escape closes preview');
     pass('Work completes with a UTF-8 deliverable, expandable process and actual dock preview');

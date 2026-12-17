@@ -1,6 +1,6 @@
 // DimensionAgent 全 Windows 原生工坊 · WebView2 浏览器 · 单人蓝图 · 旁聊参谋端到端真机验收脚本
 // 用法：
-//   node L:\DimensionAgent-src\tests\native-work-browser-blueprint-e2e.mjs
+//   node tests/native-work-browser-blueprint-e2e.mjs
 //   node tests/native-work-browser-blueprint-e2e.mjs --exe build/DImensionagent-native.exe --ui ui --output build/stage-verify-tests/native-e2e
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -9,6 +9,7 @@ import { spawn, execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
+import { collectWorkOperations, retainWorkEvents } from '../ui/work-operation-receipts.js';
 
 const execFileAsync = promisify(execFile);
 const project = path.resolve(import.meta.dirname, '..');
@@ -398,14 +399,20 @@ async function main() {
                     assert(!toolNames.includes('write_file') && !toolNames.includes('dispatch_native_cli'));
                     const calls = [['read_file',{scope:'project',path:'marker.txt'}], ['read_skill',{skillId:'pet-test'}],
                       ['write_file',{scope:'project',path:'marker.txt',content:'CHANGED'}],
-                      ['work_recent_activity',{}], ['work_log_lookup',{callId:'fixture-log',keyword:'FAILURE'}]];
+                      ['work_recent_activity',{}], ['work_log_lookup',{callId:'fixture-log',keyword:'failure'}]];
                     delta = { tool_calls: calls.map(([name,args],index) => ({ index, id:'probe-'+index, type:'function',
                       function:{name,arguments:JSON.stringify(args)} })) };
                 } else {
                     const observed = toolMsgs.map(m=>JSON.parse(m.content));
                     assert.equal(observed[0].result, 'ORIGINAL'); assert.match(observed[1].result, /SKILL_EVIDENCE/);
                     assert.equal(observed[2].ok, false); assert.match(observed[3].result, /tool_result/);
-                    assert.match(observed[4].result, /MID_LOG_FAILURE/);
+                    const logPage = JSON.parse(observed[4].result);
+                    assert.equal(logPage.lines.length, 1);
+                    assert.equal(logPage.lines[0].line, 1500);
+                    assert.equal(logPage.retainedLines, 3000);
+                    assert.equal(logPage.retainedTail, 'checking 2999');
+                    assert.equal(logPage.exitCode, 1);
+                    assert.match(logPage.lines[0].text, /MID_LOG_FAILURE.*"output":"保留原文"/);
                     delta = messages.at(-1).role === 'tool' ? {content:leaked} : {content:'文件还在，内容也没变。检查是在中间那一步失败的。'};
                 }
                 sendSse(res,[{choices:[{index:0,delta,finish_reason:delta.tool_calls?'tool_calls':'stop'}]}]);
@@ -969,7 +976,10 @@ async function main() {
         const logDir = path.join(taskDir,'cli-tool-logs');
         await mkdir(logDir,{recursive:true});
         await writeFile(path.join(logDir,createHash('sha256').update('fixture-log').digest('hex')+'.json'),
-          JSON.stringify({stdout:'first\nMID_LOG_FAILURE\nlast'}));
+          JSON.stringify({engineId:'hermes', toolName:'terminal', stderr:'',
+            stdout:JSON.stringify({output:Array.from({length:3000}, (_,i) => i === 1499
+              ? '编译'.repeat(1000) + 'MID_LOG_FAILURE {"output":"保留原文"}' : 'checking ' + i).join('\r\n'),
+              exit_code:1,error:null})}));
         const petAsk = text => api(base+'/side-chat/message',{text,botId:companionBotId});
         const readAnswer = await petAsk('PET_PROBE_READ');
         assert.equal(readAnswer.reply,'文件还在，内容也没变。检查是在中间那一步失败的。');
@@ -1235,6 +1245,11 @@ async function main() {
         const cliEvent = (index, kind, fields) => Object.assign(history[index], {
             type:'cli_stream_event', data:{kind,sessionId:'fixture-session',...fields},
         });
+        cliEvent(6,'tool_start',{toolName:'write_file',actionCategory:'edit',toolCallId:'early-edit',args:'{"path":"probe.mjs","content":"PRIVATE_OLD_FILE_BODY"}'});
+        cliEvent(7,'tool_end',{toolName:'write_file',actionCategory:'edit',toolCallId:'early-edit',isError:true,exitCode:0,output:'{"error":"Edit denied"}'});
+        Object.assign(history[9],{type:'tool_result',data:{call:{name:'verify_file',id:'early-verify',arguments:'{"path":"note.txt","expected":"PRIVATE_EXPECTED_BYTES"}'},execution:{result:'Exact UTF-8 content verified: note.txt',error:false}}});
+        cliEvent(33,'tool_start',{toolName:'terminal',toolCallId:'across-window',actionCategory:'command',args:'{"command":"node --test"}'});
+        cliEvent(45,'tool_end',{toolName:'terminal',toolCallId:'across-window',actionCategory:'command',output:'{"exit_code":0,"output":"pass 1, fail 0"}'});
         cliEvent(127,'commentary',{text:'上次的跨'});
         cliEvent(128,'commentary',{text:'页原话。'});
         cliEvent(800,'tool_end',{toolName:'read_board',toolCallId:'board-17',
@@ -1269,6 +1284,12 @@ async function main() {
         assert.equal(visits.length,4);
         assert.equal(visits[0].text,undefined);
         assert(archived.events.every((e,i,rows)=>!i || e.seq>rows[i-1].seq));
+        const operations=collectWorkOperations([{...archived,events:retainWorkEvents(archived.events)}]);
+        assert(!JSON.stringify(archived.events).match(/PRIVATE_OLD_FILE_BODY|PRIVATE_EXPECTED_BYTES/));
+        assert(operations.some(s=>s.target==='probe.mjs'&&s.status==='failed'&&s.output==='Edit denied'&&s.exitCode===null));
+        assert(operations.some(s=>s.target==='note.txt'&&s.output==='Exact UTF-8 content verified: note.txt'));
+        assert(operations.some(s=>s.target==='node --test'&&s.status==='completed'&&s.output==='pass 1, fail 0'&&s.exitCode===0));
+        pass('超过 2000 条事件后，早期编辑、核验和跨越历史窗口的命令均能重建独立回执，文件正文不随回执返回');
         pass('重打开超过 2000 条事件的旧任务，四次网页访问都保留，早期网页正文未载入');
         const consulted=await app.api('/api/dimension/work/runs/'+plain.run.id+'/side-chat/message',
             {text:'PET_TRANSCRIPT',botId:companionBotId});

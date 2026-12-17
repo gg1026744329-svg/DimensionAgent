@@ -43,6 +43,16 @@ struct ImageInfo {
 // Decoder tolerance is not a claim of complete compressed-bitstream conformance.
 [[nodiscard]] ImageInfo inspect_image(std::string_view bytes, ImageLimits = {});
 
+// A single decoded frame with bounded display size. Re-encode only its pixels,
+// without copying EXIF, comments, profiles or untrusted trailing data.
+struct ImagePreview {
+    ImageInfo source;
+    std::uint32_t width = 0, height = 0;
+    std::string png;
+};
+[[nodiscard]] ImagePreview image_preview(std::string_view bytes, unsigned frame_index=0,
+                                         unsigned max_edge=1024, ImageLimits = {});
+
 enum class AvatarScope { Bot, Group };
 
 struct ImageAsset {

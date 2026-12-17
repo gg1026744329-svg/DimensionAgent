@@ -212,6 +212,51 @@ int main(int argc, char** argv) {
         check(out.bot_playbooks_upserted >= 1, "UI craft playbook synthesized offline");
     }
 
+    // Task-local skill identifiers, final answers, file contents and format
+    // retries must never become reusable troubleshooting instructions.
+    {
+        const auto dir=root/"isolation";
+        CraftEvolutionEngine isolated(dir);
+        WorkRunTraceSample s;
+        s.bot_id="fixture";
+        s.platform_hint="windows";
+        s.completed_successfully=true;
+        s.user_inputs={"使用技能 \x60project:release/abc123\x60。\n核对界面。"};
+        s.failed_tool_summaries={"task_finish: skill_format_review: SyntaxError PRIVATE_FORMAT"};
+        s.succeeded_tool_summaries={"read_harness_skill: PRIVATE_REF","task_finish: 已核验 PRIVATE_RESULT"};
+        s.final_response="已核验 PRIVATE_RESULT";
+        const auto first=isolated.distill_from_run(s,{},t0);
+        check(!first.global_pitfalls_upserted && isolated.list_global_pitfalls().empty(),
+              "format retries do not create global troubleshooting rules");
+        check(isolated.recall_for_task("fixture","写首小诗",{},"windows",t0).silent_prompt_block.empty(),
+              "platform alone cannot select another task's playbook");
+        s.failed_tool_summaries.push_back("exec_command: SyntaxError: PRIVATE_ERR");
+        s.succeeded_tool_summaries.push_back("read_file: PRIVATE_CODE");
+        s.changed_files={"PRIVATE_PATH"};
+        const auto second=isolated.distill_from_run(s,{},t0+1);
+        check(second.global_pitfalls_upserted==1,"operational errors still yield advice");
+        const auto stored=read_all(dir/"craft-evolution"/"global-pitfalls.json");
+        check(stored.find("PRIVATE_")==std::string::npos && stored.find("task_finish")==std::string::npos,
+              "offline rules contain no raw receipts");
+        const auto third=isolated.distill_from_run(s,[](const auto&,const std::string& input,auto){
+            check(input.find("PRIVATE_")==std::string::npos && input.find("abc123")==std::string::npos &&
+                  input.find("task_finish")==std::string::npos,"learning prompt excludes private materials");
+            check(input.find("语法解析失败")!=std::string::npos && input.find("read_file")!=std::string::npos,
+                  "learning prompt preserves operation names and known failure classes");
+            return std::string("{}");
+        },t0+2);
+        check(third.used_model,"injected distillation used");
+        PitfallAntibody legacy;
+        legacy.trigger_signature="task_finish: skill_format_review: PRIVATE_FORMAT";
+        legacy.remedy="避开上述失败调用方式，优先采用已验证通过的路径：task_finish: PRIVATE_RESULT";
+        legacy.domain_tags={"frontend-ui","windows"};
+        isolated.upsert_global_pitfall(legacy,t0+3);
+        CraftEvolutionEngine restarted(dir);
+        const auto r=restarted.recall_for_task("another","检查前端界面",{},"windows",t0+4);
+        check(r.silent_prompt_block.find("PRIVATE_")==std::string::npos && r.global_pitfalls.size()==1,
+              "legacy verbatim records cannot enter a new API task after restart");
+        check(restarted.list_global_pitfalls().size()==2,"inspection keeps the original user records");
+    }
     fs::remove_all(root, ec);
     std::cout << "work_craft_evolution: " << g_checks << " checks passed\n";
     return 0;

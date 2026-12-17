@@ -21,6 +21,9 @@ enum class MemoryVisibility {
     PrivateSecret  // Strictly 1v1 private confidences; never recalled into group prompts
 };
 
+// Automatic task summaries are for conversation, never implicit input to another job.
+enum class WorkEpisodeRecall { Conversation, Exclude };
+
 struct WorkBridgeEpisode {
     std::string run_id;
     std::string bot_id;
@@ -81,7 +84,8 @@ public:
         const std::string& query,
         const std::set<Id>& muted_ids = {},
         std::optional<std::int64_t> now_ms = {},
-        bool chat_affect_softening = false) const;
+        bool chat_affect_softening = false,
+        WorkEpisodeRecall work_episodes = WorkEpisodeRecall::Conversation) const;
 
     // Records a completed Work collaboration into the Bot's cross-mode episodic memory bridge.
     void record_work_episode(const WorkBridgeEpisode& episode);

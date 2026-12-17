@@ -25,14 +25,6 @@ std::string clip_utf8_safe(std::string_view s, std::size_t max_bytes) {
     return std::string(s.substr(0, cut));
 }
 
-std::string to_lower_ascii(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (unsigned char c : s) {
-        out.push_back(static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c));
-    }
-    return out;
-}
 
 std::size_t approx_char_count(std::string_view s) {
     std::size_t count = 0;
@@ -72,22 +64,6 @@ std::string current_local_time_anchor() {
     char buf[32]{};
     std::snprintf(buf, sizeof(buf), "%02d:%02d", local_tm.tm_hour, local_tm.tm_min);
     return std::string(kWeekdays[wday]) + phase + " " + buf;
-}
-
-bool has_work_control_intent(std::string_view user_text) {
-    const auto low = to_lower_ascii(user_text);
-    if (low.find("/work") != std::string::npos || low.find("run-") != std::string::npos ||
-        low.find("work_status") != std::string::npos) {
-        return true;
-    }
-    static constexpr std::string_view kKeywords[] = {
-        "任务", "当前工作", "后台工作", "工作进度", "停止工作", "暂停工作",
-        "继续刚才", "补充要求", "变更任务", "工作状态", "跑完没", "做完没"
-    };
-    for (const auto kw : kKeywords) {
-        if (user_text.find(kw) != std::string::npos) return true;
-    }
-    return false;
 }
 
 bool is_group_broadcast_call(std::string_view user_text) {
@@ -135,6 +111,12 @@ std::string build_private_chat_prompt(const std::string& bot_name,
     const auto sections = split_persona(raw_persona);
     const auto chat_persona = strip_persona_craft_section(raw_persona);
     std::string s = "你是 " + bot_name + "。正在与用户在即时通讯软件上私聊（当前本地时间：" + time_anchor + "）。\n";
+    for (std::string_view marker : {"只回复", "只返回", "只输出", "仅回复", "仅返回", "仅输出", "reply with only", "return only", "output only"}) {
+        if (latest_user_text.find(marker) != latest_user_text.npos) {
+            return s + "本轮按用户指定的格式只给所要求的值。从本会话记录确定当前有效的值。省略周边描述、情绪标签、寒暄与附加标点；保留值本身的字符。";
+        }
+    }
+    s += "这里是轻松私聊。按对方此刻的语气自然回应。聊到工作也可以听对方倾诉；实际任务在 Work 主会话处理。\n";
     if (!chat_persona.empty()) {
         s += "【你的人设内核】\n" + chat_persona + "\n";
     }
@@ -159,10 +141,6 @@ std::string build_private_chat_prompt(const std::string& bot_name,
 
     if (!sticker_prompt.empty()) {
         s += "\n" + sticker_prompt;
-    }
-    if (has_work_control_intent(latest_user_text)) {
-        s += "\n【Work状态协同说明】可用 work_status 查询你名下真实的后台 Work 任务状态；"
-             "用户若想控制任务，可自然对话或用 `/work stop [runId]`、`/work add [runId] -- 内容`、`/work change [runId] -- 内容`、`/work resume runId`；只有真实收据才代表已变更。";
     }
     return s;
 }

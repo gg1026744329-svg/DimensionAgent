@@ -104,7 +104,7 @@ export const RATKIN_SPECIAL_LEADERS = Object.freeze([
       hairRgb: [244, 206, 122],
       ear: 'ha',
       earRgb: [236, 192, 114],
-      outfits: ['rae_governor'],
+      outfits: ['vic_junfu', 'rae_governor'],
       hat: 'rae_crown_a',
     },
   },
@@ -153,7 +153,7 @@ export const RATKIN_SPECIAL_LEADERS = Object.freeze([
       hairRgb: [166, 172, 182],
       ear: 'sq',
       earRgb: [158, 164, 176],
-      outfits: ['rtu_apron'],
+      outfits: ['oa_new_c', 'rtu_apron'],
       outfitRgb: [205, 198, 214],
       hat: '',
     },
@@ -409,6 +409,7 @@ function buildRandomRecipe(manifest, seed) {
   const hair = pick(manifest.hairs);
   const hairRgb = pick(RATKIN_HAIR_PALETTE);
   const outfitObj = pick(manifest.outfits.filter(outfit => !outfit.leaderOnly));
+  const outfitIds = outfitObj?.baseOutfit ? [outfitObj.baseOutfit, outfitObj.id] : outfitObj ? [outfitObj.id] : [];
   const useFaEyes = Boolean(manifest.blankHead && manifest.eyes.length && rng() < 0.52);
 
   const recipe = {
@@ -416,7 +417,7 @@ function buildRandomRecipe(manifest, seed) {
     hairRgb,
     ear: ear?.id || 'rk',
     earRgb: hairRgb,
-    outfits: outfitObj ? [outfitObj.id] : [],
+    outfits: outfitIds,
     outfitRgb: outfitObj?.tintable ? pick(RATKIN_OUTFIT_TINTS) : null,
     hat: rng() < 0.42 ? (pick(manifest.hats)?.id || '') : '',
   };
@@ -462,8 +463,12 @@ export async function renderRatkinAvatar(seedOrRecipe, { size = 128, variant = '
     : buildRandomRecipe(manifest, `${String(seedOrRecipe)}#${getRerollNonce(seedOrRecipe)}`);
 
   const findById = (arr, id) => (arr || []).find(x => x.id === id) || null;
-  const bodyPath = manifest.bodies[0] || '';
-  const outfitObjs = (recipe.outfits || []).map(id => findById(manifest.outfits, id)).filter(Boolean);
+  const fallbackOutfit = findById(manifest.outfits, 'rtu_frill');
+  const selected = (recipe.outfits || []).map(id => findById(manifest.outfits, id)).filter(Boolean);
+  const overlay = selected.find(outfit => outfit.layerOnly);
+  const baseOutfit = (overlay ? findById(manifest.outfits, overlay.baseOutfit) :
+    selected.find(outfit => !outfit.layerOnly)) || fallbackOutfit;
+  const outfitObjs = [baseOutfit, overlay].filter(Boolean);
   const headObj = recipe.faEye ? null : (findById(manifest.heads, recipe.head) || manifest.heads[0]);
   const eyeObj = recipe.faEye ? (findById(manifest.eyes, recipe.faEye) || manifest.eyes[0]) : null;
   const lidObj = recipe.faEye && recipe.faLid ? findById(manifest.lids, recipe.faLid) : null;
@@ -491,7 +496,6 @@ export async function renderRatkinAvatar(seedOrRecipe, { size = 128, variant = '
   }
 
   const [
-    bodyImg,
     outfitImgs,
     headImg,
     blankImg,
@@ -506,7 +510,6 @@ export async function renderRatkinAvatar(seedOrRecipe, { size = 128, variant = '
     earMaskImg,
     hatImg,
   ] = await Promise.all([
-    layer(bodyPath),
     Promise.all(outfitObjs.map(o => layer(o.file))),
     headObj ? layer(headObj.file) : Promise.resolve(null),
     recipe.faEye ? layer(manifest.blankHead) : Promise.resolve(null),
@@ -531,7 +534,12 @@ export async function renderRatkinAvatar(seedOrRecipe, { size = 128, variant = '
   sctx.imageSmoothingEnabled = true;
   sctx.imageSmoothingQuality = 'high';
 
-  if (bodyImg) sctx.drawImage(bodyImg, 0, 0, FULL_S, FULL_S);
+  // Garments supply the body silhouette. A missing or open layer never reveals a bare base sprite.
+  if (!outfitObjs.some((outfit, index) => !outfit.layerOnly && outfitImgs[index])) {
+    const fallback = fallbackOutfit && await layer(fallbackOutfit.file);
+    if (!fallback) return '';
+    sctx.drawImage(fallback, 0, 0, FULL_S, FULL_S);
+  }
   for (const oi of outfitImgs) {
     if (!oi) continue;
     if (recipe.outfitRgb) {
@@ -620,6 +628,10 @@ export function applyRatkinAvatarToImg(imgEl, seedOrRecipe, { size = 112, varian
 // 4. RimWorld Yayo's Animation (Continued) 动作决策器：按实时工具与状态切换鼠鼠姿态
 export function resolveRatkinMotion(item, { justDispatched = false, justCompleted = false, justPosted = false } = {}) {
   const st = String(item?.status || '').toLowerCase();
+  if (['incomplete','needs_review','unconfirmed'].includes(st)) {
+    return { animClass:'yayo-rest', actionLabel:st==='incomplete'?'未完成':st==='needs_review'?'待复核':'未确认', emote:'' };
+  }
+  if (st === 'errored' || st === 'failed') return {animClass:'yayo-panic',actionLabel:'遇到异常',emote:'!'};
   if (justDispatched) {
     return { animClass: 'yayo-cheer', actionLabel: '接单出发', emote: '★' };
   }
@@ -628,9 +640,6 @@ export function resolveRatkinMotion(item, { justDispatched = false, justComplete
   }
   if (justPosted) {
     return { animClass: 'yayo-social', actionLabel: '群里发话', emote: '♪' };
-  }
-  if (st === 'failed' || st === 'errored') {
-    return { animClass: 'yayo-panic', actionLabel: '遇到异常', emote: '!' };
   }
   if (st === 'killed' || st === 'shutdown' || st === 'cancelled') {
     return { animClass: 'yayo-rest', actionLabel: st === 'killed' ? '已撤离' : '已休息', emote: '' };

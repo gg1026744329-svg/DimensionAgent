@@ -1,0 +1,198 @@
+#gameQA {
+  --q:light-dark(#137461,#6dddc0);
+  --line:var(--color-edge);
+  --mut:var(--color-ink-secondary);
+  --field:var(--color-raised);
+  color:var(--color-ink);background:var(--color-app);border:1px solid var(--line);
+  border-radius:20px;width:min(1130px,96vw);height:min(850px,93dvh);
+  max-width:96vw;max-height:94dvh;margin:auto;padding:0;box-shadow:0 22px 90px #061e243d;
+  font:14px/1.6 "Segoe UI","Microsoft YaHei UI",sans-serif;
+}
+html:is([data-theme=codex],[data-theme=nightink]) #gameQA{color-scheme:dark}
+#gameQA[open]{display:flex;flex-direction:column}
+#gameQA::backdrop{background:#1018206b;backdrop-filter:blur(5px)}
+#gameQA *{box-sizing:border-box;min-width:0}
+#gameQA [hidden]{display:none!important}
+#gameQA :is(header,nav,.q-row,.q-brand,.q-mice){display:flex;align-items:center;gap:10px}
+#gameQA header{position:static;justify-content:space-between;flex:none;padding:14px 24px;border-bottom:1px solid var(--line)}
+#gameQA .q-brand strong{font-size:18px}
+#gameQA .q-brand small,#gameQA .q-intro>small{letter-spacing:1.7px;font-weight:700;color:var(--q)}
+#gameQA :is(button,input,select,textarea){background:var(--field);border:1px solid var(--line);color:inherit;border-radius:9px;font:inherit;padding:8px 11px;max-width:100%;height:auto;box-shadow:none}
+#gameQA button{cursor:pointer;font-weight:500;transition:background .15s;white-space:nowrap;flex:none}
+#gameQA button:hover,#gameQA button.selected{background:color-mix(in srgb,var(--q) 11%,var(--field));color:var(--q)}
+#gameQA button:disabled{opacity:.6}
+#gameQA button:focus-visible,#gameQA :is(input,select,textarea):focus{outline:2px solid var(--q);outline-offset:1px}
+#gameQA nav button,#gameQA header>button{background:none;border-color:transparent}
+#gameQA .q-primary{background:#137461;color:white;border-color:transparent}
+#gameQA .q-primary:hover{background:#0a5c4c;color:white}
+#gameQA .q-stop{color:#c95c41}
+#gameQA .q-wide{width:100%;padding:12px}
+#gameQA .q-start{position:sticky;bottom:-12px;background:var(--field);border-radius:12px;padding:8px 0;box-shadow:0 -6px 10px var(--field);z-index:1}
+#gameQA .q-start small{display:block;margin:0 0 6px;overflow-wrap:anywhere}
+#gameQA #qa-preflight{max-height:3.1em;overflow:auto}
+#qa-body{display:block;position:relative;width:100%;padding:24px;flex:1;overflow:auto;scrollbar-gutter:stable;overscroll-behavior:contain}
+#qa-msg{padding:9px 24px;background:color-mix(in srgb,var(--q) 9%,var(--field));color:var(--q);overflow-wrap:anywhere}
+#gameQA .q-fill,#gameQA .q-row :is(input:not([type=checkbox]),select){flex:1}
+#gameQA .q-wrap{flex-wrap:wrap}
+#gameQA .q-setup,#gameQA .q-board,#gameQA .q-pair,#gameQA .q-history{display:grid;gap:18px;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+#gameQA .q-setup{max-width:970px;margin:2% auto;gap:6%;grid-template-columns: .92fr 1.08fr}
+#gameQA .q-intro{padding:24px 4px}
+#gameQA :is(h2,h3,p,pre){margin:0;white-space:normal;overflow-wrap:anywhere}
+#gameQA h2{font-size:24px;line-height:1.4;letter-spacing:-.4px}
+#gameQA .q-intro h2{font-size:clamp(27px,3.2vw,42px);line-height:1.28;letter-spacing:-1px;margin:18px 0}
+#gameQA h3{font-size:16px;font-weight:650}
+#gameQA p{color:var(--mut);margin:10px 0 16px;font-size:13px;line-height:1.75}
+#gameQA .q-intro p:first-of-type{font-size:15px}
+#gameQA small{font:12px/1.55 "Segoe UI","Microsoft YaHei UI",sans-serif;color:var(--mut);font-variant-numeric:tabular-nums}
+#gameQA .q-mice{margin:24px 0;justify-content:space-around}
+#gameQA .q-mice div{text-align:center;font-size:12px}
+#gameQA .q-mice img{display:block;width:clamp(46px,6vw,82px);aspect-ratio:1;margin-bottom:6px;object-fit:contain}
+#gameQA .q-guide{display:grid;gap:10px;font-size:13px}
+#gameQA .q-check{padding:12px 15px;margin:14px 0;background:color-mix(in srgb,var(--q) 6%,var(--field));border:1px solid color-mix(in srgb,var(--q) 26%,var(--line));border-radius:12px}
+#gameQA .q-check strong{color:var(--q);font-size:15px}
+#gameQA .q-check small{display:block;margin-top:4px}
+#gameQA .q-bench-start{border-top:1px solid var(--line);margin-top:10px;padding-top:8px}
+#gameQA .q-proof-grid{display:grid;gap:8px;grid-template-columns:repeat(3,minmax(0,1fr))}
+#gameQA .q-proof-grid button{text-align:left;white-space:normal}
+#gameQA .q-proof-grid small{display:block}
+@media(max-width:760px){#gameQA .q-proof-grid{grid-template-columns:1fr}}
+#gameQA .q-bench{max-width:920px;margin:1% auto;font-variant-numeric:tabular-nums}
+#gameQA .q-bench-grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(225px,100%),1fr))}
+#gameQA .q-bench-grid b{display:block;font-size:30px;color:var(--q);margin:8px 0}
+#gameQA .q-bench-grid .q-row{line-height:2}
+#gameQA .q-bench-grid section{margin:0}
+#gameQA .q-bench-line{padding:10px 0;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;align-items:center;gap:5px 20px;font-size:13px}
+#gameQA .q-bench-line strong{min-width:112px}
+#gameQA .q-cost{flex:1 0 100%;padding:9px 0 4px}
+#gameQA .q-cost .q-row{gap:4px 15px}
+#gameQA .q-cost .q-parts{display:flex;overflow:hidden;border-radius:4px;height:7px;margin:8px 0}
+#gameQA .q-cost .q-row:last-of-type small:before{content:"";display:inline-block;height:8px;width:8px;border-radius:2px;margin-right:5px;background:var(--stage)}
+#gameQA .q-cost .q-parts i{background:var(--stage)}
+#gameQA .q-cost :is(i,small):nth-child(1){--stage:#8193a5}
+#gameQA .q-cost :is(i,small):nth-child(2){--stage:#d7892f}
+#gameQA .q-cost :is(i,small):nth-child(3){--stage:#9776cc}
+#gameQA .q-cost :is(i,small):nth-child(4){--stage:#279cb6}
+#gameQA .q-cost :is(i,small):nth-child(5){--stage:var(--q)}
+#gameQA .q-bench-line em{color:light-dark(#9c421f,#ffbd85)}
+#gameQA .q-bench details summary{cursor:pointer;margin-bottom:6px}
+#gameQA .q-check.q-brief{padding:10px 14px}
+#gameQA .q-brief pre{background:transparent;margin:0;padding:3px 0 6px}
+#gameQA .q-run{padding:16px;overflow-wrap:anywhere}
+#gameQA .q-run-head{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap}
+#gameQA .q-run-head>div>small{color:var(--q);font-weight:600}
+#gameQA .q-run-head h3{margin-top:4px}
+#gameQA .q-run-head h3 small{display:inline-block}
+#gameQA .q-runs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(225px,100%),1fr));gap:8px;overflow:auto;max-height:280px;margin-top:10px}
+#gameQA .q-runs button{display:grid;align-content:start;gap:4px;background:var(--color-app);text-align:left;white-space:normal;overflow-wrap:anywhere;padding:12px}
+#gameQA .q-runs button:hover{border-color:var(--q)}
+#gameQA .q-runs [data-act=origin]{border-left:3px solid var(--q)}
+#gameQA .q-runs b{font-size:13px}
+#gameQA .q-env{display:grid;grid-template-columns:1fr 1.3fr 1.3fr;gap:8px;padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}
+#gameQA .q-caution{color:light-dark(#99501e,#f3b877);margin:4px 0}
+#gameQA .q-sign button{margin-top:8px}
+#gameQA .q-check input[type=checkbox]{flex:none;accent-color:var(--q)}
+#gameQA textarea[readonly]{color:var(--mut)}
+#gameQA .q-check label.q-row{flex-wrap:nowrap}
+#gameQA .q-check progress{accent-color:var(--q);display:block;height:8px;width:100%;margin:8px 0}
+#gameQA .q-check[data-result=incomplete] strong,#gameQA .q-alert summary{color:light-dark(#9c421f,#ffbd85)}
+#qa-spikes{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+#gameQA #qa-spikes button{padding:5px 10px;font-size:13px;font-variant-numeric:tabular-nums}
+#gameQA #qa-spikes small{margin:0}
+#gameQA kbd{font:600 12px Consolas,monospace;border:1px solid var(--line);border-bottom-width:2px;padding:3px 6px;border-radius:5px;background:var(--field)}
+#gameQA .q-box{background:var(--field);border:1px solid var(--line);border-radius:16px;padding:20px;margin:0 0 16px}
+#gameQA .q-pair{gap:12px}
+#gameQA label{display:grid;gap:5px;margin:12px 0 3px;font-size:13px}
+#gameQA :is(input:not([type=checkbox]),textarea,select){width:100%;background:var(--color-app);font-size:14px}
+#gameQA textarea{resize:vertical;min-height:65px}
+#gameQA details{margin-top:12px;border-top:1px solid var(--line);padding:12px 0 0}
+#gameQA summary{cursor:pointer;color:var(--q);font-size:13px}
+#gameQA pre{white-space:pre-wrap;font-size:13px;line-height:1.8;font-family:inherit;padding:10px;background:var(--color-app);margin:8px 0;border-radius:8px;user-select:text}
+#gameQA pre:empty{display:none}
+#gameQA .q-board{grid-template-columns:1.4fr 1fr}
+#gameQA .q-details{margin-top:16px;grid-template-columns:1.25fr 1fr}
+#qa-control{flex-wrap:wrap}
+#gameQA .q-readings{display:grid;grid-template-columns:repeat(8,1fr);gap:6px;margin:16px 0}
+#gameQA .q-readings div{background:var(--field);padding:12px;border-radius:12px;border:1px solid var(--line)}
+#gameQA .q-readings strong{display:block;font:600 21px/1.6 Consolas,monospace}
+#qa-phase{color:var(--q)}
+#gameQA .q-chart svg{display:block;color:var(--q);width:100%;height:106px;margin:8px 0}
+#qa-strip{background:var(--color-app);border-radius:12px;padding:11px 13px;margin:10px 0;font-variant-numeric:tabular-nums}
+#gameQA #qa-strip .q-row{gap:6px}
+#gameQA #qa-strip :is(select,button){font-size:12px;padding:5px 9px}
+#gameQA #qa-strip .q-metric-choice{display:flex;gap:6px;margin:0;align-items:center;font-size:12px}
+#qa-value{color:var(--q);overflow-wrap:anywhere}
+#gameQA #qa-draft{font-size:12px;margin:8px 0}
+#gameQA #qa-draft button{font-size:12px;padding:4px 8px}
+#gameQA #qa-draft[data-conflict=true] strong{color:light-dark(#8a4514,#ffb975)}
+#gameQA #qa-conflicts{white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto}
+#gameQA #qa-strip .q-chart svg{cursor:crosshair;height:74px;margin:8px 0 3px}
+#gameQA #qa-strip input[type=range]{width:100%;padding:0;margin:4px 0;accent-color:var(--q)}
+#qa-reading{display:block;margin:3px 0 8px}
+#qa-near-log:not(:empty){display:block;margin-top:8px;border-left:3px solid var(--q);overflow-wrap:anywhere;padding-left:8px}
+#qa-loglist{display:grid;gap:5px;max-height:196px;overflow:auto}
+#gameQA #qa-loglist button{white-space:pre-wrap;overflow-wrap:anywhere;text-align:left}
+#gameQA #qa-loglist button.q-near{border-left:3px solid var(--q)}
+#qa-loglist small{display:block}
+#gameQA #qa-player:not(:has(video,img)){padding:14px;text-align:center;align-content:center;gap:12px}
+#gameQA #qa-player button{color:var(--q);white-space:normal}
+#gameQA .q-empty{padding:32px 4px;text-align:center}
+#gameQA .q-roles{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:6px}
+#gameQA .q-roles button{display:flex;align-items:center;gap:5px;text-align:left;font-size:13px;padding:6px;border-color:transparent;background:var(--color-app)}
+#gameQA .q-roles button:hover{border-color:var(--q)}
+#gameQA .q-roles img{width:39px;height:39px;object-fit:contain}
+#gameQA .q-roles small{display:block}
+#gameQA :is(#qa-metric,#qa-filter){max-width:145px}
+#qa-markbox,#qa-list,#qa-files{margin:14px 0}
+#qa-list{max-height:500px;overflow:auto}
+#gameQA #qa-query{margin-top:14px}
+#gameQA #qa-find{width:100%;margin-bottom:8px}
+#gameQA #qa-query button{font-size:12px;padding:4px 9px}
+#gameQA :is(#qa-list,.q-history) button{display:grid;gap:5px;text-align:left;width:100%;padding:14px;margin-bottom:8px;white-space:normal;overflow-wrap:anywhere}
+#qa-player{aspect-ratio:16/9;background:#112634;display:grid;place-items:center;color:#b8cccc;border-radius:10px;overflow:hidden}
+#qa-player :is(img,video){display:block;width:100%;height:100%;min-height:0;object-fit:contain}
+#gameQA #qa-steps-video{gap:6px;margin-top:8px;font-variant-numeric:tabular-nums}
+#gameQA #qa-steps-video button{font-size:12px;padding:5px 9px}
+#gameQA #qa-steps-video small{flex-basis:115px;text-align:right}
+#gameQA #qa-held small{font-variant-numeric:tabular-nums}
+#gameQA .q-input{padding:9px 10px;border-radius:9px;background:var(--color-app)}
+#gameQA .q-input input{accent-color:var(--q)}
+#gameQA .q-input small{display:block}
+#gameQA .q-input details{padding:5px 0 0;border:0;margin:0}
+#gameQA .q-input summary{font-size:12px}
+#qa-held:not(:empty){display:flex;align-items:center;gap:7px;min-height:40px;flex-wrap:wrap;padding:8px 0}
+#qa-held kbd{color:var(--q);font-size:14px}
+#qa-actions{display:grid;gap:5px;margin-top:10px;max-height:140px;overflow:auto;position:relative}
+#qa-actions button{display:grid;grid-template-columns:1fr 1fr 1fr;align-items:center;gap:10px;font-size:13px;padding:5px;text-align:center}
+#gameQA .q-input label{margin:0}
+#gameQA .q-stats{font-size:12px;color:var(--mut);display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:12px}
+@media(max-width:910px){
+  #gameQA .q-readings{grid-template-columns:repeat(4,1fr)}
+  #gameQA .q-board{grid-template-columns:1fr}
+  #gameQA .q-setup{gap:15px}
+}
+@media(max-width:760px){
+  #gameQA .q-setup{margin:0;grid-template-columns:minmax(0,1fr)}
+  #gameQA .q-row.q-wrap>.q-fill{min-width:130px}
+  #gameQA .q-setup,#gameQA .q-history{grid-template-columns:1fr}
+  #gameQA .q-intro{padding:0}
+  #gameQA .q-intro h2{font-size:24px}
+  #gameQA .q-intro br,#gameQA .q-brand small{display:none}
+  #gameQA header,#qa-body{padding:12px}
+  #gameQA header,#gameQA nav{gap:2px;flex-wrap:wrap}
+  #gameQA .q-row{flex-wrap:wrap}
+  #gameQA .q-readings{grid-template-columns:repeat(2,1fr)}
+  #gameQA .q-box{padding:12px}
+}
+@media(max-width:480px){
+  #gameQA header{padding:8px}
+  #gameQA header button{padding:6px;font-size:13px}
+  #gameQA .q-brand strong{font-size:14px}
+  #gameQA .q-setup,#gameQA .q-history,#gameQA .q-board{grid-template-columns:minmax(0,1fr)}
+  #gameQA .q-readings div{padding:8px}
+  #gameQA .q-pair{gap:6px}
+  #gameQA select{padding-inline:5px}
+  #gameQA .q-roles{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #gameQA .q-roles button{white-space:normal;padding:4px;font-size:12px}
+  #gameQA .q-roles img{width:31px}
+  #gameQA .q-intro h2{font-size:21px}
+}

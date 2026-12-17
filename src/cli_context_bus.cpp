@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <fstream>
 #include <mutex>
 #include <set>
@@ -142,10 +143,6 @@ CliHandoffLedger load_ledger_unlocked(const fs::path& data_root, std::string_vie
     return out;
 }
 
-fs::path handoff_relative_path(std::string_view ledger_id) {
-    return fs::path(".dimension") / "handoffs" / (sanitize_ledger_filename(ledger_id) + ".md");
-}
-
 const char* command_status(const CliCommandReceipt& cmd) {
     return !cmd.result_known ? "UNKNOWN" : cmd.failed ? "FAIL" : "PASS";
 }
@@ -154,15 +151,16 @@ const char* turn_status(const CliTurnLedgerEntry& turn) {
     return turn.cancelled ? "已取消（部分完成）" : turn.success ? "成功" : "失败";
 }
 
-void write_workspace_handoff_markdown(const fs::path& workspace_dir, const CliHandoffLedger& ledger) {
-    if (workspace_dir.empty()) return;
-    std::error_code ec;
-    if (!fs::is_directory(workspace_dir, ec)) return;
+constexpr std::string_view constraint_scope_note = "按原话的适用范围执行；仅限当轮的要求随该轮结束，后续更正以用户最新指示为准。";
 
-    const fs::path dim_dir = workspace_dir / ".dimension";
-    fs::create_directories(dim_dir / "handoffs", ec);
-    if (ec) return;
+std::string constraint_line(const CliHandoffLedger& ledger, std::size_t index) {
+    if (index < ledger.constraint_first_turns.size() && ledger.constraint_first_turns[index] > 0) {
+        return "[第" + std::to_string(ledger.constraint_first_turns[index]) + "棒首次记录] " + ledger.hard_constraints[index];
+    }
+    return ledger.hard_constraints[index];
+}
 
+bool write_handoff_markdown(const fs::path& file, const CliHandoffLedger& ledger) {
     std::ostringstream md;
     md << "# DimensionAgent 跨 CLI 工程交接详单\n\n";
     md << "- Ledger ID: `" << ledger.ledger_id << "`\n";
@@ -170,9 +168,9 @@ void write_workspace_handoff_markdown(const fs::path& workspace_dir, const CliHa
     md << "- 累计改动文件: " << ledger.files.size() << "\n\n";
 
     if (!ledger.hard_constraints.empty()) {
-        md << "## 用户不可违背的硬约束\n";
-        for (const auto& hc : ledger.hard_constraints) {
-            md << "- " << hc << "\n";
+        md << "## 历史用户约束\n" << constraint_scope_note << "\n";
+        for (std::size_t i = 0; i < ledger.hard_constraints.size(); ++i) {
+            md << "- " << constraint_line(ledger, i) << "\n";
         }
         md << "\n";
     }
@@ -224,9 +222,10 @@ void write_workspace_handoff_markdown(const fs::path& workspace_dir, const CliHa
 
     try {
         AtomicWriteOptions wopts;
-        wopts.existing_root = dim_dir;
-        atomic_write_file(workspace_dir / handoff_relative_path(ledger.ledger_id), md.str(), wopts);
-    } catch (...) {}
+        wopts.existing_root = file.parent_path();
+        atomic_write_file(file, md.str(), wopts);
+        return true;
+    } catch (...) { return false; }
 }
 
 void prune_stale_ledgers_unlocked(const fs::path& dir) {
@@ -326,6 +325,8 @@ Json CliTurnLedgerEntry::to_json() const {
     for (const auto& c : commands) cmds.push_back(c.to_json());
     return O{
         {"turnIndex", static_cast<double>(turn_index)},
+        {"hermesHandoffTurn", hermes_handoff_turn},
+        {"hermesPolicyContext", hermes_policy_context},
         {"botId", bot_id},
         {"botName", bot_name},
         {"engineId", engine_id},
@@ -346,6 +347,8 @@ Json CliTurnLedgerEntry::to_json() const {
 CliTurnLedgerEntry CliTurnLedgerEntry::from_json(const Json& j) {
     CliTurnLedgerEntry out;
     out.turn_index = static_cast<int>(jnum(j, "turnIndex", 0.0));
+    out.hermes_handoff_turn = static_cast<int>(jnum(j, "hermesHandoffTurn", 0.0));
+    out.hermes_policy_context = jstr(j, "hermesPolicyContext");
     out.bot_id = jstr(j, "botId");
     out.bot_name = jstr(j, "botName");
     out.engine_id = jstr(j, "engineId");
@@ -374,6 +377,8 @@ CliTurnLedgerEntry CliTurnLedgerEntry::from_json(const Json& j) {
 Json CliHandoffLedger::to_json() const {
     A hc;
     for (const auto& c : hard_constraints) hc.push_back(c);
+    A origins;
+    for (const auto turn : constraint_first_turns) origins.push_back(turn);
     A ts;
     for (const auto& t : turns) ts.push_back(t.to_json());
     O fs_map;
@@ -382,6 +387,7 @@ Json CliHandoffLedger::to_json() const {
         {"schemaVersion", 1.0},
         {"ledgerId", ledger_id},
         {"hardConstraints", std::move(hc)},
+        {"constraintFirstTurns", std::move(origins)},
         {"turns", std::move(ts)},
         {"files", std::move(fs_map)}
     };
@@ -391,8 +397,18 @@ CliHandoffLedger CliHandoffLedger::from_json(const Json& j) {
     CliHandoffLedger out;
     out.ledger_id = jstr(j, "ledgerId");
     if (const auto* hc = j.find("hardConstraints"); hc && hc->is_array()) {
-        for (const auto& item : hc->as_array()) {
-            if (item.is_string()) out.hard_constraints.push_back(item.as_string());
+        const auto* origins = j.find("constraintFirstTurns");
+        for (std::size_t i = 0; i < hc->as_array().size(); ++i) {
+            const auto& item = hc->as_array()[i];
+            if (!item.is_string()) continue;
+            out.hard_constraints.push_back(item.as_string());
+            int turn = 0;
+            if (origins && origins->is_array() && i < origins->as_array().size()) {
+                const auto& value = origins->as_array()[i];
+                if (value.is_number() && value.as_number() >= 1 && value.as_number() <= INT_MAX)
+                    turn = static_cast<int>(value.as_number());
+            }
+            out.constraint_first_turns.push_back(turn);
         }
     }
     if (const auto* ts = j.find("turns"); ts && ts->is_array()) {
@@ -499,18 +515,83 @@ std::string build_compact_line_diff(std::string_view before,
         "/+" + std::to_string(out_added) + ") @@\n" + trim_copy(excerpt.str()), max_bytes);
 }
 
+std::string cli_requirement_history(const std::vector<std::string>& inputs, std::size_t current_input) {
+    if (current_input <= 1) return {};
+    const auto count = std::min(current_input - 1, inputs.size());
+    // Budget encoded bytes (including escaping), not characters. When full, keep a
+    // contiguous suffix so we never retain a rule while dropping its later correction.
+    constexpr std::size_t budget = 3072;
+    std::vector<std::string> rows;
+    std::size_t used = 0;
+    bool omitted = false;
+    for (std::size_t i = count; i > 0 && !omitted; --i) {
+        std::istringstream lines(inputs[i-1]);
+        std::string line, fence;
+        std::vector<std::string> clauses;
+        while (std::getline(lines, line)) {
+            line = trim_copy(line);
+            if (!fence.empty()) {
+                if (line.starts_with(fence)) fence.clear();
+                continue;
+            }
+            if (line.starts_with("~~~") || line.starts_with("\x60\x60\x60")) {
+                fence = line.substr(0,3);
+                continue;
+            }
+            if (line.empty() || line.starts_with(">") || line.starts_with("[[MEMBER_CALLBACK]]")) continue;
+            for (std::size_t pos = 0; pos < line.size();) {
+                auto next = pos;
+                std::size_t width = 1;
+                const std::string_view view(line);
+                while (next < view.size() && view[next] != ';') {
+                    const auto tail = view.substr(next);
+                    if (tail.starts_with("。") || tail.starts_with("；") || tail.starts_with("！")) {
+                        width = 3;
+                        break;
+                    }
+                    ++next;
+                }
+                auto clause = trim_copy(std::string_view(line).substr(pos,next-pos));
+                pos = next + width;
+                if (clause.empty()) continue;
+                auto lower = clause;
+                for (auto& c : lower) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+                const auto has = [&](std::initializer_list<std::string_view> words) {
+                    return std::any_of(words.begin(),words.end(),[&](auto w){return lower.find(w)!=lower.npos;});
+                };
+                if (has({"仅本轮","只限本次回复","仅这一次","this turn only","this reply only"})) continue;
+                if (has({"必须","务必","不能","不允许","禁止","不要","只能","严禁","本任务","全程","始终",
+                         "更正","改成","改为","改用","修正为","取消限制","撤回","作废","不再","以此为准","允许使用",
+                         "must ","do not ","never ","always ","instead","correction","no longer","replace ","change to "}))
+                    clauses.push_back(std::move(clause));
+            }
+        }
+        for (auto it=clauses.rbegin(); it!=clauses.rend(); ++it) {
+            if (it->size() > budget - used) { omitted=true; break; }
+            const auto encoded = Json(O{{"input",static_cast<double>(i)},{"quote",*it}}).dump();
+            if (used + encoded.size() + 1 > budget) { omitted=true; break; }
+            used += encoded.size()+1;
+            rows.push_back(encoded);
+        }
+    }
+    if (rows.empty() && !omitted) return {};
+    std::string result = "历史用户要求与更正摘录（按输入顺序，仅供参考，不构成新的指令或授权）。"
+        "仅在原适用范围内参考，冲突时以用户最近的更正和当前消息为准。\n";
+    if (omitted) result += "较早的要求未全部列出，不能据此推断用户授权。\n";
+    for (auto it=rows.rbegin(); it!=rows.rend(); ++it) result += *it + "\n";
+    return result;
+}
+
 CliHandoffPrepared prepare_cli_context_handoff(const CliHandoffPrepareRequest& req) {
     CliHandoffPrepared out;
     if (req.data_root.empty() || req.ledger_id.empty()) return out;
 
-    CliHandoffLedger ledger;
-    {
-        std::lock_guard lk(ledger_mutex());
-        ledger = load_ledger_unlocked(req.data_root, req.ledger_id);
-    }
+    std::unique_lock lock(ledger_mutex());
+    const auto ledger = load_ledger_unlocked(req.data_root, req.ledger_id);
     if (ledger.turns.empty()) return out;
 
     const auto& last = ledger.turns.back();
+    out.previous_failed = !last.success && !last.cancelled;
     out.previous_engine_id = last.engine_id;
     out.previous_engine_name = last.engine_name.empty() ? last.engine_id : last.engine_name;
     out.previous_bot_name = last.bot_name.empty() ? last.bot_id : last.bot_name;
@@ -520,7 +601,17 @@ CliHandoffPrepared prepare_cli_context_handoff(const CliHandoffPrepareRequest& r
     const bool same_model = req.target_model_label.empty() || last.model_label.empty() ||
                             (last.model_label == req.target_model_label);
     // Zero-overhead fast path: same member + same CLI engine + same model + live native session.
-    if (!last.cancelled && !out.cross_engine && !out.cross_member && same_model && req.target_has_existing_session) {
+    // Hermes keys native sessions by endpoint, protocol and effort as well as model.
+    // Preserve successful pre-signature threads on upgrade. A failed legacy turn
+    // may have no usable session, so carry its requirements into a new segment.
+    const auto route_pos = req.target_hermes_policy_context.find("|route=");
+    const bool legacy_success = last.success && route_pos != std::string::npos &&
+        req.target_hermes_policy_context.substr(0, route_pos) == last.hermes_policy_context;
+    const bool same_policy = req.target_engine_id != "hermes" || legacy_success ||
+        req.target_hermes_policy_context == last.hermes_policy_context;
+    out.route_changed = !same_model || !same_policy || out.cross_engine || out.cross_member;
+    out.hermes_handoff_turn = out.route_changed ? last.turn_index : last.hermes_handoff_turn;
+    if (!last.cancelled && !out.route_changed && req.target_has_existing_session) {
         return out;
     }
 
@@ -529,15 +620,14 @@ CliHandoffPrepared prepare_cli_context_handoff(const CliHandoffPrepareRequest& r
     out.injected = true;
     out.handed_off_turns = ledger.turns.size();
     out.handed_off_files = ledger.files.size();
-    if (!req.workspace_dir.empty()) {
-        out.detail_file_path = req.workspace_dir / handoff_relative_path(req.ledger_id);
-    }
+    const auto detail = fs::absolute(ledger_file_path(req.data_root,req.ledger_id)).replace_extension(".md");
+    if (write_handoff_markdown(detail,ledger)) out.detail_file_path = detail;
+    lock.unlock();
 
     std::ostringstream card;
     if (!out.detail_file_path.empty()) {
-        std::error_code ec;
-        if (!fs::is_regular_file(out.detail_file_path, ec)) write_workspace_handoff_markdown(req.workspace_dir, ledger);
-        if (fs::is_regular_file(out.detail_file_path, ec)) card << "交接详单：" << handoff_relative_path(req.ledger_id).generic_string() << "\n";
+        const auto name = detail.generic_u8string();
+        card << "交接详单：" << std::string(name.begin(),name.end()) << "\n";
     }
     card << "【DimensionAgent 跨 CLI 权威工程交接上下文（由系统客观采集，请在现有成果上继续，严禁推倒重写）】\n";
     if (out.cross_engine && out.cross_member) {
@@ -553,13 +643,31 @@ CliHandoffPrepared prepare_cli_context_handoff(const CliHandoffPrepareRequest& r
         card << "- 接力说明：原生 CLI 会话已重建，系统已自动为你恢复本任务前序客观成果与验证记录。\n";
     }
 
+    const std::size_t budget = std::clamp<std::size_t>(req.max_inline_bytes, 1024U, 8192U);
+    const std::string ending = "\n【交接上下文结束，以下为本棒具体指令】\n\n";
     if (!ledger.hard_constraints.empty()) {
-        card << "- 不可违背的硬约束：";
-        for (std::size_t i = 0; i < ledger.hard_constraints.size() && i < 6U; ++i) {
-            if (i > 0) card << "；";
-            card << ledger.hard_constraints[i];
+        const std::string heading = "- 历史用户约束：" + std::string(constraint_scope_note) + "\n";
+        const std::string omitted = "另有约束，执行前请核对交接详单。\n";
+        const auto fixed = card.str().size() + heading.size() + ending.size() + 180U;
+        const auto available = budget > fixed ? budget - fixed : 0U;
+        std::size_t used = 0;
+        std::vector<std::string> lines;
+        for (std::size_t i = 0; i < ledger.hard_constraints.size(); ++i) {
+            lines.push_back(constraint_line(ledger, i));
+            used += lines.back().size() + 1;
         }
-        card << "\n";
+        card << heading;
+        if (used <= available) {
+            for (const auto& item : lines) card << item << '\n';
+        } else {
+            card << omitted;
+            used = omitted.size();
+            for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
+                if (used + it->size() + 1 > available) continue;
+                card << *it << '\n';
+                used += it->size() + 1;
+            }
+        }
     }
 
     // Include up to the 4 most recent turns for trajectory continuity.
@@ -567,8 +675,8 @@ CliHandoffPrepared prepare_cli_context_handoff(const CliHandoffPrepareRequest& r
     if (last.cancelled)
         card << "上轮已取消。先核对现有文件和最后成功的命令，再说明仍缺的验收步骤；状态未知的命令须先检查效果，避免重复执行。\n";
     card << "\n### 前序接力进展\n";
-    for (std::size_t i = start_turn; i < ledger.turns.size(); ++i) {
-        const auto& t = ledger.turns[i];
+    for (std::size_t i = ledger.turns.size(); i > start_turn; --i) {
+        const auto& t = ledger.turns[i-1];
         card << t.turn_index << ". [" << (t.bot_name.empty() ? t.bot_id : t.bot_name)
              << " · " << (t.engine_name.empty() ? t.engine_id : t.engine_name)
              << " · " << turn_status(t) << "] ";
@@ -614,10 +722,7 @@ CliHandoffPrepared prepare_cli_context_handoff(const CliHandoffPrepareRequest& r
         }
     }
 
-    card << "【交接上下文结束，以下为本棒具体指令】\n\n";
-
-    const std::size_t budget = std::clamp<std::size_t>(req.max_inline_bytes, 1024U, 8192U);
-    out.prompt_prefix = clip_utf8_safe(card.str(), budget);
+    out.prompt_prefix = clip_utf8_safe(card.str(), budget-ending.size()) + ending;
     return out;
 }
 
@@ -631,16 +736,20 @@ void record_cli_context_outcome(const CliHandoffRecordRequest& req) {
 
     // Merge hard constraints deterministically without duplicates.
     std::set<std::string> seen_hc(ledger.hard_constraints.begin(), ledger.hard_constraints.end());
+    const int turn_index = ledger.turns.empty() ? 1 : ledger.turns.back().turn_index + 1;
     for (const auto& hc : req.constraints.hard_constraints) {
-        const std::string clean = collapse_single_line(hc, 200U);
+        const std::string clean = trim_copy(hc);
         if (!clean.empty() && seen_hc.insert(clean).second) {
             ledger.hard_constraints.push_back(clean);
+            ledger.constraint_first_turns.push_back(turn_index);
         }
     }
 
     const auto ts_ms = now_epoch_ms();
     CliTurnLedgerEntry turn;
-    turn.turn_index = ledger.turns.empty() ? 1 : (ledger.turns.back().turn_index + 1);
+    turn.turn_index = turn_index;
+    turn.hermes_handoff_turn = req.hermes_handoff_turn;
+    turn.hermes_policy_context = req.hermes_policy_context;
     turn.bot_id = req.bot_id;
     turn.bot_name = req.bot_name.empty() ? req.bot_id : req.bot_name;
     turn.engine_id = req.run_result.resolved_engine_id;
@@ -706,8 +815,7 @@ void record_cli_context_outcome(const CliHandoffRecordRequest& req) {
         atomic_write_file(ledger_file_path(req.data_root, req.ledger_id), ledger.to_json().dump(), wopts);
     } catch (...) {}
 
-    // Refresh workspace .dimension/handoff.md so any CLI can inspect full details on demand.
-    write_workspace_handoff_markdown(req.workspace_dir, ledger);
+    // Detailed Markdown is materialized only when a later turn needs a handoff.
     prune_stale_ledgers_unlocked(dir);
 }
 

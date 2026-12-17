@@ -169,18 +169,21 @@ struct PreviewService::Impl {
                     "Object.defineProperty(window,'localStorage',{get:()=>ls,configurable:true});"
                     "Object.defineProperty(window,'sessionStorage',{get:()=>ss,configurable:true});"
                     "}})();</script>";
+#include "preview_diagnostics.inc"
+                std::string bootstrap(kShim);
+                if (request.target.ends_with("?shim=1&inspect=1")) bootstrap.append(inspect_script);
                 std::string low=response.body.substr(0,std::min<std::size_t>(response.body.size(),1024));
                 for(char& c:low)if(c>='A'&&c<='Z')c=static_cast<char>(c-'A'+'a');
                 auto ins=low.find("<head");
                 if(ins!=std::string::npos){
                     const auto gt=low.find('>',ins);
-                    if(gt!=std::string::npos)response.body.insert(gt+1,kShim);
-                    else response.body.insert(0,kShim);
+                    if(gt!=std::string::npos)response.body.insert(gt+1,bootstrap);
+                    else response.body.insert(0,bootstrap);
                 }else if(const auto dt=low.find("<!doctype");dt!=std::string::npos){
                     const auto gt=low.find('>',dt);
-                    response.body.insert(gt!=std::string::npos?gt+1:0,kShim);
+                    response.body.insert(gt!=std::string::npos?gt+1:0,bootstrap);
                 }else{
-                    response.body.insert(0,kShim);
+                    response.body.insert(0,bootstrap);
                 }
             }
             const auto scope=origin()+"/v/"+key+"/";

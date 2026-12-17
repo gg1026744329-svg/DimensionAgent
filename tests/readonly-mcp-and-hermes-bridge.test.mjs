@@ -403,11 +403,198 @@ async function main() {
     try {
       const names2 = (await client2.listTools()).tools.map(t => t.name);
       assert.deepEqual(names2, ['work_project_checks']);
+      assert.match(client2.getInstructions(), /work_project_checks/);
+      assert.doesNotMatch(client2.getInstructions(), /work_harness_|work_checkpoint|work_find_tools/);
       const nodeDisc = JSON.parse((await client2.callTool({ name: 'work_project_checks', arguments: {} })).content[0].text);
       assert(nodeDisc.checks.some(c => c.id === 'node-test'), JSON.stringify(nodeDisc));
       const nodeRun = await client2.callTool({ name: 'work_project_checks', arguments: { id: 'node-test' } });
       assert.equal(nodeRun.isError, false);
       assert.equal(JSON.parse(nodeRun.content[0].text).passed, true);
+      const nested = path.join(nodeProj, 'packages', 'web');
+      await mkdir(nested, {recursive:true});
+      const checkPackage = args => client2.callTool({name:'work_project_checks',arguments:args});
+      await writeFile(path.join(nested, 'realtime.mjs'), `
+        import {createInterface} from 'node:readline';
+        for await (const line of createInterface({input:process.stdin,crlfDelay:Infinity})) {
+          process.stdout.write(line.toUpperCase() + '\\n');
+        }
+      `);
+      await writeFile(path.join(nested, 'buffered.mjs'), `
+        let input = '';
+        for await (const chunk of process.stdin) input += chunk;
+        process.stdout.write(input.toUpperCase());
+      `);
+      const stdio = {
+        script:'realtime.mjs', steps:[{input:'雪',expectStdout:''},{input:'🐭\r\n',expectStdout:'雪🐭\n'}],
+        finalInput:'tail', finalStdout:'TAIL\n',
+      };
+      const runStdio = (plan, timeoutSeconds=4) => checkPackage({id:'stdio',directory:'packages/web',stdio:plan,timeoutSeconds});
+      const live = await runStdio(stdio);
+      assert.equal(live.isError, false);
+      const liveResult = JSON.parse(live.content[0].text);
+      assert.equal(liveResult.beforeEofChecks, 1);
+      assert.equal(liveResult.confirmedSteps, 2);
+      assert.equal(liveResult.stdout, '雪🐭\nTAIL\n');
+      assert.equal(liveResult.exitCode, 0);
+      const blocked = await runStdio({...stdio, script:'buffered.mjs'}, 1);
+      assert.equal(blocked.isError, true);
+      const blockedResult = JSON.parse(blocked.content[0].text);
+      assert.equal(blockedResult.status, 'timed_out');
+      assert.equal(blockedResult.phase, 'before_eof');
+      assert.equal(blockedResult.beforeEofChecks, 0);
+      const mismatch = await runStdio({...stdio, finalStdout:'wrong\n'});
+      assert.equal(mismatch.isError, true);
+      assert.equal(JSON.parse(mismatch.content[0].text).phase, 'after_eof');
+      assert.deepEqual(JSON.parse(mismatch.content[0].text).difference,
+        {stream:'stdout',line:2,column:1,prefix:'雪🐭\n',expected:'wrong\n',actual:'TAIL\n'});
+      assert.equal(liveResult.difference,undefined);
+      assert.equal(blockedResult.difference.actual,'');
+      const long='a'.repeat(4000);
+      const late=await runStdio({...stdio,steps:[{input:long+'🐭x\n',expectStdout:long.toUpperCase()+'🐭Y\n'}]});
+      const {difference,truncated}=JSON.parse(late.content[0].text);
+      assert(truncated);assert.equal(difference.column,4002);
+      assert.equal(difference.actual,'X\n');assert.equal(difference.expected,'Y\n');
+      assert.equal(Array.from(difference.prefix).length,32);
+      await writeFile(path.join(nested,'reject.mjs'),"for await(const chunk of process.stdin){} process.stderr.write('INVALID\\n');process.exitCode=2;");
+      const rejected={script:'reject.mjs',steps:[],finalInput:'{',finalStdout:'',expectedStderr:'INVALID\n',expectedExitCode:2};
+      const expected=await runStdio(rejected);
+      assert.equal(expected.isError,false,expected.content[0].text);
+      const receipt=JSON.parse(expected.content[0].text);
+      assert.equal(receipt.exitCode,2);
+      assert.equal(receipt.expectedExitCode,2);
+      assert.equal(receipt.passed,true);
+      for(const [overrides,status] of [[{expectedExitCode:undefined},'exit_failed'],[{expectedExitCode:1},'exit_failed'],
+        [{expectedStderr:''},'stderr_mismatch'],[{finalStdout:'unexpected'},'stdout_mismatch']]){
+        const bad=JSON.parse((await runStdio({...rejected,...overrides})).content[0].text);
+        assert.equal(bad.status,status);assert.equal(bad.passed,false);
+      }
+      for(const code of [-1,256,1.5,'2',null])assert.equal((await runStdio({...rejected,expectedExitCode:code})).isError,true);
+      const missingErr=await runStdio({...stdio,expectedStderr:'missing'});
+      assert.equal(JSON.parse(missingErr.content[0].text).difference.stream,'stderr');
+      assert.equal((await runStdio({...stdio, script:'../../tests/math.test.mjs'})).isError, true);
+      console.log('PASS staged CLI input distinguishes live output from output buffered until EOF');
+      const emptyPackage = JSON.parse((await checkPackage({directory:'packages/web'})).content[0].text);
+      assert.deepEqual(emptyPackage.checks, []);
+      assert.match(emptyPackage.guidance, /expected output/);
+      await writeFile(path.join(nested, 'smoke.test.mjs'), 'import assert from "node:assert/strict";assert.ok(process.cwd().endsWith("web"));');
+      const packageChecks = await checkPackage({directory:'packages/web'});
+      assert.equal(JSON.parse(packageChecks.content[0].text).checks[0].id, 'node-test');
+      assert.equal((await checkPackage({directory:'packages/web',id:'node-test'})).isError, false);
+      assert.equal((await checkPackage({directory:'..'})).isError, true);
+      assert.equal(JSON.parse((await checkPackage({directory:nodeProj.replaceAll('\\','/')})).content[0].text).directory,'.');
+      const absolutePlan=await checkPackage({id:'stdio',directory:nested,stdio});
+      assert.equal(absolutePlan.isError,false);
+      assert.equal(JSON.parse(absolutePlan.content[0].text).directory,path.relative(nodeProj,nested));
+      for(const directory of [path.dirname(nodeProj),nodeProj+'-outside','C:relative','//network/share']){
+        const rejected=await checkPackage({directory});
+        assert.equal(rejected.isError,true);assert.match(rejected.content[0].text,/directory/);
+      }
+      const slow = path.join(nested, 'slow.test.mjs');
+      await writeFile(slow, 'await new Promise(resolve => setTimeout(resolve, 5000));');
+      const limited = await checkPackage({directory:'packages/web', id:'node-test', timeoutSeconds:1});
+      assert.equal(limited.isError, true);
+      const expired = JSON.parse(limited.content[0].text);
+      assert.equal(expired.stopReason, 'timed_out');
+      assert.equal(expired.passed, false);
+      assert.match(expired.failureSummary, /1 秒/);
+      assert.equal((await checkPackage({id:'node-test', timeoutSeconds:0})).isError, true);
+      const {checkProject} = await import('../runtime/hermes-project-checks.mjs');
+      const controller = new AbortController();
+      const pendingCheck = checkProject(nested, 'node-test', controller.signal);
+      const abortTimer = setTimeout(() => controller.abort(), 200);
+      try {
+        const interrupted = await pendingCheck;
+        assert.equal(interrupted.stopReason, 'cancelled');
+        assert.equal(interrupted.passed, false);
+        assert.match(interrupted.failureSummary, /已取消/);
+      } finally { clearTimeout(abortTimer); }
+      // Force an absent executable in this test process while leaving the MCP host untouched.
+      await writeFile(path.join(nested, 'go.mod'), 'module example.test/check\n');
+      const savedPath = process.env.PATH;
+      try {
+        process.env.PATH = nested;
+        const missingTool = await checkProject(nested, 'go-test');
+        assert.equal(missingTool.status, 'not_started');
+        assert.equal(missingTool.passed, false);
+        assert.equal(missingTool.exitCode, null);
+        assert.equal(missingTool.errorCode, 'ENOENT');
+      } finally {
+        if (savedPath === undefined) delete process.env.PATH;
+        else process.env.PATH = savedPath;
+      }
+      await writeFile(path.join(nested, 'forth_test.py'), 'import unittest\nclass Forth(unittest.TestCase):\n    def test_negative(self): self.fail("negative integer regression")\n');
+      const pythonCheck = JSON.parse((await checkPackage({directory:'packages/web'})).content[0].text).checks;
+      assert(pythonCheck.some(check => check.id === 'unittest'));
+      const failedPython = await checkPackage({directory:'packages/web', id:'unittest'});
+      assert.equal(failedPython.isError, true);
+      assert.match(JSON.parse(failedPython.content[0].text).failureSummary, /negative integer regression/);
+      await writeFile(path.join(nested, 'test_refund.py'), 'def test_refund():\n    assert 8 - 3 == 5\n');
+      const mixedChecks = JSON.parse((await checkPackage({directory:'packages/web'})).content[0].text).checks;
+      assert(mixedChecks.some(check => check.id === 'pytest'));
+      assert(!mixedChecks.some(check => check.id === 'unittest'));
+      const refundDir = path.join(nodeProj, 'tests', 'billing', 'refunds');
+      await mkdir(refundDir, {recursive:true});
+      const nestedTest = path.join(refundDir, 'test_balance.py');
+      await writeFile(path.join(nodeProj, 'tests', 'test_smoke.py'), 'import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): pass\n');
+      await writeFile(nestedTest, 'import unittest\nclass T(unittest.TestCase):\n    def test_balance(self): self.fail("refund balance")\n');
+      const nestedFailure = JSON.parse((await checkPackage({id:'unittest'})).content[0].text);
+      assert.equal(nestedFailure.passed, false);
+      assert.match(nestedFailure.failureSummary, /refund balance/);
+      assert(nestedFailure.includes.includes(nestedFailure.failedGroup));
+      await writeFile(nestedTest, 'import unittest\nclass T(unittest.TestCase):\n    def test_balance(self): pass\n');
+      const allPython = JSON.parse((await checkPackage({id:'unittest'})).content[0].text);
+      assert.equal(allPython.passed, true);
+      assert.equal(allPython.completed.length, 2);
+      const jsPackage = path.join(nodeProj, 'packages', 'jest-app');
+      await mkdir(jsPackage, {recursive:true});
+      await writeFile(path.join(jsPackage, 'package.json'), '{"devDependencies":{"jest":"29.7.0"}}');
+      const jestArgs = {directory:'packages/jest-app', id:'jest'};
+      await writeFile(path.join(jsPackage, 'native.test.mjs'), 'import test from "node:test";test("native",()=>{});');
+      await writeFile(path.join(jsPackage, 'sum+[1].spec.js'), 'require("node:test")("sum",()=>{});');
+      const mixedJs = JSON.parse((await checkPackage({directory:'packages/jest-app'})).content[0].text);
+      assert(mixedJs.checks.some(check => check.id === 'node-test'));
+      const uninstalled = JSON.parse((await checkPackage(jestArgs)).content[0].text);
+      assert.equal(uninstalled.status, 'not_started');
+      assert.equal(uninstalled.errorCode, 'missing_test_dependency');
+      await mkdir(path.join(nodeProj,'node_modules','jest','bin'), {recursive:true});
+      await writeFile(path.join(nodeProj,'node_modules','jest','bin','jest.js'), `
+        const path = require('node:path');
+        const filter = new RegExp(process.argv.at(-1));
+        if (!filter.test(path.resolve('jest.test.js')) ||
+            filter.test(path.resolve('sum+[1].spec.js')) ||
+            filter.test(path.resolve('native.test.mjs'))) process.exitCode = 1;
+      `);
+      const nativeJs = JSON.parse((await checkPackage({...jestArgs, id:'node-test'})).content[0].text);
+      assert.equal(nativeJs.passed, true);
+      assert.match(nativeJs.output, /(?:tests 2|2 tests)/);
+      const hoisted = JSON.parse((await checkPackage(jestArgs)).content[0].text);
+      assert.equal(hoisted.passed, true);
+      assert(hoisted.args.includes('--ci'));
+      const jestEntry = path.join(nodeProj,'node_modules','jest','bin','jest.js');
+      for (const [summary, expected] of [
+        ['No tests found, exiting with code 0', 'empty_suite'],
+        ['Tests:       1 skipped, 1 todo, 2 total', 'empty_suite'],
+        ['Tests:       1 skipped, 1 passed, 2 total', 'passed'],
+      ]) {
+        await writeFile(jestEntry, 'console.log(' + JSON.stringify(summary) + ');');
+        const result = JSON.parse((await checkPackage(jestArgs)).content[0].text);
+        assert.equal(result.status, expected, summary);
+      }
+      await writeFile(path.join(jsPackage, 'package.json'), '{"scripts":{"test":"node --test"},"devDependencies":{"jest":"29.7.0"}}');
+      const declared = JSON.parse((await checkPackage({directory:'packages/jest-app'})).content[0].text);
+      assert(declared.checks.some(check => check.id === 'test'));
+      assert(!declared.checks.some(check => check.id === 'jest'));
+      // A failure beyond the first 32 files must reach the model.
+      for (let index = 0; index < 32; index++) {
+        await writeFile(path.join(nodeProj, 'tests', `case-${index}.test.mjs`), '');
+      }
+      await writeFile(path.join(refundDir, 'zz-last.test.mjs'), 'process.stderr.write("Error: late test failed\\n" + "ordinary build output\\n".repeat(1800));process.exitCode=1;');
+      const completeRun = await client2.callTool({ name: 'work_project_checks', arguments: { id: 'node-test' } });
+      assert.equal(completeRun.isError, true);
+      const lateFailure = JSON.parse(completeRun.content[0].text);
+      assert.equal(lateFailure.passed, false);
+      assert.equal(lateFailure.truncated, true);
+      assert.match(lateFailure.failureSummary, /late test failed/);
       const denied = await client2.callTool({ name: 'work_harness_arsenal', arguments: {} });
       assert.equal(denied.isError, true);
       console.log('PASS Node --test discovery & allowCrossHarness=false boundary');

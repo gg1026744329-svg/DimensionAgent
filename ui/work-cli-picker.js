@@ -1,4 +1,4 @@
-import { apiEffortLevels, arrangeModels, effortLevels, modelChoice } from './model-catalog-view.js';
+import { apiEffortLevels, arrangeModels, effortLevels, modelChoice, workEngineModelConfig } from './model-catalog-view.js';
 import { cliOptions } from './cli-engine-catalog.js';
 
 // Dual-Pane Split Popover Picker for Work Execution Engines & Models (API + Native Subscription)
@@ -191,18 +191,8 @@ export function createWorkCliPicker(opts = {}) {
     return prettifyModelShort(lead?.model || '');
   };
 
-  const getEngineConfig = (settings, engineId) => {
-    const map = settings.cliEngineConfigs && typeof settings.cliEngineConfigs === 'object'
-      ? settings.cliEngineConfigs
-      : {};
-    const specific = map[engineId] && typeof map[engineId] === 'object' ? map[engineId] : {};
-    return {
-      modelSource: specific.modelSource || (engineId === settings.cliEngine ? (settings.cliModelSource || 'work') : 'work'),
-      providerId: specific.providerId || '',
-      model: specific.model || '',
-      reasoningEffort: specific.reasoningEffort || '',
-    };
-  };
+  const getEngineConfig = (settings, engineId) => workEngineModelConfig(settings, engineId,
+    engineId === 'auto' ? resolveAutoTarget(settings.harnesses) : engineId);
 
   const resolveAutoTarget = harnesses => {
     const installed = (harnesses || []).find(h => h.installed);
@@ -376,7 +366,7 @@ export function createWorkCliPicker(opts = {}) {
           row.click();
         }
       };
-      modelChoice(row, {id:modelId, scope, engine, levels:engine ? effortLevels(engine) : apiEffortLevels(modelId), effort:effortValue,
+      modelChoice(row, {id:modelId, scope, engine, levels:engine ? effortLevels(engine) : apiEffortLevels(modelId, true), effort:effortValue,
         selected:isSelected, favorite:isFav, apply:onSelect});
     }
     return row;

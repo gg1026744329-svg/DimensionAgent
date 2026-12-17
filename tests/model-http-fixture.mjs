@@ -68,13 +68,13 @@ const jsonReply = {
   error: null,
   choices: [{ index: 0, message: { role: 'assistant', content: 'JSON答复😀', reasoning_content: '非流式思考',
     tool_calls: [{ id: 'json_call', type: 'function', function: { name: 'search', arguments: '{"q":"猫"}' } }] },
-    finish_reason: 'tool_calls' }], usage: { prompt_tokens: 7, completion_tokens: 4 },
+    finish_reason: 'tool_calls' }], usage: { prompt_tokens: 7, completion_tokens: 4, completion_tokens_details:{reasoning_tokens:1.5} },
 };
 const responsesReply = { status: 'completed', error: null, output: [
   { type: 'reasoning', summary: [{ type: 'summary_text', text: '摘要🧠' }] },
   { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '响应🙂' }] },
   { type: 'function_call', id: 'item_2', call_id: 'response_call', name: 'search', arguments: '{"q":"猫"}' },
-], usage: { input_tokens: 8, output_tokens: 9 } };
+], usage: { input_tokens: 8, output_tokens: 9, output_tokens_details:{reasoning_tokens:5} } };
 
 function track(server) {
   server.on('connection', (socket) => {
@@ -136,6 +136,86 @@ const redirectServer = http.createServer((req, res) => {
 track(redirectServer);
 const redirectPort = await listen(redirectServer);
 
+function messagesFixture(body, scenario, count, res) {
+  assert.equal(body.stream,true);
+  assert.equal(body.max_tokens,4096);
+  assert.deepEqual(body.thinking,{type:'enabled'});
+  assert.deepEqual(body.tools.map(t=>[t.name,t.input_schema.type]),[['search','object']]);
+  const [user,first,result,update,assistant,tools]=body.messages;
+  assert.equal(user.content[0].text,'你好');
+  assert.deepEqual(first.content,[{type:'tool_use',name:'search',id:'history_call',input:{q:'old'}}]);
+  assert.deepEqual(result.content,[{type:'tool_result',tool_use_id:'history_call',content:[{type:'text',text:'historical result'}]}]);
+  const done=()=>{
+    res.writeHead(200,{'Content-Type':'application/json'});
+    res.end(JSON.stringify({type:'message',role:'assistant',content:[{type:'text',text:'done'}],
+      usage:{input_tokens:22,output_tokens:1},stop_reason:'end_turn'}));
+  };
+  if(scenario==='messages-pro'){
+    assert.equal(body.model,'deepseek-v4-pro');
+    assert.equal(body.system,'lead\n\nextra');
+    assert.equal(body.output_config.effort,'low');
+    assert.equal(user.content[1].source.media_type,'image/png');
+    assert.ok(user.content[1].source.data.startsWith('iVBOR'));
+    assert.equal(update,undefined);
+    return done();
+  }
+  assert.equal(body.model,'deepseek-flash');
+  assert.equal(body.system,'Test fixture only');
+  assert.equal(body.output_config.effort,'max');
+  if(scenario==='messages-repair'){
+    assert.equal(update.role,'assistant');
+    assert.equal(update.content[0].text,'original response');
+    assert.equal(assistant.role,'user');
+    assert.equal(assistant.content.at(-1).text,'missing evidence');
+    return done();
+  }
+  if(scenario==='messages-moved'){
+    assert.deepEqual(assistant.content.map(t=>t.type),['text','tool_use','tool_use']);
+    assert(!JSON.stringify(assistant).includes('sig-'));
+    return done();
+  }
+  if(scenario==='messages-round'){
+    assert.deepEqual(update,{role:'system',content:[{type:'text',text:'after user'}]});
+    if(count>1){
+      if(count===2){
+        assert.deepEqual(assistant.content.slice(0,3),[
+          {type:'thinking',thinking:'第一',signature:'sig-one'},{type:'text',text:'继续'},
+          {type:'thinking',thinking:'第二',signature:'sig-two'}]);
+      }else{
+        assert.equal(JSON.stringify(assistant).includes('sig-'),false);
+        assert(!assistant.content.some(t=>t.type==='thinking'));
+      }
+      assert.deepEqual(assistant.content.at(-2),{type:'tool_use',id:'first',name:'search',input:{q:'测试'}});
+      assert.deepEqual(assistant.content.at(-1),{type:'tool_use',id:'second',name:'search',input:{}});
+      assert.deepEqual(tools.content.map(c=>c.type),['tool_result','tool_result','text']);
+      assert.equal(tools.content[0].is_error,true);
+      return done();
+    }
+  }
+  const packets=[{type:'message_start',message:{type:'message',role:'assistant',content:[],
+    usage:{input_tokens:10,cache_read_input_tokens:100,cache_creation_input_tokens:3,output_tokens:1}}},{type:'ping'}];
+  const add=(index,content_block,deltas=[])=>{
+    packets.push({type:'content_block_start',index,content_block});
+    for(const delta of deltas)packets.push({type:'content_block_delta',index,delta});
+    packets.push({type:'content_block_stop',index});
+  };
+  add(0,{type:'thinking',thinking:''},[{type:'thinking_delta',thinking:'第一'},{type:'signature_delta',signature:'sig-'},{type:'signature_delta',signature:'one'}]);
+  add(1,{type:'text',text:'继'},[{type:'text_delta',text:'续'}]);
+  add(2,{type:'thinking',thinking:'第二',signature:'sig-two'});
+  add(3,{type:'tool_use',id:'first',name:'search',input:{}},[
+    {type:'input_json_delta',partial_json:'{"q":'},{type:'input_json_delta',partial_json:scenario==='messages-truncated'?'"':'"测试"}'}]);
+  add(4,{type:'tool_use',id:scenario==='messages-repeat'?'first':'second',name:'search',input:{}});
+  packets.push({type:'message_delta',delta:{stop_reason:scenario==='messages-length'?'max_tokens':'tool_use'},
+    usage:{output_tokens:79,output_tokens_details:{thinking_tokens:67},cache_read_input_tokens:100, input_tokens:scenario==='messages-usage'?2147483647:10}});
+  if(scenario==='messages-garbage')packets[3].delta.type='text_delta';
+  if(scenario==='messages-index')packets[3].index=3;
+  if(scenario==='messages-twice')packets.push(packets.at(-1));
+  if(!['messages-nostop','messages-done'].includes(scenario))packets.push({type:'message_stop'});
+  res.writeHead(200,{'Content-Type':'text/event-stream'});
+  for(const p of packets)res.write('event: '+p.type+'\ndata: '+JSON.stringify(p)+'\n\n');
+  res.end(scenario==='messages-done'?'data: [DONE]\n\n':'');
+}
+
 const server = http.createServer(async (req, res) => {
   req.on('error', () => {});
   res.on('error', () => {});
@@ -151,7 +231,12 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     assert.equal(req.method, 'POST');
-    assert.equal(req.headers.authorization, `Bearer ${credential}`);
+    if (scenario.startsWith('messages-')) {
+      assert.equal(req.headers.authorization, undefined);
+      assert.equal(req.headers['x-api-key'],credential);
+      assert.equal(req.headers['anthropic-version'],'2023-06-01');
+      assert.equal(url.pathname,'/'+scenario+'/v1/messages');
+    } else assert.equal(req.headers.authorization, `Bearer ${credential}`);
     assert.match(req.headers['content-type'], /^application\/json/);
     if (scenario === 'vision-stalled-upload') {
       const entry = { scenario, declaredBytes: Number(req.headers['content-length']), bytesRead: 0,
@@ -184,6 +269,13 @@ const server = http.createServer(async (req, res) => {
       workPayloadEvidence.push({ scenario, kind: 'request', bytes: bytes.length });
     } else largestChatRequest = Math.max(largestChatRequest, bytes.length);
     const body = JSON.parse(bytes.toString('utf8'));
+    if(scenario.startsWith('messages-'))return messagesFixture(body,scenario,requests[scenario],res);
+    if(scenario==='work-ds-max'){
+      assert.equal(body.model,'deepseek-flash');
+      assert.equal(body.reasoning_effort,'max');
+      res.writeHead(200,{'Content-Type':'application/json'});
+      return res.end(JSON.stringify({choices:[{index:0,message:{role:'assistant',content:'ok'},finish_reason:'stop'}]}));
+    }
     assert.equal(body.model, 'fixture-model');
     assert.equal(body.stream, true);
     const responses = scenario.startsWith('responses-');
@@ -374,7 +466,7 @@ const server = http.createServer(async (req, res) => {
         ] }));
         text += data(delta({ tool_calls: [{ index: 1, id: 'a', function: { name: 'arch', arguments: '猫"}' } }] }));
         text += data(delta({}, 'tool_calls'));
-        text += data({ choices: [], usage: { prompt_tokens: 123, completion_tokens: 45 } });
+        text += data({ choices: [], usage: { prompt_tokens: 123, completion_tokens: 45, completion_tokens_details:{reasoning_tokens:16} } });
         text += 'data: [DONE]\r\n\r\n';
         await fragmented(res, text);
         return;
@@ -411,6 +503,10 @@ const server = http.createServer(async (req, res) => {
       case 'responses-vision-large':
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(responsesReply));
+        return;
+      case 'responses-tool-premature-done':
+        sseHeaders(res);
+        res.end(data({type: 'response.output_item.done', output_index: 2, item: responsesReply.output[2]}) + 'data: [DONE]\n\n');
         return;
       case 'responses-incomplete':
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -452,6 +548,28 @@ const server = http.createServer(async (req, res) => {
       case 'invalid-json':
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(`{"message":"${credential}",`);
+        return;
+      case 'duplicate-call-id':
+        sseHeaders(res);
+        res.end(data(delta({tool_calls:[0,1].map(index=>({index,id:'same',type:'function',
+          function:{name:'search',arguments:'{}'}}))},'tool_calls'))+'data: [DONE]\n\n');
+        return;
+      case 'finish-error-tool':
+        sseHeaders(res);
+        res.end(data(delta({tool_calls:[{index:0,id:'valid',function:{name:'search',arguments:'{}'}}]}))
+          +data(delta({},'insufficient_system_resource'))+'data: [DONE]\n\n');
+        return;
+      case 'finish-error-json':
+        res.writeHead(200,{'content-type':'application/json'});
+        res.end(JSON.stringify({choices:[{index:0,message:{content:'partial'},finish_reason:'ERROR'}]}));
+        return;
+      case 'finish-error-text':
+        sseHeaders(res);
+        res.end(data(delta({content:'partial'},'cancelled'))+'data: [DONE]\n\n');
+        return;
+      case 'finish-error-choice':
+        sseHeaders(res);
+        res.end(data({choices:[{index:0,delta:{content:'partial'},error:{message:'redacted'},finish_reason:'stop'}]})+'data: [DONE]\n\n');
         return;
       case 'truncated':
         sseHeaders(res);

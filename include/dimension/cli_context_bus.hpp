@@ -51,6 +51,8 @@ struct CliFileLedgerEntry {
 
 // One completed CLI dispatch turn in a run (solo or group shared workspace).
 struct CliTurnLedgerEntry {
+    std::string hermes_policy_context;
+    int hermes_handoff_turn = 0;
     int turn_index = 0;
     std::string bot_id;
     std::string bot_name;
@@ -74,6 +76,7 @@ struct CliTurnLedgerEntry {
 struct CliHandoffLedger {
     std::string ledger_id;
     std::vector<std::string> hard_constraints;
+    std::vector<int> constraint_first_turns; // Aligned with hard_constraints. Zero denotes an older ledger with unknown origin.
     std::vector<CliTurnLedgerEntry> turns;
     std::map<std::string, CliFileLedgerEntry> files;
     Json to_json() const;
@@ -88,11 +91,15 @@ struct CliHandoffPrepareRequest {
     std::string target_engine_id;
     std::string target_engine_name;
     std::string target_model_label;
+    std::string target_hermes_policy_context;
     bool target_has_existing_session = false;
-    std::size_t max_inline_bytes = 3400U; // Compact inline card budget; full detail lives in .dimension/handoffs/<ledger>.md
+    std::size_t max_inline_bytes = 3400U; // Compact inline card budget; full detail is generated beside the private JSON ledger
 };
 
 struct CliHandoffPrepared {
+    int hermes_handoff_turn = 0;
+    bool route_changed = false;
+    bool previous_failed = false;
     bool injected = false;
     bool cross_engine = false;
     bool cross_member = false;
@@ -107,6 +114,8 @@ struct CliHandoffPrepared {
 };
 
 struct CliHandoffRecordRequest {
+    int hermes_handoff_turn = 0;
+    std::string hermes_policy_context;
     std::filesystem::path data_root;
     std::filesystem::path workspace_dir;
     std::string ledger_id;
@@ -125,13 +134,16 @@ std::string build_compact_line_diff(std::string_view before,
                                     int& out_removed,
                                     std::size_t max_bytes = 900U);
 
+// Bounded, chronological user-only excerpts. Excludes the current and later inputs.
+std::string cli_requirement_history(const std::vector<std::string>& inputs, std::size_t current_input);
+
 // Inspects the canonical ledger before dispatching a CLI turn:
 // - Skips redundant injection when same (bot, engine, model) resumes its own live native session.
 // - Automatically synthesizes a compact cross-engine / cross-member handoff envelope otherwise.
 CliHandoffPrepared prepare_cli_context_handoff(const CliHandoffPrepareRequest& req);
 
 // Records ground-truth file deltas, command receipts, hard constraints, and outcome into the
-// canonical ledger JSON (under data_root/cli-context-bus/) and refreshes <workspace>/.dimension/handoffs/<ledger>.md.
+// canonical ledger JSON (under data_root/cli-context-bus/).
 void record_cli_context_outcome(const CliHandoffRecordRequest& req);
 
 // Loads the persisted canonical ledger for inspection or testing.

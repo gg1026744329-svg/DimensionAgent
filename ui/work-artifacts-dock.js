@@ -2,10 +2,13 @@
 // 1. Overview Card (1:1 Clean Floating Rounded Card with 3 collapsible sections: 进度 / 产物 / 上传文件)
 // 2. Live Canvas (HTML / SVG hot-reload + Desktop/Mobile viewport toggle + Dev Server localhost preview + Time-Machine v1/v2 rollback)
 // 3. File Diff Restore & Sandbox Sync + Group Member Thought Inspector
+import { mergeMemberStep, subagentNeedsReview } from './work-rollup-stream.js';
 import { createChangeDiff } from './change-diff-ui.js';
+import { createWorkUsageSection } from './context-usage-ui.js';
 import { copyMessageText, messageActionNotice } from './message-context-ui.js';
 import { renderRichMessage } from './markdown-lite.js';
 import { svgIcon } from './ui-icons.js';
+import { downloadWorkArtifact } from './work-artifact-download.js';
 import {
   USER_RATKIN_PETS,
   getSelectedLeader,
@@ -16,6 +19,139 @@ import {
   resolveRatkinMotion,
 } from './ratkin-avatar-engine.js';
 import { TOASTER_SVG, createHiveToasterRelay } from './work-pet-prompt-fx.js';
+
+// A repair draft describes the remaining work. Repeating a completed
+// "create file" instruction would demand a second write at acceptance.
+function repairAssignment(text, handoff, turn) {
+  if (!handoff || handoff.turn !== turn || !Array.isArray(handoff.receipts)) return text;
+  const paths = new Set(handoff.receipts.filter(r=>r?.ok===true && r.tool==='write_file' &&
+    r.file_proof?.scope==='project' && /^[a-f0-9]{64}$/i.test(r.file_proof.sha256) &&
+    typeof r.target==='string').map(r=>r.target));
+  if (!paths.size) return text;
+  const groups = repairGroups(text,paths);
+  if (!groups) return text;
+  // Give each listed output its own verb. A successful write for one name
+  // must never discharge an adjacent file sharing the original verb.
+  for (const group of groups.reverse()) {
+    if (!group.names.some(name=>paths.has(name))) continue;
+    const parts = group.names.map((name,i)=>
+      (paths.has(name) ? '核对已有文件 ' : group.verb.trimEnd()+' ') + group.raw[i]);
+    text=text.slice(0,group.start)+parts.join('；')+text.slice(group.end);
+  }
+  return text;
+}
+
+function repairGroups(text,known=new Set()) {
+  const groups=[];
+  const action=/创建|生成|新建|写入|写到|另存为|保存为|输出到|\b(?:create|generate|write|save as)\s+/gi;
+  const file=/^(["'\x60“「]?)([\p{L}\p{N}_][\p{L}\p{N}_.-]{0,110}?\.[a-zA-Z0-9]{1,12})(["'\x60”」]?)(?=$|\s|[。，；！？;!?,、]|和|与|及|以及|后|并|再|然后)/u;
+  const startsAction=new RegExp('^(?:'+action.source+')','i');
+  const proven=[...known].filter(name=>name && !/[\r\n]/.test(name)).sort((a,b)=>b.length-a.length);
+  function parseFile(tail) {
+    const quote=/^["'\x60“「]/.exec(tail)?.[0]||'';
+    const close=({'“':'”','「':'」'}[quote]??quote);
+    for (const name of proven) {
+      const raw=quote+name+close;
+      if (tail.startsWith(raw) && /^(?:$|\s|[。，；！？;!?,、]|和|与|及|以及|后|并|再|然后)/.test(tail.slice(raw.length)))
+        return [raw,quote,name,close];
+    }
+    return file.exec(tail);
+  }
+  for (const hit of text.matchAll(action)) {
+    if (groups.length && hit.index<groups.at(-1).end) continue;
+    if (/(?:不要|无需|不再|不|勿|不得|禁止|不可|不能|不允许|别|避免|严禁|\bnot|don't|\bnever|\bavoid)\s*$/i.test(text.slice(0,hit.index))) return null;
+    const group={start:hit.index,verb:hit[0],names:[],raw:[]};
+    let tail=text.slice(hit.index+hit[0].length).trimStart();
+    for (;;) {
+      const part=parseFile(tail);
+      if (!part || part[3]!==({'“':'”','「':'」'}[part[1]]??part[1]) ||
+          /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(part[2])) return null;
+      group.names.push(part[2]);
+      group.raw.push(part[0]);
+      tail=tail.slice(part[0].length);
+      group.end=text.length-tail.length;
+      const join=/^\s*(?:和|与|以及|及|、|，|,|and\b)\s*/i.exec(tail);
+      if (!join) break;
+      tail=tail.slice(join[0].length);
+      if (startsAction.test(tail)) break;
+      if (/[，,]/.test(join[0])) {
+        if (/^(?:保留|读取|读回|核对|检查|不要|禁止|勿|无需|不再|删除|不改|不写|跳过|再|并|然后|完成)/.test(tail)) break;
+        if (!parseFile(tail)) {
+          if (/^[^\s，。；,;]*[./\\]/.test(tail)) return null;
+          break;
+        }
+      }
+    }
+    groups.push(group);
+  }
+  return groups;
+}
+
+function repairWriteBoundary(original, remaining, handoff) {
+  // A truncated first reply can leave no tool receipts. An explicit file
+  // assignment still limits the next attempt, even before the first write.
+  const receipts=Array.isArray(handoff?.receipts) ? handoff.receipts : null;
+  const wrote=receipts?.some(r=>r?.ok===true && r.tool==='write_file');
+  const groups=repairGroups(remaining);
+  // Prose requests such as “生成摘要” use the same verbs as file creation.
+  const fileHint=/[.][a-z0-9]+|[\\\/]|文件|目录|路径|\b(?:file|folder|directory|path)\b/i.test(original);
+  if (!wrote && !handoff?.omitted_possible_effects &&
+      (groups?.length===0 || (groups===null && !fileHint))) return '';
+  const review='\n【补做可写文件】[]\n本轮只读核对，尚未确认可写文件。请列出缺失项和待确认路径，不得写入或委派修改。';
+  if (!receipts || handoff.omitted_possible_effects || handoff.omitted_receipts ||
+      (wrote && original===remaining) || remaining.length>200 ||
+      receipts.some(r=>r?.tool==='write_file' && r.ok!==true)) return review;
+  const names=groups?.flatMap(g=>g.names);
+  if (!names?.length || names.length>16) return review;
+  const used=new Set(receipts.filter(r=>r?.ok).map(r=>String(r.target).toLowerCase()));
+  for (const name of names) {
+    const key=name.toLowerCase();
+    if (used.has(key)) return review;
+    used.add(key);
+  }
+  return '\n【补做可写文件】'+JSON.stringify(names)+
+    '\n只用 write_file 逐个保存清单内文件，每个文件都要读回核对。需要比较字节时可单独运行 sha256sum 文件名 文件名。';
+}
+
+// Batch recovery may reference only explicit filenames from the original
+// assignment. Never copy a worker response, error or tool arguments into chat.
+function batchRepairPlan(runId, members, entries) {
+  const files=new Map(), existing=new Map();
+  let complete=true;
+  for (const m of members) {
+    const entry=entries.get(m.agent_id);
+    const h=entry?.handoff;
+    const task=String(entry?.prompt||'').split('【你的专属负责分片】：').at(-1).trim();
+    if (!runId || entry?.runId!==runId || entry.kind!=='swarm' || entry.source!=='builtin' ||
+        m.turn!==1 || entry.turnCount!==m.turn || h?.turn!==m.turn || h.outcome!=='blocked' ||
+        m.memberActivity!==h.memberActivity || !Array.isArray(h.receipts) ||
+        h.omitted_possible_effects || h.omitted_receipts || !task || entry.prompt.length>=4000 ||
+        /禁止|不要|不得|无需|只读|仅核对|改名|改为|如果|若|\b(?:if|never|avoid|not)\b/i.test(task)) {
+      complete=false;
+      continue;
+    }
+    const names=repairGroups(task)?.flatMap(g=>g.names);
+    if (!names?.length) { complete=false; continue; }
+    if (h.memberActivity==='wrote') {
+      const writes=h.receipts.filter(r=>r?.tool==='write_file');
+      if (!writes.length || h.receipts.some(r=>r?.tool!=='write_file' && r?.tool!=='read_file') ||
+          writes.some(r=>r.ok!==true || r.file_proof?.scope!=='project' ||
+            !/^[a-f0-9]{64}$/i.test(r.file_proof.sha256) || !names.includes(r.target))) {
+        complete=false;
+        continue;
+      }
+      for (const r of writes) existing.set(r.target.toLowerCase(),r.target);
+    } else if (h.memberActivity!=='no_tool' || h.receipts.length) {
+      complete=false;
+      continue;
+    }
+    for (const name of names) files.set(name.toLowerCase(),name);
+  }
+  // A sibling may mention the same output with different casing on Windows.
+  for (const key of existing.keys()) files.delete(key);
+  return {files:[...files.values()],existing:[...existing.values()],
+    scoped:complete && existing.size>0 && files.size<=16};
+}
 
 const DOCK_SVG_PATHS = {
   windowPop: '<rect x="2.25" y="3" width="11.5" height="10" rx="1.75"/><path d="M2.25 6h11.5M5 4.5h.01M7 4.5h.01"/>',
@@ -140,6 +276,7 @@ export function createWorkArtifactsDock({
   onManualRefresh,
   onPickProjectCwd,
   onSideChatIntervened,
+  onSubagentDraft,
   onQuoteBrowserContext,
   getCurrentRunId,
   getBotName,
@@ -181,11 +318,18 @@ export function createWorkArtifactsDock({
   let currentRunId = '';
   let files = [];
   let fileChanges = [];
+  let observations = [];
   let sandboxCheckouts = [];
   let checkpoints = [];
   let progressSteps = [];
   let uploadedItems = [];
+  let overviewProjectPath = '';
+  let overviewOutcome = null;
+  let overviewUsage = null;
+  const modelUsage=createWorkUsageSection({api,el,makeSection:makeTriSection});
+  const verifyingRuns = new Set();
   let expandEarlierSteps = false;
+  let checkView = 'recent';
   let activeCheckpointId = '';
   let devServerUrl = '';
   let selectedFileUrl = '';
@@ -323,31 +467,54 @@ export function createWorkArtifactsDock({
     }
   });
 
-  // Read saved widths (compact 440px default for Home & Subagents, wider 720px for Blueprint & Browser)
-  let dockWidth = 440;
-  let wideDockWidth = 720;
-  try {
-    const saved = Number(localStorage.getItem(DOCK_WIDTH_KEY));
-    if (Number.isFinite(saved) && saved >= 320 && saved <= 960) dockWidth = saved;
-    const savedWide = Number(localStorage.getItem(DOCK_WIDE_WIDTH_KEY));
-    if (Number.isFinite(savedWide) && savedWide >= 420 && savedWide <= 1280) wideDockWidth = savedWide;
-  } catch {}
+  window.addEventListener('dimension-pet-profile', event => {
+    const card = subagentsBody.querySelector('.wb-hive-core.is-advisor');
+    if (!card) return;
+    const advisor = resolveAdvisorVisual(event.detail);
+    card.querySelector('.wb-hive-core-name').textContent = advisor.name;
+    card.querySelector('.wb-hive-core-sub').textContent = advisor.role;
+    const portrait = card.querySelector('.wb-hive-skin-dot[data-skin-key=""] img');
+    if (portrait) portrait.src = advisor.defaultPetPortrait;
+  });
+
+  const heightKey = 'dimension-work-dock-height-ratio';
+  const savedSize = (key, min, max) => {
+    try {
+      const value = Number(localStorage.getItem(key));
+      if (value >= min && value <= max) return value;
+    } catch {}
+    return null;
+  };
+  const preferences = new Map([
+    [DOCK_WIDTH_KEY, savedSize(DOCK_WIDTH_KEY, 320, 880)],
+    [DOCK_WIDE_WIDTH_KEY, savedSize(DOCK_WIDE_WIDTH_KEY, 320, 1240)],
+    [heightKey, savedSize(heightKey, 0.05, 0.95)]
+  ]);
   const isWideShellTab = () => shellTab !== 'home' && shellTab !== 'subagents';
-  const currentDockWidth = () => {
-    const sidebarEl = document.querySelector('.sidebar');
-    const sidebarW = sidebarEl && !document.getElementById('app')?.classList.contains('is-sidebar-collapsed')
-      ? Math.round(sidebarEl.getBoundingClientRect().width || 248)
-      : 0;
-    const minChatW = 360;
-    const availForDock = Math.max(320, window.innerWidth - sidebarW - minChatW);
-    const maxW = Math.min(isWideShellTab() ? 1240 : 880, availForDock, Math.round(window.innerWidth * (isWideShellTab() ? 0.72 : 0.6)));
-    const target = isWideShellTab() ? wideDockWidth : dockWidth;
-    return Math.max(320, Math.min(maxW, target));
+  const splitBounds = () => {
+    const {clientWidth: width, clientHeight: height} = host.parentElement;
+    if (width < 740) {
+      const initial = Math.round(height * (innerHeight <= 580 ? 1/3 : 0.4));
+      const min = Math.min(168, initial);
+      return {stacked:true, key:heightKey, min, max:Math.max(min, height - 320), initial, scale:height || 1};
+    }
+    const wide = isWideShellTab();
+    const max = Math.min(wide ? 1240 : 880, width - 420, Math.round(innerWidth * (wide ? 0.72 : 0.6)));
+    return {stacked:false, key:wide ? DOCK_WIDE_WIDTH_KEY : DOCK_WIDTH_KEY, min:320,
+      max:Math.max(320,max), initial:wide ? 720 : 440, scale:1};
+  };
+  const clampSize = (bounds, value) => Math.max(bounds.min, Math.min(bounds.max, Math.round(value)));
+  const splitSize = bounds => {
+    const saved = preferences.get(bounds.key);
+    return clampSize(bounds, saved == null ? bounds.initial : saved * bounds.scale);
   };
 
   host.innerHTML = '';
   const resizer = el('div', 'work-dock-resizer');
-  resizer.setAttribute('aria-hidden', 'true');
+  resizer.setAttribute('role', 'separator');
+  resizer.setAttribute('aria-controls', host.id);
+  resizer.tabIndex = 0;
+  let drag = null;
 
   // --- Left-Edge Hand-Journal Bookmark Index Strip ---
   const bookmarkRail = el('nav', 'wb-bookmarks');
@@ -860,47 +1027,92 @@ export function createWorkArtifactsDock({
   };
 
   const syncWidthVar = () => {
-    const workspace = document.getElementById('workspace');
+    const workspace = host.parentElement;
     if (!workspace) return;
     const open = !host.hidden;
-    const ratkinOverlay = shellTab === 'subagents';
-    const hadReservedColumn = workspace.classList.contains('has-work-dock');
-    const overlay = ratkinOverlay || window.innerWidth <= 920;
-    workspace.classList.toggle('ratkin-dock-overlay', open && ratkinOverlay);
-    const activeWidth = currentDockWidth();
-    workspace.classList.toggle('has-work-dock', open && !overlay);
-    workspace.classList.toggle('work-dock-overlay', open && overlay);
+    const bounds = splitBounds();
+    const {stacked, min, max} = bounds;
+    if (drag && (!open || drag.key !== bounds.key)) stopDrag(false);
+    const size = drag ? clampSize(bounds, drag.size) : splitSize(bounds);
+    workspace.classList.toggle('has-work-dock', open);
+    workspace.classList.toggle('work-dock-stacked', open && stacked);
+    workspace.classList.toggle('work-dock-short', open && stacked && size < 360);
     host.classList.toggle('is-wide-tab', isWideShellTab());
-    workspace.style.setProperty('--work-dock-width', open && !overlay ? `${Math.round(activeWidth)}px` : '0px');
-    notifyVisibility(open, !ratkinOverlay || hadReservedColumn);
+    workspace.style.setProperty('--work-dock-width', open && !stacked ? size + 'px' : '0px');
+    if (stacked && open) workspace.style.setProperty('--work-dock-height', size + 'px');
+    resizer.setAttribute('aria-orientation', stacked ? 'horizontal' : 'vertical');
+    resizer.setAttribute('aria-label', stacked ? '调整下方面板高度' : '调整右侧面板宽度');
+    resizer.setAttribute('aria-valuemin', String(min));
+    resizer.setAttribute('aria-valuemax', String(max));
+    resizer.setAttribute('aria-valuenow', String(size));
+    resizer.setAttribute('aria-valuetext', size + ' 像素');
+    resizer.title = (stacked ? '上下拖动或按 ↑ ↓ 调整高度' : '左右拖动或按 ← → 调整宽度') + '，双击或按回车恢复默认';
+    notifyVisibility(open);
   };
 
-  // Drag resizer (remembers compact width for Home and wide width for Browser / Desktop tabs)
+  const workspaceObserver = new ResizeObserver(() => {
+    if (!host.hidden) syncWidthVar();
+  });
+  workspaceObserver.observe(host.parentElement);
+
+  function saveSplit(bounds, size) {
+    const value = size == null ? null : clampSize(bounds, size) / bounds.scale;
+    preferences.set(bounds.key, value);
+    try {
+      if (value == null) localStorage.removeItem(bounds.key);
+      else localStorage.setItem(bounds.key, String(value));
+    } catch {}
+    syncWidthVar();
+  }
+  function stopDrag(commit) {
+    const active = drag;
+    if (!active) return;
+    drag = null;
+    document.body.classList.remove('is-resizing-work-dock', 'is-resizing-work-rows');
+    if (resizer.hasPointerCapture(active.id)) resizer.releasePointerCapture(active.id);
+    if (commit && active.moved && active.key === splitBounds().key) saveSplit(splitBounds(), active.size);
+  }
   resizer.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || shellTab === 'subagents' || window.innerWidth <= 980) return;
+    if (event.button !== 0 || !event.isPrimary || drag) return;
     event.preventDefault();
+    const bounds = splitBounds();
+    const size = splitSize(bounds);
+    const axis = bounds.stacked ? 'clientY' : 'clientX';
     resizer.setPointerCapture(event.pointerId);
-    const startX = event.clientX;
-    const wide = isWideShellTab();
-    const startWidth = currentDockWidth();
-    const onMove = moveEvent => {
-      const maxW = Math.min(wide ? 1240 : 880, Math.round(window.innerWidth * (wide ? 0.72 : 0.6)));
-      const next = Math.max(320, Math.min(maxW, startWidth + (startX - moveEvent.clientX)));
-      if (wide) wideDockWidth = next;
-      else dockWidth = next;
+    drag = {id:event.pointerId, axis, key:bounds.key, start:event[axis], initial:size, size};
+    document.body.classList.add(bounds.stacked ? 'is-resizing-work-rows' : 'is-resizing-work-dock');
+  });
+  resizer.addEventListener('pointermove', event => {
+    if (drag?.id !== event.pointerId) return;
+    const delta = drag.start - event[drag.axis];
+    if (!drag.moved && Math.abs(delta) < 2) return;
+    drag.moved = true;
+    drag.size = drag.initial + delta;
+    syncWidthVar();
+  });
+  for (const type of ['pointerup','pointercancel','lostpointercapture']) {
+    resizer.addEventListener(type, event => {
+      if (drag?.id !== event.pointerId) return;
+      stopDrag(type === 'pointerup');
       syncWidthVar();
-    };
-    const onUp = () => {
-      resizer.removeEventListener('pointermove', onMove);
-      resizer.removeEventListener('pointerup', onUp);
-      resizer.removeEventListener('pointercancel', onUp);
-      try {
-        localStorage.setItem(wide ? DOCK_WIDE_WIDTH_KEY : DOCK_WIDTH_KEY, String(Math.round(wide ? wideDockWidth : dockWidth)));
-      } catch {}
-    };
-    resizer.addEventListener('pointermove', onMove);
-    resizer.addEventListener('pointerup', onUp);
-    resizer.addEventListener('pointercancel', onUp);
+    });
+  }
+  resizer.addEventListener('dblclick', () => saveSplit(splitBounds(), null));
+  resizer.addEventListener('keydown', event => {
+    if (event.ctrlKey || event.metaKey || event.altKey || drag) return;
+    const bounds = splitBounds();
+    const {stacked, min, max} = bounds;
+    const step = event.shiftKey ? 48 : 16;
+    let value = splitSize(bounds);
+    if (event.key === (stacked ? 'ArrowUp' : 'ArrowLeft')) value += step;
+    else if (event.key === (stacked ? 'ArrowDown' : 'ArrowRight')) value -= step;
+    else if (event.key === 'Home') value = min;
+    else if (event.key === 'End') value = max;
+    else if (event.key === 'Enter') value = null;
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+    saveSplit(bounds, value);
   });
 
   window.addEventListener('resize', () => {
@@ -1413,14 +1625,25 @@ export function createWorkArtifactsDock({
     }
   }
 
+  let returnFocus = null;
   function openShellTab(targetShellTab) {
+    const click = window.event;
+    const opener = click?.type === 'click' && click.target?.closest?.('button, a, [role="button"]');
+    const moveFocus = opener && !host.contains(opener);
+    if (moveFocus) {
+      returnFocus = opener.closest('#workPlusMenu') ? document.getElementById('workPlusBtn') : opener;
+    }
     const infoDrawer = document.getElementById('drawer');
-    if (targetShellTab !== 'subagents' && infoDrawer && !infoDrawer.hidden) {
+    if (infoDrawer && !infoDrawer.hidden) {
       document.getElementById('chromeDrawerClose')?.click();
       infoDrawer.hidden = true;
     }
     host.hidden = false;
     setShellTab(targetShellTab);
+    if (moveFocus) {
+      host.tabIndex = -1;
+      host.focus({ preventScroll: true });
+    }
   }
 
   homeShellBtn.onclick = () => setShellTab('home');
@@ -1551,7 +1774,13 @@ export function createWorkArtifactsDock({
     lastActivatedNativeTabId = '';
     cleanupPreviewHost();
     setAdvisorSlot?.(null);
+    const restore = byUser && host.contains(document.activeElement);
     host.hidden = true;
+    if (restore) {
+      const target = returnFocus?.getClientRects().length ? returnFocus : document.getElementById('composerInput');
+      target?.focus({ preventScroll: true });
+    }
+    returnFocus = null;
     syncWidthVar();
     scheduleNativeBoundsSync();
     updateSubagentsBadge();
@@ -1570,8 +1799,17 @@ export function createWorkArtifactsDock({
       && document.getElementById('clientSettings')?.hidden !== false;
     if (event.key === 'Escape') {
       if (hasOpenPopover()) return;
-      if (!host.hidden && noModal) {
-        close();
+      if (!host.hidden && noModal && !event.isComposing && host.contains(event.target)) {
+        if (event.target.closest('.wpet-popover')) return;
+        if (event.target.matches('input, textarea, [contenteditable="true"]')) {
+          if (event.target === urlInput) urlInput.value = getActiveWebTab()?.url || '';
+          host.tabIndex = -1;
+          host.focus({ preventScroll: true });
+        } else {
+          close();
+        }
+        event.preventDefault();
+        event.stopImmediatePropagation();
       }
       return;
     }
@@ -1594,10 +1832,23 @@ export function createWorkArtifactsDock({
   });
 
   const selectedFile = () => files.find(f => f.url === selectedFileUrl) || files[0] || null;
-  const cacheKeyOfFile = file => `${file.url}@${Math.round(file.mtimeMs || 0)}:${file.bytes || 0}:${manualRefreshTick}`;
+  const fileBustToken = file => `${file.contentVersion || `${Math.round(file.mtimeMs || 0)}_${file.bytes || 0}`}_${manualRefreshTick}`;
+  const cacheKeyOfFile = file => file ? `${file.url}@${fileBustToken(file)}` : '';
+  const deliveryVersionNote = file => {
+    if (!file?.acceptedAttempt) return '';
+    const attempt = `第 ${file.acceptedAttempt} 轮`;
+    switch (file.deliveryVersion) {
+      case 'matches': return `当前内容与${attempt}验收时一致。`;
+      case 'changed': return `当前文件在${attempt}验收后已改动。`;
+      case 'size_only': return `已核对文件大小，内容版本尚未核对。${attempt}有验收记录。`;
+      case 'unknown': return `当前内容版本尚未核对。${attempt}有验收记录。`;
+      case 'unreadable': return `当前内容暂时无法核对。${attempt}有验收记录。`;
+      default: return '';
+    }
+  };
 
   async function readFullText(file) {
-    const fetchUrl = appendCacheBust(file.url, `${Math.round(file.mtimeMs || 0)}_${manualRefreshTick}`);
+    const fetchUrl = appendCacheBust(file.url, fileBustToken(file));
     const res = await fetch(fetchUrl, { credentials: 'same-origin', cache: 'no-store' });
     if (!res.ok) throw new Error(`读取文件失败 (HTTP ${res.status})`);
     return res.text();
@@ -1642,9 +1893,47 @@ export function createWorkArtifactsDock({
   // =========================================================================
   // Overview Pane: 1:1 Floating Rounded Card (进度 / 产物 / 上传文件)
   // =========================================================================
-  function makeTriSection(titleText, defaultOpen = true) {
+  // Comparisons are observations for the selected run, never delivery records.
+  const priorComparisons = new Map();
+  function selectRun(runId) {
+    if (runId === currentRunId) return;
+    priorComparisons.clear();
+    delete ovPane.dataset.runId;
+    checkView = 'recent';
+    currentRunId = runId;
+    files = [];
+    fileChanges = [];
+    observations = [];
+    sandboxCheckouts = [];
+    overviewActions = null;
+    progressSteps = [];
+    uploadedItems = [];
+    overviewProjectPath = '';
+    overviewOutcome = null;
+    overviewUsage = null;
+    modelUsage.clear();
+    refreshWarning = '';
+    viewMode = 'preview';
+    sourceCache.clear();
+    checkpointFileCache.clear();
+    selectedFileUrl = '';
+    activeCheckpointId = '';
+    devServerUrl = '';
+    checkpoints = [];
+    expandEarlierSteps = false;
+    showByproducts = false;
+    lastRenderedSignature = '';
+    artTabBtn.textContent = '实时画布';
+    if (!host.hidden && shellTab === 'home') {
+      if (activeTab === 'overview') renderOverviewPane();
+      if (activeTab === 'artifacts') renderArtifactsPane();
+    }
+  }
+
+  function makeTriSection(titleText, key) {
     const det = el('details', 'work-tri-sec');
-    det.open = defaultOpen;
+    det.dataset.section = key;
+    det.open = true;
     const sum = el('summary', 'work-tri-head');
     const title = el('span', 'work-tri-title', titleText);
     const chev = el('span', 'work-tri-chev-wrap');
@@ -1655,21 +1944,173 @@ export function createWorkArtifactsDock({
     return { det, body };
   }
 
-  function renderOverviewPane() {
-    const keepIntermediateOpen = ovPane.dataset.runId === currentRunId
-      && ovPane.querySelector('.work-overview-intermediate')?.open;
+  function revealReceipt(receiptId) {
+    expandEarlierSteps = true;
+    renderOverviewPane();
+    const receipt = Array.from(ovPane.querySelectorAll('details[data-receipt]'))
+      .find(item => item.dataset.receipt === receiptId);
+    if (!receipt) return false;
+    const section = receipt.closest('details[data-section]');
+    if (section) section.open = true;
+    receipt.open = true;
+    receipt.firstElementChild.focus({preventScroll:true});
+    receipt.scrollIntoView({block:'nearest',inline:'nearest'});
+    return true;
+  }
+
+  function renderOverviewPane({ keepVisible = true } = {}) {
+    const previous = new Map();
+    const openReceipts = new Set();
+    let focusedSection, focusedReceipt, focusedAction, earlierFocused;
+    const sameRun = ovPane.dataset.runId === currentRunId;
+    const scrollTop = sameRun ? ovPane.scrollTop : 0;
+    const previousCheckList = sameRun ? ovPane.querySelector('.work-check-list') : null;
+    const checkScroll = previousCheckList?.dataset.view === checkView ? previousCheckList.scrollTop : 0;
+    if (sameRun) {
+      for (const section of ovPane.querySelectorAll('details[data-section]')) {
+        previous.set(section.dataset.section, section.open);
+        if (section.firstElementChild === document.activeElement) focusedSection = section.dataset.section;
+      }
+      for (const detail of ovPane.querySelectorAll('details[data-receipt]')) {
+        if (detail.open) openReceipts.add(detail.dataset.receipt);
+        if (detail.firstElementChild === document.activeElement) focusedReceipt = detail.dataset.receipt;
+      }
+      earlierFocused = document.activeElement?.matches('.work-tri-earlier') && ovPane.contains(document.activeElement);
+      if (ovPane.contains(document.activeElement)) focusedAction = document.activeElement.dataset.overviewAction;
+    }
     ovPane.dataset.runId = currentRunId;
     ovPane.replaceChildren();
     const card = el('div', 'work-tri-card');
 
+    if (currentRunId) {
+      const path = overviewProjectPath;
+      const folder = el('div', 'work-tri-sec work-overview-project');
+      const open = el('button', 'work-tri-item');
+      open.type = 'button';
+      open.dataset.overviewAction = 'project-folder';
+      const icon = el('span', 'work-tri-ico');
+      icon.innerHTML = TRI_ICONS.folder;
+      const name = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
+      open.append(icon, el('span', 'work-tri-name', name || '选择项目文件夹'));
+      if (path) open.title = path;
+      open.onclick = async () => {
+        if (!path) return onPickProjectCwd?.();
+        if (window.__dimensionRevealPath?.(path)) return;
+        try {
+          await copyMessageText(path);
+          messageActionNotice('已复制项目路径');
+        } catch {
+          messageActionNotice(path);
+        }
+      };
+      folder.append(open);
+      card.append(folder, el('div', 'work-tri-divider'));
+    }
+
     // Section 1: 进度 (Progress Timeline)
-    const { det: progSec, body: progBody } = makeTriSection('进度', true);
+    const { det: progSec, body: progBody } = makeTriSection('进度', 'progress');
+    if (overviewOutcome) {
+      const state = el('span', 'work-tri-run-state', overviewOutcome.label);
+      state.dataset.status = overviewOutcome.status;
+      progSec.firstElementChild.append(state);
+    }
+    if (overviewOutcome?.onVerify) {
+      const runId = currentRunId;
+      const verify = overviewOutcome.onVerify;
+      const pending = verifyingRuns.has(runId);
+      const row = el('div', 'work-tri-verify');
+      const button = el('button', 'work-tri-verify-btn', pending ? '正在继续核验…' : '继续核验');
+      button.type = 'button';
+      button.dataset.overviewAction = 'verify-task';
+      button.disabled = pending;
+      button.onclick = async () => {
+        if (currentRunId !== runId || verifyingRuns.has(runId)) return;
+        verifyingRuns.add(runId);
+        button.disabled = true;
+        button.textContent = '正在继续核验…';
+        try { await verify(); } catch {} // The session controller reports the error.
+        finally {
+          verifyingRuns.delete(runId);
+          if (currentRunId === runId && !host.hidden && shellTab === 'home' && activeTab === 'overview') renderOverviewPane();
+        }
+      };
+      row.append(el('span', 'work-tri-muted', '缺少确认交付所需的执行或核验凭据。'), button);
+      progBody.append(row);
+    }
     if (!progressSteps.length) {
-      progBody.append(el('div', 'work-tri-muted', '等待任务步骤展开…'));
+      if (!overviewOutcome?.onVerify) progBody.append(el('div', 'work-tri-muted',
+        overviewOutcome?.settled ? '没有可查看的执行步骤。' : '等待任务步骤展开…'));
     } else {
+      const checks = progressSteps.filter(step => step.checkLabel && step.receiptId);
+      const repeatedLabels = new Set(checks.map(c=>c.checkLabel)).size < checks.length;
+      if (checks.length) {
+        const panel = el('div', 'work-check-records');
+        panel.classList.toggle('has-repeat',repeatedLabels);
+        const numbers = new Map(checks.map((check,i)=>[check.receiptId,i+1]));
+        const recovered = checks.filter(check => numbers.has(check.recheckedBy)).length;
+        const failures = checks.filter(check => check.status === 'failed').length - recovered;
+        const hasHistory = checks.length > 4 || recovered > 0;
+        if (!hasHistory || (!failures && checkView === 'failed') || (!recovered && checkView === 'rechecked')) checkView = 'recent';
+        let list = panel;
+        if (hasHistory) {
+          const controls = el('div','work-check-filters');
+          controls.setAttribute('role','group');
+          controls.setAttribute('aria-label','筛选检查记录');
+          const views = [['recent','最近 ' + Math.min(4,checks.length) + ' 次']];
+          if (checks.length>4) views.push(['all','全部 ' + checks.length]);
+          views.push(['failed','待复核 ' + failures]);
+          if (recovered) views.push(['rechecked','复测通过 ' + recovered]);
+          for (const [view,label] of views) {
+            const filter = el('button','work-check-filter',label);
+            filter.type = 'button';
+            filter.dataset.checkView = view;
+            filter.dataset.overviewAction = 'filter-' + view;
+            filter.disabled = view === 'failed' && !failures;
+            if (view==='failed') filter.title='未通过或未执行，且未找到同一参数的通过记录';
+            if (view==='rechecked') filter.title='早先未通过，之后相同参数的检查通过。仍可查看两次回执。';
+            filter.setAttribute('aria-pressed',String(checkView === view));
+            filter.onclick = () => {
+              if (checkView === view) return;
+              checkView = view;
+              renderOverviewPane();
+            };
+            controls.append(filter);
+          }
+          list = el('div','work-check-list');
+          list.dataset.view = checkView;
+          panel.append(controls,list);
+        } else panel.append(el('span','work-tri-muted','检查记录'));
+        for (const [index,check] of checks.entries()) {
+          if (checkView === 'recent' && index < checks.length-4) continue;
+          const retry = numbers.get(check.recheckedBy);
+          if (checkView === 'failed' && (check.status !== 'failed' || retry)) continue;
+          if (checkView === 'rechecked' && !retry) continue;
+          const stale = (retry ? checks[retry-1] : check).beforeWrite;
+          const label = (retry ? check.checkLabel + ' → 第 ' + retry + ' 次通过' : check.checkLabel) +
+            (stale ? ' · 改动前启动' : '');
+          const button = el('button','work-check-record',label);
+          button.type = 'button';
+          button.dataset.status = retry ? 'rechecked' : check.status;
+          button.dataset.overviewAction = 'check-' + check.receiptId;
+          button.dataset.checkNumber = String(index+1);
+          button.title = '第 ' + (index+1) + ' 次检查 · ' + check.label;
+          if (stale) {
+            button.dataset.status = 'unconfirmed';
+            button.title += ' · 检查启动后有文件写入，请复测受影响的项目';
+          }
+          button.setAttribute('aria-label',button.title + ' · ' + label + '，查看回执');
+          button.onclick = () => revealReceipt(check.receiptId);
+          list.append(button);
+        }
+        progBody.append(panel);
+      }
       const timeline = el('div', 'work-tri-timeline');
       const activeIdx = progressSteps.findIndex(s => s.status === 'running');
       const pivotIdx = activeIdx >= 0 ? activeIdx : progressSteps.length - 1;
+      if (keepVisible && !expandEarlierSteps && pivotIdx >= 2 &&
+        progressSteps.slice(0, pivotIdx - 1).some(s => openReceipts.has(s.receiptId) || (focusedReceipt && s.receiptId === focusedReceipt))) {
+        expandEarlierSteps = true;
+      }
       const hiddenCount = !expandEarlierSteps && pivotIdx >= 2 ? pivotIdx - 1 : 0;
 
       if (hiddenCount > 0) {
@@ -1693,7 +2134,7 @@ export function createWorkArtifactsDock({
         );
         foldBtn.onclick = () => {
           expandEarlierSteps = false;
-          renderOverviewPane();
+          renderOverviewPane({ keepVisible:false });
         };
         timeline.append(foldBtn);
       }
@@ -1701,7 +2142,7 @@ export function createWorkArtifactsDock({
       const visibleSteps = hiddenCount > 0 ? progressSteps.slice(hiddenCount) : progressSteps;
       visibleSteps.forEach((step, idx) => {
         const isCurrent = step.status === 'running' || (activeIdx < 0 && idx === visibleSteps.length - 1 && step.status === 'completed');
-        const row = el('div', `work-tri-step status-${step.status || 'completed'}${isCurrent ? ' is-focus' : ''}`);
+        const row = el('div', `work-tri-step status-${step.status || 'unconfirmed'}${isCurrent ? ' is-focus' : ''}`);
         const rail = el('span', 'work-tri-rail');
         if (isCurrent) {
           rail.append(el('span', `work-tri-ring${step.status === 'running' ? ' is-pulsing' : ''}`));
@@ -1711,22 +2152,110 @@ export function createWorkArtifactsDock({
         const states = {running:'执行中', completed:'已完成', failed:'失败', interrupted:'已中断',
           cancelled:'已取消', blocked:'受阻', pending:'待执行', partial:'部分完成', unconfirmed:'未确认完成'};
         const txt = el('span', 'work-tri-step-text', `${step.label || ''} · ${states[step.status] || step.status}`);
-        row.append(rail, txt);
+        row.append(rail);
+        if (step.receiptId) {
+          const detail = el('details', 'work-tri-receipt');
+          detail.dataset.receipt = step.receiptId;
+          detail.open = openReceipts.has(step.receiptId);
+          const summary = el('summary');
+          summary.append(txt);
+          const body = el('div', 'work-tri-receipt-body');
+          const comparison = step.expectationChangedFrom || step.expectationChangedBy;
+          if (comparison) {
+            const other=checks.find(c=>c.receiptId===comparison);
+            if (other && other.sourceRunId===step.sourceRunId) {
+              const note=el('div','work-check-stale work-check-expectation');
+              note.append(el('span','','两次检查的输入相同，预期不同。后一次通过只说明符合更改后的预期。'));
+              const link=el('button','work-check-back work-check-compare',
+                step.expectationChangedFrom?'查看原来的失败回执':'查看更改预期后的回执');
+              link.type='button';
+              if (other.sourceSeq) link.append(' #'+other.sourceSeq);
+              link.dataset.overviewAction='compare-'+step.receiptId;
+              link.onclick=()=>revealReceipt(comparison);
+              note.append(link);
+              body.append(note);
+            }
+          }
+          if (step.beforeWrite && step.checkLabel) {
+            const warning = el('div','work-check-stale');
+            warning.append(el('span','','检查启动后又有文件写入，这次结果只代表当时的版本。'));
+            const id = step.sourceRunId, seq = step.sourceSeq;
+            if (onSubagentDraft && id && id === currentRunId && Number.isSafeInteger(seq) && seq > 0) {
+              const draft = el('button','work-check-back work-check-redraft','拟一份复测请求');
+              draft.type = 'button';
+              draft.title = '追加到主输入框，确认后再发送';
+              draft.dataset.overviewAction = 'retest-' + step.receiptId;
+              draft.onclick = () => {
+                if (!draft.isConnected || id !== currentRunId || id !== getCurrentRunId?.() ||
+                    !progressSteps.some(s => s.sourceRunId === id && s.sourceSeq === seq &&
+                      s.receiptId === step.receiptId && s.beforeWrite && s.checkLabel)) return;
+                // Never paste a model command, path, test output or error into the draft.
+                onSubagentDraft(id, '本任务的检查（回执 #' + seq + '）启动后又有文件写入。' +
+                  '请先核对最新改动是否已按原要求复测。如果还没有，只复测受影响的部分。' +
+                  '保留现有源码和测试要求，汇报结果及仍未确认的内容。');
+              };
+              warning.append(draft);
+            }
+            body.append(warning);
+          }
+          const field = (name, value) => { body.append(el('div','work-tri-receipt-label',name), el('pre','',value)); };
+          if (step.detail) field('执行详情', step.detail);
+          else {
+            field(step.targetLabel, step.target || '工具没有提供完整参数');
+            if (Number.isSafeInteger(step.exitCode)) field('退出码', String(step.exitCode));
+            field('工具回执', step.output || (!step.received ? step.status === 'running' ? '等待工具返回结果' : '这次操作没有收到结束回执' : '工具已返回，没有可展示的输出'));
+          }
+          if (step.recheckedBy) {
+            const retryIndex = checks.findIndex(c=>c.receiptId===step.recheckedBy);
+            if (retryIndex>=0) {
+              const follow=el('button','work-check-back work-check-retry','查看同一参数的复测回执（第 '+(retryIndex+1)+' 次）');
+              follow.type='button';
+              follow.onclick=()=>revealReceipt(step.recheckedBy);
+              body.append(follow);
+            }
+          }
+          if (step.checkLabel && (comparison || repeatedLabels || checks.length > 4 || checks.some(c=>c.recheckedBy))) {
+            const back = el('button','work-check-back','返回检查记录');
+            back.type = 'button';
+            back.dataset.overviewAction = 'back-' + step.receiptId;
+            back.onclick = () => {
+              const findButton = () => Array.from(ovPane.querySelectorAll('.work-check-record'))
+                .find(node => node.dataset.overviewAction === 'check-' + step.receiptId);
+              if (!findButton()) {
+                checkView = checks.length>4 ? 'all' : 'recent';
+                renderOverviewPane();
+              }
+              const target = findButton();
+              target?.focus({preventScroll:true});
+              target?.scrollIntoView({block:'nearest',inline:'nearest'});
+            };
+            body.prepend(back);
+          }
+          detail.append(summary, body);
+          row.append(detail);
+        } else row.append(txt);
         timeline.append(row);
       });
       progBody.append(timeline);
     }
     card.append(progSec);
 
+    const usageSection=modelUsage.render(overviewUsage);
+    if (usageSection) card.append(el('div','work-tri-divider'),usageSection);
+
     // Divider 1
     card.append(el('div', 'work-tri-divider'));
 
     // Section 2: 产物 (Deliverables & Live Canvas Entry)
-    const { det: prodSec, body: prodBody } = makeTriSection('产物', true);
+    const { det: prodSec, body: prodBody } = makeTriSection('产物', 'products');
     const primaryFiles = (files || []).filter(f => f.category !== 'byproduct');
     const intermediateFiles = (files || []).filter(f => f.category === 'byproduct');
     const sbChanges = sandboxCheckouts.reduce((acc, s) => acc + ((s.diff?.changes || []).length), 0);
 
+    const recovery = checkpoints.find(cp => cp.recovery);
+    if (recovery && currentRunId && api) {
+      prodBody.append(el('div','work-tri-muted','上次版本回退未完成，部分文件可能已更改。'), checkpointRestoreButton(recovery));
+    }
     if (!primaryFiles.length && !devServerUrl && !fileChanges.length && !sbChanges && !intermediateFiles.length) {
       prodBody.append(el('div', 'work-tri-muted', '暂无产出文件'));
     } else {
@@ -1747,15 +2276,31 @@ export function createWorkArtifactsDock({
         list.append(devItem);
       }
 
+      const productNames = new Map();
+      for (const f of primaryFiles) {
+        const key = String(f.name).toLowerCase();
+        productNames.set(key, (productNames.get(key) || 0) + 1);
+      }
       for (const f of primaryFiles) {
         const extLow = String(f.extension || '').toLowerCase();
         const item = el('button', 'work-tri-item');
         item.type = 'button';
-        item.title = `${f.relativePath || f.name}${f.bytes ? ` · ${formatBytes(f.bytes)}` : ''}（点击打开画布预览或源码）`;
+        const available = f.available !== false;
+        const changed = f.deliveryVersion === 'changed';
+        item.disabled = !available;
+        item.title = `${f.relativePath || f.name}${f.bytes ? ` · ${formatBytes(f.bytes)}` : ''}（${available ? deliveryVersionNote(f) || '点击打开画布预览或源码' : f.reason || '文件已缺失'}）`;
         const ico = el('span', 'work-tri-ico');
         ico.innerHTML = CODE_EXTS.has(extLow) ? TRI_ICONS.code : (IMAGE_EXTS.has(extLow) ? TRI_ICONS.image : TRI_ICONS.doc);
         const name = el('span', 'work-tri-name', cleanStemLabel(f.name));
-        const ext = el('span', 'work-tri-ext', upperExtBadge(f));
+        if (productNames.get(String(f.name).toLowerCase()) > 1) {
+          const relative = String(f.relativePath || f.name).replaceAll('\\', '/');
+          const directory = relative.slice(0, relative.lastIndexOf('/') + 1);
+          const scope = f.sourceScope === 'project' ? '项目' : '任务';
+          const label = scope + (directory ? ' · ' + directory : '根目录');
+          name.append(el('span', 'work-tri-directory', label));
+          item.setAttribute('aria-label', f.name + '，' + label + '，' + (available ? changed ? '已改动' : '打开文件' : '缺失'));
+        }
+        const ext = el('span', `work-tri-ext${changed ? ' is-changed' : ''}`, available ? changed ? '已改动' : upperExtBadge(f) : '缺失');
         item.append(ico, name, ext);
         item.onclick = () => {
           selectedFileUrl = f.url;
@@ -1798,10 +2343,11 @@ export function createWorkArtifactsDock({
 
       prodBody.append(list);
 
-      if (checkpoints.length > 1) {
+      if (checkpoints.filter(cp => !cp.recovery).length > 1) {
         const cpMini = el('div', 'work-tri-cp-bar');
         cpMini.append(el('span', 'work-tri-cp-label', '时光机'));
         for (const cp of checkpoints) {
+          if (cp.recovery) continue;
           const b = el('button', 'work-cp-pill', `v${cp.version}`);
           b.type = 'button';
           b.title = `预览或回退至 v${cp.version} · ${cp.label || ''}`;
@@ -1817,7 +2363,7 @@ export function createWorkArtifactsDock({
     }
     if (intermediateFiles.length) {
       const details = el('details', 'work-overview-intermediate');
-      details.open = Boolean(keepIntermediateOpen);
+      details.dataset.section = 'intermediate';
       details.append(el('summary', '', '过程文件（' + intermediateFiles.length + '）'));
       for (const file of intermediateFiles) {
         const open = el('button', 'work-tri-item', file.relativePath || file.name);
@@ -1830,58 +2376,188 @@ export function createWorkArtifactsDock({
       }
       prodBody.append(details);
     }
+    const priorWrites = new Map();
+    for(const step of overviewOutcome?.interruptedWrites||[]){
+      if(step.sourceRunId===currentRunId)
+        priorWrites.set(JSON.stringify([step.sourceRunId,step.priorWriteAttempt,step.scope,step.target]),step);
+    }
+    for (const step of progressSteps) {
+      if (step.priorWriteAttempt && step.target)
+        priorWrites.set(JSON.stringify([step.sourceRunId, step.priorWriteAttempt, step.target]), step);
+    }
+    if (priorWrites.size) {
+      const history = el('details', 'work-overview-intermediate work-prior-writes');
+      history.dataset.section = 'prior-writes';
+      history.open = true;
+      const interrupted=[...priorWrites.values()].some(row=>row.interrupted);
+      history.append(el('summary', '', (interrupted?'中断前的写入记录（':'续接前的写入记录（') + priorWrites.size + '）'));
+      for (const step of priorWrites.values()) {
+        const item = el('div', 'work-tri-item');
+        const name = el('span', 'work-tri-name', step.target);
+        name.title = step.target;
+        const owner=step.member?'鼠族 · ':step.scope==='task'?'任务目录 · ':'';
+        item.append(name, el('span', 'work-tri-ext', owner+'第 ' + step.priorWriteAttempt + ' 次执行'));
+        const group=el('div','work-prior-entry');
+        group.append(item);
+        if (step.receiptId || step.file) {
+          const actions=el('div','work-prior-actions');
+          const jump=el('button','work-check-back work-prior-jump','查看回执');
+          jump.type='button';
+          jump.dataset.overviewAction='write-'+step.receiptId+(step.file?'-'+step.file:'');
+          jump.onclick=()=>revealReceipt(step.receiptId);
+          if (step.sourceRunId && Number.isSafeInteger(step.sourceSeq) && step.sourceSeq>0) {
+            const review=el('button','work-prior-compare');
+            const status=el('span','work-tri-ext');
+            status.setAttribute('role','status');
+            const id=step.sourceRunId, seq=step.sourceSeq;
+            const key=JSON.stringify([id,seq,step.file||0,!!step.interrupted]);
+            const draw=()=>{
+              const observed=priorComparisons.get(key);
+              const text={matches:'与当时写入一致',changed:'内容已变化，待核对',unavailable:'原位置无法核对',
+                unknown:'暂时无法比对内容',unreadable:'暂时无法比对内容',failed:'未能核对，请重试'};
+              review.disabled=observed?.busy===true;
+              review.textContent=review.disabled?'正在核对…':observed?'再次核对':'核对现状';
+              review.title=step.target;
+              if (observed?.state==='changed' && observed.prefix===true && Number.isSafeInteger(observed.extra) && observed.extra>0)
+                text.changed='原内容保留，末尾多了 '+observed.extra+' 字节';
+              else if (observed?.state==='changed' && observed.prefix===false)
+                text.changed='文件变长，原内容也有变化';
+              status.textContent=observed && !observed.busy ? text[observed.state] || text.unknown : '';
+              status.classList.toggle('is-accent',observed?.state==='matches');
+              status.classList.toggle('is-changed',observed?.state==='changed');
+              status.title=observed?.at ? new Date(observed.at).toLocaleString() : '';
+              status.dataset.state=observed?.state||'';
+            };
+            review.type='button';
+            review.dataset.overviewAction='compare-'+(step.file?key:step.receiptId);
+            review.onclick=async()=>{
+              if (priorComparisons.get(key)?.busy) return;
+              const pending={busy:true};
+              priorComparisons.set(key,pending);
+              draw();
+              let observed;
+              try {
+                const data=await api('/api/dimension/work/runs/'+encodeURIComponent(id)+'/write-state?seq='+seq+(step.file?'&file='+step.file:''),{cache:'no-store'});
+                if (data.runId!==id || data.file?.seq!==seq || data.file.attempt!==step.priorWriteAttempt) throw Error();
+                if(step.file && (data.file.file!==step.file || data.file.scope!==step.scope ||
+                    data.file.path!==step.target || (data.file.source==='ratkin')!==step.member))throw Error();
+                observed={state:data.file.writeVersion,at:data.checkedAt,
+                  prefix:data.file.originalPrefixUnchanged,extra:data.file.appendedBytes};
+              } catch { observed={state:'failed'}; }
+              if (priorComparisons.get(key)!==pending) return;
+              priorComparisons.set(key,observed);
+              if (review.isConnected) draw();
+              else if (!host.hidden && activeTab==='overview') renderOverviewPane();
+            };
+            draw();
+            actions.append(review);
+            if(step.receiptId)actions.append(jump);
+            actions.append(status);
+          } else actions.append(jump);
+          group.append(actions);
+        }
+        history.append(group);
+      }
+      history.append(el('div', 'work-tri-muted', '仅对照当时的写入记录。是否通过验收，以交付清单为准。'));
+      prodBody.append(history);
+    }
     if (overviewActions && !overviewActions.hidden) prodBody.append(overviewActions);
     card.append(prodSec);
+    const observed = [...new Set(observations.flatMap(group => group.paths))];
+    const omitted = observations.reduce((n, group) => n + group.omitted, 0);
+    if (observed.length || omitted) {
+      const { det, body } = makeTriSection('其他文件变化（' + (observed.length + omitted) + '）', 'observed');
+      det.classList.add('work-observed-files');
+      det.open = false;
+      body.append(el('div', 'work-tri-muted', '这些变化可能来自终端或其他编辑者。来源未确认，未计入本轮交付和撤销。'));
+      for (const path of observed) {
+        const item = el('button', 'work-tri-item');
+        item.type = 'button';
+        item.dataset.overviewAction = 'observed:' + path;
+        item.title = '复制项目相对路径 ' + path;
+        const label = el('span', 'work-tri-name', path);
+        label.style.cssText = 'white-space:normal;overflow-wrap:anywhere';
+        item.append(label, el('span', 'work-tri-ext', '复制路径'));
+        item.onclick = async () => {
+          try {
+            await copyMessageText(path);
+            messageActionNotice('已复制项目相对路径');
+          } catch { messageActionNotice('复制失败，请重试'); }
+        };
+        body.append(item);
+      }
+      if (omitted) body.append(el('div','work-tri-muted','另有 ' + omitted + ' 项未列出'));
+      card.append(det);
+    }
 
     // Divider 2
     card.append(el('div', 'work-tri-divider'));
 
-    // Section 3: 上传文件 (Workspace Folder & Uploaded Reference Images/Attachments)
-    const { det: upSec, body: upBody } = makeTriSection('上传文件', true);
+    const { det: upSec, body: upBody } = makeTriSection('已发送附件', 'uploads');
     if (!uploadedItems.length) {
-      const defItem = el('button', 'work-tri-item');
-      defItem.type = 'button';
-      const ico = el('span', 'work-tri-ico');
-      ico.innerHTML = TRI_ICONS.folder;
-      defItem.append(ico, el('span', 'work-tri-name', '隔离沙盒'));
-      defItem.onclick = () => onPickProjectCwd?.();
-      upBody.append(defItem);
+      upBody.append(el('div', 'work-tri-muted', '本次聊天暂无已发送附件'));
     } else {
       const upList = el('div', 'work-tri-list');
-      for (const u of uploadedItems) {
-        const btn = el('button', 'work-tri-item');
-        btn.type = 'button';
+      for (const { key, name, imageUrl, downloadUrl } of uploadedItems) {
+        const row = el('div', 'work-overview-attachment');
+        const action = el(imageUrl ? 'button' : 'a', 'work-tri-item');
         const ico = el('span', 'work-tri-ico');
-        ico.innerHTML = u.kind === 'folder' ? TRI_ICONS.folder : (u.kind === 'image' ? TRI_ICONS.image : TRI_ICONS.doc);
-        const name = el('span', 'work-tri-name', u.name || '文件');
-        btn.append(ico, name);
-        if (u.ext) btn.append(el('span', 'work-tri-ext', u.ext));
-        if (u.fullPath) btn.title = u.fullPath;
-        btn.onclick = () => {
-          if (u.kind === 'image' && u.imageUrl) {
+        ico.innerHTML = imageUrl ? TRI_ICONS.image : TRI_ICONS.doc;
+        action.append(ico, el('span', 'work-tri-name', name));
+        action.title = name;
+        if (imageUrl) {
+          action.type = 'button';
+          action.dataset.overviewAction = 'preview-' + key;
+          action.onclick = () => {
             const lb = document.getElementById('chatImageLightbox');
             const lbImg = document.getElementById('chatImageLightboxImg');
             if (lb && lbImg) {
-              lbImg.src = u.imageUrl;
+              lbImg.src = imageUrl;
               lb.hidden = false;
             } else {
-              window.open(u.imageUrl, '_blank', 'noopener');
+              window.open(imageUrl, '_blank', 'noopener');
             }
-          } else if (u.kind === 'folder') {
-            if (u.fullPath && window.chrome?.webview?.postMessage) {
-              window.__dimensionRevealPath?.(u.fullPath);
-            } else {
-              onPickProjectCwd?.();
-            }
+          };
+          row.append(action);
+          if (downloadUrl) {
+            const download = el('a', 'work-overview-download', '下载原件');
+            download.href = downloadUrl;
+            download.download = '';
+            download.title = name;
+            download.dataset.overviewAction = 'download-' + key;
+            row.append(download);
           }
-        };
-        upList.append(btn);
+        } else {
+          action.href = downloadUrl;
+          action.download = '';
+          action.dataset.overviewAction = 'download-' + key;
+          action.append(el('span', 'work-tri-ext', '下载'));
+          row.append(action);
+        }
+        upList.append(row);
       }
       upBody.append(upList);
     }
     card.append(upSec);
 
     ovPane.append(card);
+    const checkList = card.querySelector('.work-check-list');
+    if (checkList) checkList.scrollTop = checkScroll;
+    for (const section of card.querySelectorAll('details[data-section]')) {
+      const key = section.dataset.section;
+      if (previous.has(key)) section.open = previous.get(key);
+      if (key === focusedSection) section.firstElementChild.focus({ preventScroll: true });
+    }
+    if (focusedReceipt) {
+      for (const detail of card.querySelectorAll('details[data-receipt]')) {
+        if (detail.dataset.receipt === focusedReceipt) detail.firstElementChild.focus({ preventScroll:true });
+      }
+    } else if (earlierFocused) card.querySelector('.work-tri-earlier')?.focus({ preventScroll:true });
+    if (focusedAction) {
+      Array.from(card.querySelectorAll('[data-overview-action]'))
+        .find(node => node.dataset.overviewAction === focusedAction)?.focus({ preventScroll: true });
+    }
+    ovPane.scrollTop = scrollTop;
   }
 
   // =========================================================================
@@ -2011,31 +2687,38 @@ export function createWorkArtifactsDock({
       const statusMsg = el('p', 'work-dock-diff-msg');
       statusMsg.hidden = true;
 
-      if (!item.beforeOmitted) {
+      if (!item.beforeOmitted && !item.afterOmitted) {
         card.append(createChangeDiff(item.existedBefore ? (item.beforeContent || '') : '', item.afterContent || ''));
         if (!item.restored && currentRunId && api) {
+          const restoreRun = currentRunId;
           const actions = el('div', 'work-dock-diff-actions');
           const restoreBtn = el('button', 'work-action', item.existedBefore ? '恢复为修改前版本' : '撤销新建（删除文件）');
           restoreBtn.type = 'button';
 
-          const doRestore = async force => {
-            restoreBtn.disabled = true;
+          const doRestore = async restoreRevision => {
+            if (currentRunId !== restoreRun || !actions.isConnected || actions.dataset.busy) return;
+            actions.dataset.busy = '1';
+            for (const button of actions.children) button.disabled = true;
             statusMsg.hidden = false;
             statusMsg.textContent = '正在恢复文件…';
             try {
-              await api(`/api/dimension/work/runs/${encodeURIComponent(currentRunId)}/restore-file`, {
+              await api(`/api/dimension/work/runs/${encodeURIComponent(restoreRun)}/restore-file`, {
                 method: 'POST',
-                body: JSON.stringify({ relativePath: item.relativePath, force }),
+                body: JSON.stringify({ relativePath: item.relativePath, snapshotRevision: item.snapshotRevision,
+                  force: Boolean(restoreRevision), restoreRevision }),
               });
+              if (currentRunId !== restoreRun) return;
               item.restored = true;
               messageActionNotice(`已恢复：${item.relativePath}`);
               renderFileChangesStage();
             } catch (err) {
-              if (err?.status === 409 && !force) {
+              if (currentRunId !== restoreRun || !actions.isConnected) return;
+              delete actions.dataset.busy;
+              if (err?.status === 409 && err.restoreRevision && !restoreRevision) {
                 statusMsg.textContent = `${err.message || '目标文件在任务后已被外部修改'} `;
-                const confirmForce = el('button', 'work-action is-danger', '确认强制覆盖恢复');
+                const confirmForce = el('button', 'work-action is-danger', item.existedBefore ? '确认强制覆盖恢复' : '确认删除当前文件');
                 confirmForce.type = 'button';
-                confirmForce.onclick = () => void doRestore(true);
+                confirmForce.onclick = () => void doRestore(err.restoreRevision);
                 const cancelForce = el('button', 'work-action', '取消');
                 cancelForce.type = 'button';
                 cancelForce.onclick = () => { statusMsg.hidden = true; restoreBtn.disabled = false; actions.replaceChildren(restoreBtn); };
@@ -2044,6 +2727,7 @@ export function createWorkArtifactsDock({
               }
               statusMsg.textContent = err?.message || '恢复失败';
               restoreBtn.disabled = false;
+              actions.replaceChildren(restoreBtn);
             }
           };
 
@@ -2060,13 +2744,13 @@ export function createWorkArtifactsDock({
                 confirmLabel: '删除文件',
               });
             if (!ok) return;
-            void doRestore(false);
+            void doRestore();
           };
           actions.append(restoreBtn);
           card.append(actions);
         }
       } else {
-        card.append(el('p', 'work-dock-hint', '原文件超过 256 KiB，已省略行级快照对比。'));
+        card.append(el('p', 'work-dock-hint', '未保存完整的文件快照，无法比较或一键恢复。'));
       }
       card.append(statusMsg);
       wrap.append(card);
@@ -2205,8 +2889,9 @@ export function createWorkArtifactsDock({
 
     const renderRun = currentRunId, renderUrl = file?.url, renderMode = viewMode;
     const renderTick = manualRefreshTick, renderCp = activeCheckpointId;
+    const renderVersion = cacheKeyOfFile(file);
     const current = () => activeTab === 'artifacts' && currentRunId === renderRun &&
-      selectedFile()?.url === renderUrl && viewMode === renderMode &&
+      selectedFile()?.url === renderUrl && cacheKeyOfFile(selectedFile()) === renderVersion && viewMode === renderMode &&
       activeCheckpointId === renderCp && manualRefreshTick === renderTick;
     const activeCp = activeCheckpointId ? checkpoints.find(c => c.id === activeCheckpointId) : null;
     if (activeCp) {
@@ -2257,7 +2942,7 @@ export function createWorkArtifactsDock({
     const isSvg = SVG_EXTS.has(ext);
     const isHtml = HTML_EXTS.has(ext) || Boolean(file.previewUrl);
     const isMd = MD_EXTS.has(ext);
-    const bustToken = `${Math.round(file.mtimeMs || 0)}_${manualRefreshTick}`;
+    const bustToken = fileBustToken(file);
 
     if (viewMode === 'preview' && isSvg) {
       const wrap = el('div', `work-dock-img-wrap${viewportMode === 'mobile' ? ' is-mobile' : ''}`);
@@ -2332,6 +3017,76 @@ export function createWorkArtifactsDock({
     }
   }
 
+  function checkpointRestoreButton(curCp) {
+    const restoreRun = currentRunId;
+    const recovery = curCp.recovery === true;
+    const label = recovery ? '核对上次中断的回退' : `↺ 回退至 v${curCp.version}`;
+    const restoreBtn = el('button', 'work-cp-restore-btn' + (recovery ? ' work-resume-rollback' : ''), label);
+    restoreBtn.type = 'button';
+    restoreBtn.title = recovery ? '查看可以安全还原的文件，保留后续修改。' : '恢复此版本保存的文件。回退前会备份当前文件。';
+    restoreBtn.onclick = async () => {
+      const current = () => currentRunId === restoreRun && (recovery ? checkpoints.some(cp => cp.id === curCp.id && cp.recovery) : activeCheckpointId === curCp.id);
+      restoreBtn.disabled = true;
+      restoreBtn.textContent = '正在核对文件…';
+      try {
+        const base = `/api/dimension/work/runs/${encodeURIComponent(restoreRun)}`;
+        const plan = await api(base + '/preview-checkpoint', {
+          method:'POST',body:JSON.stringify({checkpointId:curCp.id}),
+        });
+        if (!current()) return;
+        if (!plan?.revision || !Array.isArray(plan.replacements) || !Array.isArray(plan.removals))
+          throw Error('无法确认文件清单，请刷新后重试。');
+        const lines = [recovery
+          ? '将撤销上次中断的回退。后来修改的文件保持原样。确认后结束本次恢复。'
+          : plan.keptUnlisted
+          ? '快照覆盖不完整，将保留未记录的文件。'
+          : '回退前会自动备份当前文件。'];
+        const list = (title,paths) => {
+          if (paths.length) lines.push('', title + '（' + paths.length + '）', ...paths);
+        };
+        if (recovery) list('保留当前内容，需自行核对',plan.conflicts || []);
+        list('将恢复',plan.replacements);
+        list('将删除',plan.removals);
+        if (plan.skippedFiles) lines.push('另有 ' + plan.skippedFiles + ' 个文件无法安全恢复，将跳过。');
+        const noChanges = !plan.replacements.length && !plan.removals.length;
+        if (recovery && noChanges) lines.push('没有需要自动还原的文件。');
+        if (!recovery && noChanges) {
+          messageActionNotice(plan.skippedFiles ? '可恢复的内容已一致，其余文件无法安全恢复。' : '此版本可恢复的文件已与当前内容一致。');
+          return;
+        }
+        const ok = await confirmDangerAction({
+          title: recovery ? '恢复回退前的文件' : '回退至 v' + curCp.version,
+          message: lines.join('\n'), confirmLabel: recovery ? (noChanges ? '结束恢复' : '确认恢复') : '确认回退',
+        });
+        if (!ok || !current()) return;
+        restoreBtn.textContent = '正在回退…';
+        const result = await api(base + '/restore-checkpoint', {
+          method: 'POST',
+          body: JSON.stringify({ checkpointId: curCp.id, revision:plan.revision }),
+        });
+        if (currentRunId !== restoreRun) return;
+        activeCheckpointId = '';
+        manualRefreshTick++;
+        sourceCache.clear();
+        messageActionNotice(result.keptUnlisted || result.skippedFiles
+          ? `已恢复 ${result.restoredFiles} 个文件，未纳入回退的文件已保留。`
+          : `已将工作台回退至 v${curCp.version}（回退前状态已自动备份）`);
+        onCheckpointRestored?.(currentRunId);
+        if (recovery) {
+          checkpoints = checkpoints.filter(cp => cp.id !== curCp.id);
+          renderOverviewPane();
+        } else renderArtifactsPane();
+      } catch (err) {
+        if (currentRunId !== restoreRun) return;
+        messageActionNotice(err?.message || '回退检查点失败');
+      } finally {
+        restoreBtn.disabled = false;
+        restoreBtn.textContent = label;
+      }
+    };
+    return restoreBtn;
+  }
+
   function renderCheckpointStrip() {
     checkpointStrip.replaceChildren();
     const showCp = checkpoints.length > 0 && (viewMode === 'preview' || viewMode === 'source');
@@ -2342,6 +3097,7 @@ export function createWorkArtifactsDock({
     pillsWrap.append(el('span', 'work-cp-label', '时光机'));
 
     for (const cp of checkpoints) {
+      if (cp.recovery) continue;
       const active = activeCheckpointId === cp.id;
       const btn = el('button', `work-cp-pill${active ? ' is-active' : ''}`, `v${cp.version}`);
       btn.type = 'button';
@@ -2367,36 +3123,7 @@ export function createWorkArtifactsDock({
     if (activeCheckpointId) {
       const curCp = checkpoints.find(c => c.id === activeCheckpointId);
       if (curCp && currentRunId && api) {
-        const restoreBtn = el('button', 'work-cp-restore-btn', `↺ 回退至 v${curCp.version}`);
-        restoreBtn.type = 'button';
-        restoreBtn.title = '将工作台代码一键恢复到此轮状态（回退前会自动生成防手滑备份）';
-        restoreBtn.onclick = async () => {
-          const ok = await confirmDangerAction({
-            title: `回退至 v${curCp.version}`,
-            message: `将把工作台代码整体恢复到 v${curCp.version}${curCp.label ? `（${curCp.label}）` : ''} 的状态，此后的所有改动都会被覆盖。回退前会自动生成一份备份，必要时可从备份找回。`,
-            confirmLabel: '确认回退',
-          });
-          if (!ok) return;
-          restoreBtn.disabled = true;
-          restoreBtn.textContent = '正在回退…';
-          try {
-            await api(`/api/dimension/work/runs/${encodeURIComponent(currentRunId)}/restore-checkpoint`, {
-              method: 'POST',
-              body: JSON.stringify({ checkpointId: curCp.id }),
-            });
-            activeCheckpointId = '';
-            manualRefreshTick++;
-            sourceCache.clear();
-            messageActionNotice(`已将工作台回退至 v${curCp.version}（回退前状态已自动备份）`);
-            onCheckpointRestored?.(currentRunId);
-            renderArtifactsPane();
-          } catch (err) {
-            messageActionNotice(err?.message || '回退检查点失败');
-            restoreBtn.disabled = false;
-            restoreBtn.textContent = `↺ 回退至 v${curCp.version}`;
-          }
-        };
-        checkpointStrip.append(restoreBtn);
+        checkpointStrip.append(checkpointRestoreButton(curCp));
       }
     }
   }
@@ -2559,6 +3286,10 @@ export function createWorkArtifactsDock({
     }
 
     actionStrip.hidden = false;
+    if (cur?.available && !activeCheckpointId) {
+      const note = deliveryVersionNote(cur);
+      if (note) selectorBar.append(el('span', `work-dock-version-note${cur.deliveryVersion === 'changed' ? ' is-changed' : ''}`, note));
+    }
     const ext = String(cur?.extension || '.html').toLowerCase();
     const isHtmlOrSvg = HTML_EXTS.has(ext) || SVG_EXTS.has(ext) || Boolean(cur?.previewUrl);
     const hasDualView = isHtmlOrSvg || MD_EXTS.has(ext);
@@ -2612,10 +3343,17 @@ export function createWorkArtifactsDock({
     }
 
     if (cur?.available && !activeCheckpointId) {
-      const dlLink = el('a', 'work-action', '下载');
-      dlLink.href = `${cur.url}${cur.url.includes('?') ? '&' : '?'}download=1`;
-      dlLink.download = cur.name;
-      actionStrip.append(dlLink);
+      const download = el('button', 'work-action', '下载');
+      download.type = 'button';
+      download.onclick = async () => {
+        download.disabled = true;
+        const separator = cur.url.includes('?') ? '&' : '?';
+        const version = cur.contentVersion ? `&version=${encodeURIComponent(cur.contentVersion)}` : '';
+        try { await downloadWorkArtifact(`${cur.url}${separator}download=1${version}`,cur.name); }
+        catch (err) { messageActionNotice(err.message || '无法下载文件'); }
+        finally { download.disabled = false; }
+      };
+      actionStrip.append(download);
     }
 
     void renderSelectedFileStage(cur);
@@ -2701,7 +3439,7 @@ export function createWorkArtifactsDock({
   }
 
   function isSubagentDead(status) {
-    return status === 'shutdown' || status === 'killed';
+    return status === 'shutdown' || status === 'killed' || status === 'offline';
   }
 
   function subagentStatusLabel(status) {
@@ -2710,6 +3448,10 @@ export function createWorkArtifactsDock({
     if (status === 'running') return '运行中';
     if (status === 'waiting') return '待命';
     if (status === 'completed') return '已完成';
+    if (status === 'incomplete') return '未完成';
+    if (status === 'needs_review') return '待复核';
+    if (status === 'unconfirmed') return '未确认';
+    if (status === 'offline') return '已离线';
     if (status === 'killed') return '已解散';
     if (status === 'shutdown') return '已关闭';
     if (status === 'cancelled') return '已取消';
@@ -2801,6 +3543,8 @@ export function createWorkArtifactsDock({
       id: postId,
       seq: Number(rawPost.seq) || (swarmBoardPosts.length + 1),
       author: String(rawPost.author || 'coordinator'),
+      authorAgentId: String(rawPost.authorAgentId || ''),
+      authorTurn: Number(rawPost.authorTurn || 0),
       authorLabel: String(rawPost.authorLabel || rawPost.author || '主控'),
       mentions: Array.isArray(rawPost.mentions) ? rawPost.mentions.map(String) : [],
       message: msg,
@@ -2883,6 +3627,9 @@ export function createWorkArtifactsDock({
     if (payload.source) entry.source = String(payload.source);
     if (payload.sourceLabel) entry.sourceLabel = String(payload.sourceLabel);
     if (payload.model) entry.model = String(payload.model);
+    if (payload.modelRoute) entry.modelRoute = payload.modelRoute;
+    if (payload.phase === 'input') entry.handoff = null;
+    else if (payload.handoff && Number(payload.handoff.turn || 0) >= Number(entry.turnCount || 0)) entry.handoff = payload.handoff;
     if (typeof payload.forkContext === 'boolean') entry.forkContext = payload.forkContext;
     if (typeof payload.interactive === 'boolean') entry.interactive = payload.interactive;
     if (payload.prompt && (!entry.prompt || payload.prompt.length >= entry.prompt.length)) {
@@ -2905,51 +3652,31 @@ export function createWorkArtifactsDock({
       }
     } else if (phase === 'input') {
       entry.status = String(payload.status || activeSt);
+      if (payload.turnCount) {
+        entry.text = '';
+        entry.progress = '';
+      }
       entry.error = '';
       const msg = String(payload.inputMessage || payload.message || '').trim();
       if (msg) {
         const lastIn = entry.inputs[entry.inputs.length - 1];
-        if (!lastIn || lastIn.message !== msg) {
+        if (!lastIn || lastIn.message !== msg || lastIn.turn !== entry.turnCount) {
           entry.inputs.push({ message: msg, fromUser: Boolean(payload.fromUser), turn: entry.turnCount });
         }
       }
     } else if (phase === 'progress') {
-      if (payload.progress) entry.progress = String(payload.progress);
-      if (!isSubagentDead(entry.status) && entry.status !== 'completed' && entry.status !== 'waiting' && entry.status !== 'errored' && entry.status !== 'failed') {
+      if (!isSubagentDead(entry.status) && !subagentNeedsReview(entry.status) &&
+          !['completed', 'waiting', 'cancelled'].includes(entry.status)) {
+        if (payload.progress) entry.progress = String(payload.progress);
         entry.status = String(payload.status || activeSt);
       }
     } else if (phase === 'step' && payload.step && typeof payload.step === 'object') {
-      const st = payload.step;
-      const stepId = String(st.id || `step-${entry.steps.length + 1}`);
-      const existing = entry.stepIndex.get(stepId);
-      if (existing) {
-        if (st.toolName) existing.toolName = String(st.toolName);
-        if (st.actionCategory) existing.actionCategory = String(st.actionCategory);
-        if (st.verb) existing.verb = String(st.verb);
-        if (st.target) existing.target = String(st.target);
-        if (st.status) existing.status = String(st.status);
-        if (st.output) existing.output = String(st.output);
-        if (typeof st.isError === 'boolean') existing.isError = st.isError;
-      } else {
-        const rec = {
-          id: stepId,
-          kind: String(st.kind || 'tool_start'),
-          toolName: String(st.toolName || ''),
-          actionCategory: String(st.actionCategory || 'tool'),
-          verb: String(st.verb || '执行操作'),
-          target: String(st.target || st.toolName || ''),
-          status: String(st.status || (st.kind === 'tool_end' ? (st.isError ? 'failed' : 'completed') : 'running')),
-          output: String(st.output || ''),
-          isError: Boolean(st.isError),
-        };
-        entry.steps.push(rec);
-        entry.stepIndex.set(stepId, rec);
-        if (entry.steps.length > 120) {
-          const dropped = entry.steps.shift();
-          if (dropped) entry.stepIndex.delete(dropped.id);
-        }
-      }
-      if (entry.steps.length > entry.toolCount) entry.toolCount = entry.steps.length;
+      mergeMemberStep(entry, payload.step, payload.turnCount || entry.turnCount);
+      entry.toolCount = Math.max(entry.toolCount, entry.steps.length);
+    } else if (phase === 'settled') {
+      entry.status = String(payload.status || 'unconfirmed');
+      entry.text = String(payload.text || '');
+      entry.error = String(payload.error || '');
     } else if (phase === 'completed') {
       entry.status = String(payload.status || (entry.kind === 'swarm' ? 'waiting' : 'completed'));
       if (payload.text) entry.text = String(payload.text);
@@ -2960,12 +3687,15 @@ export function createWorkArtifactsDock({
     } else if (phase === 'failed') {
       entry.status = payload.status === 'cancelled' ? 'cancelled' : 'errored';
       if (payload.error) entry.error = String(payload.error);
-      if (payload.text && !entry.text) entry.text = String(payload.text);
+      entry.text = String(payload.text || '');
     } else if (payload.status) {
       entry.status = String(payload.status);
       if (isSubagentDead(entry.status)) entry.interactive = false;
     }
 
+    if (payload.availability === 'offline' && entry.status !== 'shutdown' && entry.status !== 'killed') {
+      entry.status = 'offline'; entry.interactive = false;
+    }
     if (Array.isArray(payload.inputs) && !phase) {
       for (const inp of payload.inputs) {
         if (!inp || !inp.message) continue;
@@ -2980,25 +3710,9 @@ export function createWorkArtifactsDock({
         if (s && !entry.artifacts.includes(s)) entry.artifacts.push(s);
       }
     }
+    if (payload.stepsTrimmed) entry.stepsTrimmed = true;
     if (Array.isArray(payload.steps) && payload.steps.length && !phase) {
-      for (const st of payload.steps) {
-        if (!st || typeof st !== 'object') continue;
-        const stepId = String(st.id || `step-${entry.steps.length + 1}`);
-        if (entry.stepIndex.has(stepId)) continue;
-        const rec = {
-          id: stepId,
-          kind: String(st.kind || 'tool_end'),
-          toolName: String(st.toolName || ''),
-          actionCategory: String(st.actionCategory || 'tool'),
-          verb: String(st.verb || '执行操作'),
-          target: String(st.target || st.toolName || ''),
-          status: String(st.status || (st.isError ? 'failed' : 'completed')),
-          output: String(st.output || ''),
-          isError: Boolean(st.isError),
-        };
-        entry.steps.push(rec);
-        entry.stepIndex.set(stepId, rec);
-      }
+      for (const st of payload.steps) mergeMemberStep(entry, st);
     }
     if (!phase && payload.text) entry.text = String(payload.text);
     if (!phase && payload.error) entry.error = String(payload.error);
@@ -3034,7 +3748,7 @@ export function createWorkArtifactsDock({
       if (targetId === BOARD_VIEW_ID) {
         const res = await api(`/api/dimension/work/runs/${encodeURIComponent(rid)}/subagents/board`, {
           method: 'POST',
-          body: { message, interrupt },
+          body: JSON.stringify({ message, interrupt }),
         });
         clearSentDraft();
         if (res?.post) {
@@ -3044,16 +3758,24 @@ export function createWorkArtifactsDock({
         }
         renderSubagentsPane();
       } else {
+        const submittedEntry = subagentMap.get(targetId);
+        const submittedTurn = submittedEntry?.turnCount;
         await api(`/api/dimension/work/runs/${encodeURIComponent(rid)}/subagents/${encodeURIComponent(targetId)}/input`, {
           method: 'POST',
-          body: { message, interrupt },
+          body: JSON.stringify({ message, interrupt }),
         });
         clearSentDraft();
         const targetEntry = subagentMap.get(targetId);
+        // The streamed input and even its result can arrive before the POST response.
+        if (!targetEntry || targetEntry !== submittedEntry || targetEntry.turnCount !== submittedTurn ||
+            isSubagentDead(targetEntry.status)) return;
+        // The board confirms receipt before the member starts its next turn.
+        // Only the streamed event has the correct turn number for queued work.
+        if (targetEntry.kind === 'swarm') return;
         mergeSubagentEvent({
           subagentId: targetId,
           phase: 'input',
-          status: targetEntry?.kind === 'swarm' ? 'working' : 'running',
+          status: 'running',
           inputMessage: message,
           fromUser: true,
         });
@@ -3124,6 +3846,51 @@ export function createWorkArtifactsDock({
     return frag;
   }
 
+  // The coordinator's checks and the member's handoff are separate records.
+  // Show the last completed project check, without claiming it covers a given
+  // member or changing any historical handoff text, status or copy action.
+  function renderProjectCheckLink(button) {
+    const id = button.dataset.runId;
+    let last;
+    if (id && id === currentRunId && id === getCurrentRunId?.()) {
+      for (const row of progressSteps) {
+        if (row.sourceRunId === id && row.receiptId && row.checkLabel && row.received &&
+            ['command','check'].includes(row.category) && Number.isSafeInteger(row.sourceSeq) &&
+            (!last || row.sourceSeq > last.sourceSeq)) last = row;
+      }
+    }
+    button.hidden = !last;
+    if (!last) {
+      button.replaceChildren();
+      button.onclick = null;
+      return;
+    }
+    const label = last.beforeWrite ? '改动前启动' : last.checkLabel;
+    const state = last.beforeWrite ? 'unconfirmed' : last.status;
+    const receipt = last.receiptId;
+    if (button.childElementCount && button.dataset.state === state && button.dataset.receiptId === receipt && button.dataset.label === label) return;
+    button.dataset.state = state;
+    button.dataset.receiptId = receipt;
+    button.dataset.label = label;
+    button.replaceChildren(el('span','','主会话最近检查'), el('span','wb-project-check-label',label), el('span','','查看回执 ›'));
+    button.onclick = () => {
+      if (!button.isConnected || button.hidden || id !== currentRunId || id !== getCurrentRunId?.() ||
+          !progressSteps.some(row => row.sourceRunId===id && row.receiptId===receipt && row.received && row.checkLabel)) return;
+      openPanel('overview');
+      if (currentRunId === id) revealReceipt(receipt);
+    };
+  }
+
+  function projectCheckLink(id) {
+    const button = el('button','wb-project-check');
+    button.type = 'button';
+    button.dataset.runId = id;
+    button.dataset.hiveControl = 'project-check';
+    button.title = '查看主会话的检查范围，成员交接记录按当时的状态保留';
+    renderProjectCheckLink(button);
+    return button;
+  }
+
   function buildSubagentRowPreview(item) {
     const active = isSubagentBusy(item.status);
     const lastStep = item.steps.length ? item.steps[item.steps.length - 1] : null;
@@ -3135,6 +3902,7 @@ export function createWorkArtifactsDock({
     }
     if (item.error) return cleanSubagentPreview(item.error);
     if (item.text) return cleanSubagentPreview(item.text);
+    if (item.status === 'offline') return '历史成员';
     if (item.status === 'killed') return '已解散';
     if (item.status === 'shutdown') return '已关闭';
     if (item.status === 'waiting') return item.prompt ? cleanSubagentPreview(item.prompt) : '休眠待命中';
@@ -3162,6 +3930,7 @@ export function createWorkArtifactsDock({
   function findRatkinByAuthor(authorName) {
     const raw = String(authorName || '').trim().toLowerCase();
     if (!raw || raw === 'coordinator' || raw === 'user') return null;
+    let match = null;
     for (const id of subagentOrder) {
       const it = subagentMap.get(id);
       if (!it) continue;
@@ -3170,14 +3939,16 @@ export function createWorkArtifactsDock({
         String(it.nickname || '').toLowerCase() === raw ||
         String(it.id || '').toLowerCase() === raw
       ) {
-        return it;
+        // The board in older releases stored names only. If the name was reused,
+        // a shortcut to either member would be misleading.
+        if (match) return null;
+        match = it;
       }
     }
-    return null;
+    return match;
   }
 
-  function resolveAdvisorVisual() {
-    const info = typeof getAdvisorInfo === 'function' ? getAdvisorInfo() : null;
+  function resolveAdvisorVisual(info = getAdvisorInfo?.()) {
     const activeSkin = String(info?.skinKey || '').trim();
     const matchedPet = USER_RATKIN_PETS.find(p => p.key === activeSkin) || null;
     const name = matchedPet ? matchedPet.name : (info?.name || '小顾问');
@@ -3208,6 +3979,7 @@ export function createWorkArtifactsDock({
       bTab.setAttribute('role', 'tab');
       bTab.setAttribute('aria-selected', String(isBoardSel));
       bTab.dataset.subagentId = BOARD_VIEW_ID;
+      bTab.dataset.hiveControl = 'tab-'+BOARD_VIEW_ID;
       const qAv = el('img', 'wb-sub-qavatar');
       qAv.alt = leader.name;
       applyRatkinAvatarToImg(qAv, leader.recipe, { size: 48, variant: 'portrait' });
@@ -3229,6 +4001,7 @@ export function createWorkArtifactsDock({
       tabBtn.setAttribute('role', 'tab');
       tabBtn.setAttribute('aria-selected', String(isSelected));
       tabBtn.dataset.subagentId = item.id;
+      tabBtn.dataset.hiveControl = 'tab-'+item.id;
       const qAv = el('img', 'wb-sub-qavatar');
       qAv.alt = profile.givenName;
       applyRatkinAvatarToImg(qAv, item.id, { size: 48, variant: 'portrait' });
@@ -3248,6 +4021,9 @@ export function createWorkArtifactsDock({
 
   function renderSubagentsPane() {
     const previousThread = subagentsBody.dataset.thread;
+    const active = document.activeElement;
+    const focusKey = subagentsShellPane.contains(active) ? active.dataset.hiveControl : '';
+    const petHadFocus = active?.matches('.wb-hive-advisor-slot .wpet-item');
     const scrollTop = subagentsBody.scrollTop;
     const atEnd = subagentsBody.scrollHeight - subagentsBody.clientHeight - scrollTop < 36;
     const previousRect = subagentsBody.querySelector('.wb-hive-advisor-slot .wpet-item')?.getBoundingClientRect();
@@ -3259,6 +4035,13 @@ export function createWorkArtifactsDock({
     } else if (previousThread !== thread) subagentsBody.scrollTop = 0;
     if (!host.hidden && shellTab === 'subagents') {
       setAdvisorSlot?.(subagentsBody.querySelector('.wb-hive-advisor-slot'), previousRect);
+      // Roster events and appearance changes rebuild the list. Keep keyboard
+      // navigation on the same control, including when the pet is reattached.
+      if (previousThread === thread && document.activeElement === document.body && (petHadFocus || focusKey)) {
+        const next = petHadFocus ? subagentsBody.querySelector('.wb-hive-advisor-slot .wpet-item')
+          : subagentsShellPane.querySelector('[data-hive-control="'+CSS.escape(focusKey)+'"]');
+        next?.focus({preventScroll:true});
+      }
     }
   }
 
@@ -3277,7 +4060,8 @@ export function createWorkArtifactsDock({
 
     // 1) QQ Group Collaboration Board View (group leader dispatches & handoffs with Ratkin portraits)
     if (subagentViewMode === 'board') {
-      syncSubComposer(null, { isBoard: true });
+      const historic = allItems.some(x=>x.status==='offline') && allItems.every(x=>isSubagentDead(x.status));
+      syncSubComposer(null, { isBoard: !historic });
       subagentsBackBtn.hidden = false;
       subagentsHeadAvatar.hidden = false;
       subagentsHeadAvatar.alt = leader.name;
@@ -3380,7 +4164,8 @@ export function createWorkArtifactsDock({
       const deadItems = allItems.filter(s => isSubagentDead(s.status));
       const aliveItems = allItems.filter(s => !isSubagentDead(s.status));
       const idleAliveCount = Math.max(0, aliveItems.length - busyItems.length);
-      const visibleItems = showDismissedRatkins ? allItems : aliveItems;
+      const offlineOnly = deadItems.length > 0 && deadItems.every(s=>s.status==='offline') && !aliveItems.length;
+      const visibleItems = showDismissedRatkins || offlineOnly ? allItems : aliveItems;
 
       if (busyItems.length > 0) {
         subagentsSummaryEl.textContent = `${busyItems.length} 在干`;
@@ -3400,11 +4185,13 @@ export function createWorkArtifactsDock({
       leaderCard.setAttribute('role', 'button');
       leaderCard.tabIndex = 0;
       leaderCard.dataset.subagentId = BOARD_VIEW_ID;
+      leaderCard.dataset.hiveControl = 'leader-card';
       leaderCard.setAttribute('aria-label', '打开鼠族协作群');
 
       const leaderTopBar = el('div', 'wb-hive-core-head');
       const leaderBadge = el('span', 'wb-hive-core-pill is-leader', '群主 · 协作群');
       const cycleLeaderBtn = el('button', 'wb-hive-mini-btn', '换群主');
+      cycleLeaderBtn.dataset.hiveControl = 'cycle-leader';
       cycleLeaderBtn.type = 'button';
       cycleLeaderBtn.title = '切换下一位女性特殊鼠鼠群主';
       cycleLeaderBtn.onclick = e => {
@@ -3416,12 +4203,14 @@ export function createWorkArtifactsDock({
       leaderTopBar.append(leaderBadge, cycleLeaderBtn);
 
       const leaderStage = el('button', 'wb-hive-stage is-leader');
+      leaderStage.dataset.hiveControl = 'leader-pawn';
       const leaderShadow = el('span', 'wb-hive-shadow');
       const leaderSprite = el('img', `wb-hive-pawn ${busyItems.length ? 'yayo-social' : 'yayo-wiggle'}`);
       leaderSprite.alt = leader.name;
       applyRatkinAvatarToImg(leaderSprite, leader.recipe, { size: 136, variant: 'full' });
 
       const toasterBtn = el('button', 'wb-hive-toaster wpet-toaster is-visible');
+      toasterBtn.dataset.hiveControl = 'toaster';
       toasterBtn.type = 'button';
       toasterBtn.title = '复古烤面包机 · 群主派单/收件动画（点击试演）';
       toasterBtn.setAttribute('aria-label', '试演群主烤面包机派单与收件动画');
@@ -3460,6 +4249,7 @@ export function createWorkArtifactsDock({
       };
 
       const advisorCard = el('div', 'wb-hive-core is-advisor');
+      advisorCard.dataset.hiveControl = 'advisor-card';
       advisorCard.setAttribute('role', 'button');
       advisorCard.tabIndex = 0;
       advisorCard.title = '打开旁聊小顾问窗口';
@@ -3504,6 +4294,7 @@ export function createWorkArtifactsDock({
         dot.title = `切换旁聊小人：${ch.label}`;
         dot.setAttribute('aria-label', ch.label);
         dot.dataset.skinKey = ch.key;
+        dot.dataset.hiveControl = 'skin-'+ch.key;
         const img = el('img', '');
         img.src = ch.thumb;
         img.alt = ch.label;
@@ -3529,7 +4320,7 @@ export function createWorkArtifactsDock({
 
       const floor = el('div', 'wb-hive-shared-floor');
       leaderStage.type = 'button';
-      leaderStage.setAttribute('aria-label', leaderCard.title);
+      leaderStage.setAttribute('aria-label', leaderCard.getAttribute('aria-label'));
       advStage.setAttribute('aria-label', advisorCard.title);
       leaderStage.onclick = openGroupBoard;
       if (!hasLiveAdvisor) { advStage.type = 'button'; advStage.onclick = openAdvisorChat; }
@@ -3541,21 +4332,23 @@ export function createWorkArtifactsDock({
       const statusBar = el('div', 'wb-hive-bar');
       const barLeft = el('div', 'wb-hive-bar-left');
       const livePill = el('span', `wb-hive-live-pill${busyItems.length ? ' is-live' : ''}`);
-      livePill.append(el('span', 'wb-hive-live-dot'), el('span', '', busyItems.length ? 'Live' : '待命'));
+      livePill.append(el('span', 'wb-hive-live-dot'), el('span', '', offlineOnly ? '已离线' : busyItems.length ? 'Live' : '待命'));
       const countText = aliveItems.length
         ? `${busyItems.length} 在干 · ${idleAliveCount} 待命`
-        : '等待群主派单';
+        : offlineOnly ? '历史成员' : '等待群主派单';
       barLeft.append(livePill, el('span', 'wb-hive-bar-counts', countText));
 
       const barRight = el('div', 'wb-hive-bar-right');
       if (hasBoard) {
         const groupBtn = el('button', 'wb-hive-bar-btn', `群聊 ${swarmBoardPosts.length} ↗`);
+        groupBtn.dataset.hiveControl = 'group-chat';
         groupBtn.type = 'button';
         groupBtn.onclick = openGroupBoard;
         barRight.append(groupBtn);
       }
-      if (deadItems.length > 0) {
-        const dismissedBtn = el('button', `wb-hive-bar-btn${showDismissedRatkins ? ' is-on' : ''}`, `显示已撤 (${deadItems.length})`);
+      if (deadItems.length > 0 && !offlineOnly) {
+        const dismissedBtn = el('button', `wb-hive-bar-btn${showDismissedRatkins ? ' is-on' : ''}`, (deadItems.some(s=>s.status==='offline') ? `历史成员 (${deadItems.length})` : `显示已撤 (${deadItems.length})`));
+        dismissedBtn.dataset.hiveControl = 'dismissed';
         dismissedBtn.type = 'button';
         dismissedBtn.onclick = () => {
           showDismissedRatkins = !showDismissedRatkins;
@@ -3565,6 +4358,8 @@ export function createWorkArtifactsDock({
       }
       statusBar.append(barLeft, barRight);
       hiveRoot.append(statusBar);
+      if (allItems.some(item => item.runId === currentRunId && item.kind === 'swarm'))
+        hiveRoot.append(projectCheckLink(currentRunId));
 
       // === HIVE WORKSTATION CELLS GRID (Rows of Ratkin Boxes with Yayo's Animation Actions) ===
       if (!visibleItems.length) {
@@ -3593,6 +4388,7 @@ export function createWorkArtifactsDock({
           cell.setAttribute('role', 'listitem');
           cell.tabIndex = 0;
           cell.dataset.subagentId = item.id;
+          cell.dataset.hiveControl = 'member-'+item.id;
           cell.dataset.motion = motion.animClass;
 
           const cellTop = el('div', 'wb-hive-cell-top');
@@ -3602,13 +4398,14 @@ export function createWorkArtifactsDock({
           } else {
             actChip.append(el('span', `wb-sub-qdot status-${item.status}`));
           }
-          actChip.append(el('span', '', motion.actionLabel));
+          actChip.append(el('span', '', item.status === 'offline' ? '已离线' : motion.actionLabel));
 
           const statWrap = el('div', 'wb-hive-cell-top-r');
           const stepsCount = Math.max(item.toolCount || 0, item.steps.length);
           const durStr = formatSubagentDuration(item.durationMs);
           let statText = '';
           if (isErrored) statText = '异常';
+          else if (['incomplete','needs_review','unconfirmed'].includes(item.status)) statText = subagentStatusLabel(item.status);
           else if (stepsCount > 0) statText = `${stepsCount} 步`;
           else if (durStr) statText = durStr;
           else if (item.kind === 'swarm') statText = '蜂群';
@@ -3655,9 +4452,12 @@ export function createWorkArtifactsDock({
           const jobSpan = el('span', 'wb-hive-cell-job', profile.jobTitle);
           nameLine.append(givenSpan, el('span', 'wb-hive-cell-dot', '·'), jobSpan);
 
-          const previewText = buildSubagentRowPreview(item);
+          const handedOver = !isRunning && !isErrored && !item.error && item.kind === 'swarm' &&
+            item.handoff?.outcome === 'changes_pending_review' && item.handoff.turn === item.turnCount &&
+            !item.handoff.budget_exhausted && !item.handoff.omitted_possible_effects;
+          const previewText = handedOver ? '已交接改动，点击核对' : buildSubagentRowPreview(item);
           const previewEl = el('div', 'wb-hive-cell-preview', previewText);
-          previewEl.setAttribute('data-i18n-skip', '');
+          if (!handedOver) previewEl.setAttribute('data-i18n-skip', '');
 
           cellFoot.append(nameLine, previewEl);
 
@@ -3750,6 +4550,48 @@ export function createWorkArtifactsDock({
     if (current.agentType && current.agentType !== 'cli') metaParts.push(current.agentType);
     if (current.worktreeBranch) metaParts.push(`worktree · ${current.worktreeBranch}`);
     if (current.model) metaParts.push(current.model);
+    let routingNote;
+    if (current.modelRoute) {
+      const route = current.modelRoute;
+      metaParts.push([route.engineId,route.providerId].filter(Boolean).join(' / '));
+      const attempts = Array.isArray(route.fallbackHistory) && route.fallbackHistory.length
+        ? route.fallbackHistory : route.fallbackFrom ? [route.fallbackFrom] : [];
+      if (attempts.length) {
+        const reasons = attempts.map(from => {
+          const explanation = {401:'认证失败',402:'请检查余额或计费权限',403:'拒绝访问',404:'接口或模型不存在',429:'请求受限'}[from.httpStatus];
+          const reason = from.reason === 'peer_auth' ? '同任务已收到 HTTP 401，本成员未重复请求' :
+            from.reason === 'peer_billing' ? '同任务已收到 HTTP 402，本成员未重复请求' :
+            from.reason === 'cli_eligibility' ? '当前地区不可用' : from.httpStatus
+            ? [explanation,'HTTP ' + from.httpStatus].filter(Boolean).join(' · ') : '请求未发出';
+          return `${[from.engineId, from.providerId, from.model].filter(Boolean).join(' / ')}（${reason}）`;
+        });
+        routingNote = '开工前自动改派\n' + reasons.join('\n');
+      }
+      if (route.skippedEngine === 'antigravity' && !attempts.some(from => from.reason === 'cli_eligibility')) {
+        const skip = '本任务刚收到地区限制，暂时跳过 Antigravity';
+        routingNote = routingNote ? skip + '\n' + routingNote : skip;
+      }
+      const labels = {planning:'规划',frontend:'前端',backend:'后端',debugging:'排错',review:'审查',testing:'测试',data:'数据处理',writing:'写作',research:'资料调研',routine:'常规'};
+      if (route.specialtyMatched) metaParts.push('专长匹配 · '+(labels[route.specialty] || route.specialty));
+      if (route.benchmark?.rank) {
+        const score = Number.isFinite(route.benchmark.score) ? `${route.benchmark.score} 分 · ` : '';
+        const tasks = {javascript:'JavaScript',typescript:'TypeScript',python:'Python',tablejoin:'表格连接',tablereformat:'表格格式转换'};
+        const benchmarkLabel = tasks[route.benchmarkTask] || route.benchmarkCategory;
+        const reference = route.benchmarkApplied === false ? '（参考）' : '';
+        metaParts.push(`LiveBench ${route.benchmarkRelease} · ${benchmarkLabel} ${score}${route.benchmark.rank}/${route.benchmark.of}${reference}`);
+        if (route.benchmarkModel && route.benchmarkModel !== route.model) metaParts.push('评测型号 · '+route.benchmarkModel);
+      }
+      if (Number.isInteger(route.benchmarkComparedModels)) {
+        const covered = route.benchmarkComparedModels;
+        const candidates = route.benchmarkCandidateRoutes;
+        if (covered < 2 && candidates > 1) metaParts.push(`同版评测覆盖 ${covered} 个型号 · 按设置派工`);
+        else if (covered >= 2 && covered < candidates) metaParts.push(`同版可比较型号 · ${covered} 个`);
+      } else if (route.benchmarkDisabled) {
+        metaParts.push('按设置派工 · 此分工未选用公开评测');
+      } else if (!route.benchmark?.rank) {
+        metaParts.push('按设置派工 · 此分工无适用评测');
+      }
+    }
     if (current.forkContext) metaParts.push('已继承上下文');
     if (current.turnCount > 1) metaParts.push(`第 ${current.turnCount} 轮`);
     const durText = formatSubagentDuration(current.durationMs);
@@ -3763,7 +4605,59 @@ export function createWorkArtifactsDock({
       }
       metaCaption.append(seg);
     });
+    if (routingNote) metaCaption.append(el('span','wb-sub-meta-seg wb-sub-meta-route',routingNote));
     stream.append(metaCaption);
+    if (current.kind === 'swarm' && current.runId) stream.append(projectCheckLink(current.runId));
+
+    // Historical tool success stays immutable. Compare only on demand and
+    // never attach a delayed result to a different member or turn.
+    const turn = current.handoff?.turn;
+    if (activeRid && turn > 0 && turn === current.turnCount &&
+        current.handoff.receipts?.some(r=>r.ok && ['edit_file','write_file','verify_file'].includes(r.tool))) {
+      const box=el('div','wb-member-file-check');
+      const bar=el('div','wb-file-check-bar');
+      const check=el('button','wb-member-filter wb-file-check','核对文件现状');
+      check.type='button';
+      check.title='只比对当前文件与本轮回执，不执行代码或修改文件';
+      const status=el('span','wb-member-limit');
+      status.setAttribute('role','status');
+      const list=el('div','wb-file-check-list');
+      bar.append(check,status);
+      box.append(bar,list);
+      stream.append(box);
+      check.onclick=async()=>{
+        if(check.disabled || !check.isConnected) return;
+        check.disabled=true;
+        list.replaceChildren();
+        delete box.dataset.state;
+        status.textContent='正在核对…';
+        try {
+          const result=await api('/api/dimension/work/runs/'+encodeURIComponent(activeRid)+
+            '/subagents/'+encodeURIComponent(current.id)+'/file-state?turn='+turn);
+          if(!check.isConnected || activeRid!==getCurrentRunId?.() || current.turnCount!==turn) return;
+          if(result.agentId!==current.id || result.turn!==turn || !Array.isArray(result.files)) throw Error();
+          const filesMatch=result.files.length>0 && result.files.every(f=>f.state==='matches');
+          const summary=result.state==='matches'?'与回执一致':result.state==='changed'?'文件已变化，请重新验收':
+            filesMatch?'所列文件一致，其他操作未核对':'未能完整核对';
+          status.replaceChildren(el('span','',new Date().toLocaleTimeString()+' · '),el('span','',summary));
+          for(const file of result.files){
+            const line=el('div','wb-sub-step-line');
+            const label=el('span','wb-sub-step-target',file.target);
+            label.title=file.target;
+            label.setAttribute('data-i18n-skip','');
+            const scope=file.scope==='project'?'项目文件':file.scope==='task'?'任务文件':'目录未确认';
+            line.append(el('span','wb-sub-step-verb',scope));
+            const changed=file.state==='changed', same=file.state==='matches';
+            line.append(label,el('span','wb-sub-step-mark status-'+(changed?'failed':same?'completed':'unknown'),
+              changed?'已变化':same?'内容一致':'无法核对'));
+            list.append(line);
+          }
+          box.dataset.state=result.state;
+        } catch {
+          status.textContent='未能获取回执，请重试';
+        } finally { check.disabled=false; }
+      };
+    }
 
     if (current.prompt) {
       const promptBubble = el('div', 'wb-sub-turn-user', current.prompt);
@@ -3771,42 +4665,171 @@ export function createWorkArtifactsDock({
       stream.append(promptBubble);
     }
 
-    if (current.steps.length > 0) {
-      const stepsBox = el('div', 'wb-sub-steps-clean');
-      for (const st of current.steps) {
-        if (st.output) {
-          const det = el('details', `wb-sub-step-item status-${st.status}`);
-          det.open = Boolean(st.isError);
-          const sum = el('summary', 'wb-sub-step-row');
-          const ico = el('span', 'wb-sub-step-ico');
-          ico.innerHTML = dockSvgIcon(subagentStepIconName(st.actionCategory), 12);
-          sum.append(
-            ico,
-            el('span', 'wb-sub-step-verb', st.verb || st.toolName || '执行操作'),
-            el('span', 'wb-sub-step-target', st.target || ''),
-            st.status === 'running'
-              ? el('span', 'wb-sub-spinner is-xs')
-              : el('span', `wb-sub-step-mark status-${st.status}`, st.isError ? '×' : '✓'),
-          );
-          const pre = el('pre', 'wb-sub-step-pre thin-scroll', st.output);
-          pre.setAttribute('data-i18n-skip', '');
-          det.append(sum, pre);
-          stepsBox.append(det);
-        } else {
-          const row = el('div', `wb-sub-step-row status-${st.status}`);
-          const ico = el('span', 'wb-sub-step-ico');
-          ico.innerHTML = dockSvgIcon(subagentStepIconName(st.actionCategory), 12);
-          row.append(
-            ico,
-            el('span', 'wb-sub-step-verb', st.verb || st.toolName || '执行操作'),
-            el('span', 'wb-sub-step-target', st.target || ''),
-            st.status === 'running'
-              ? el('span', 'wb-sub-spinner is-xs')
-              : el('span', `wb-sub-step-mark status-${st.status}`, st.isError ? '×' : '✓'),
-          );
-          stepsBox.append(row);
+    const page = current.receiptPage;
+    let switchHistoryFilter;
+    const visibleSteps = page ? page.rows : current.steps;
+    if (activeRid && (current.stepsTrimmed || current.toolCount > current.steps.length || current.turnCount > 1 || page)) {
+      const nav = el('div','wb-member-pages');
+      const button = (key,label,fn) => {
+        const b = el('button','wb-member-filter',label);
+        b.type='button';
+        b.dataset.pageAction=key;
+        b.dataset.hiveControl='page-'+current.id+'-'+key;
+        b.onclick=fn;
+        b.disabled=Boolean(current.loadingReceipts);
+        nav.append(b);
+      };
+      const repaint = (focus, direction) => {
+        if (!nav.isConnected || activeSubagentId!==current.id || subagentMap.get(current.id)!==current) return;
+        renderSubagentsPane();
+        const bar=subagentsBody.querySelector('.wb-member-pages');
+        const filterButton = focus && subagentsBody.querySelector('.wb-member-filter[data-filter="'+focus+'"]');
+        const action = name => bar?.querySelector('[data-page-action="'+name+'"]:enabled');
+        const pageButton = direction && (action(direction) || action(direction==='next'?'prev':'next'));
+        const destination = filterButton || pageButton || bar?.querySelector('[data-page-action]:enabled');
+        destination?.scrollIntoView({block:'nearest'});
+        destination?.focus({preventScroll:true});
+      };
+      async function loadPage(key, number, focus, direction) {
+        if (current.loadingReceipts) return;
+        current.loadingReceipts=true;
+        current.pageError=false;
+        const busy = el('span','wb-member-limit','正在查询回执…');
+        busy.setAttribute('role','status');
+        nav.append(busy);
+        for (const btn of stream.querySelectorAll('[data-page-action], .wb-member-filter[data-filter]')) btn.disabled=true;
+        const url='/api/dimension/work/runs/'+encodeURIComponent(activeRid)+'/subagents/'+encodeURIComponent(current.id)+'/receipts';
+        const attached=()=>subagentMap.get(current.id)===current && activeSubagentId===current.id &&
+          (current.runId || resolveActiveRunId())===activeRid;
+        try {
+          const index=page?.index || new Map();
+          let through=page?.through;
+          if (!page) {
+            let after=0;
+            do {
+              const data=await api(url+'?index=1&after='+after+(through==null?'':'&through='+through));
+              if (!attached()) return;
+              through ??= data.through;
+              if (!Array.isArray(data.receipts) || data.through!==through || (data.more && !(data.after>after)))
+                throw Error('Invalid receipt index');
+              for (const item of data.receipts) {
+                for (const group of ['all',item.group,item.state]) {
+                  if (!group) continue;
+                  if (!index.has(group)) index.set(group,{count:0,pages:[]});
+                  const bucket=index.get(group);
+                  if (bucket.count%60===0) bucket.pages.push({start:item.seq,count:0});
+                  const range=bucket.pages.at(-1);
+                  range.end=item.seq;
+                  range.count++;
+                  bucket.count++;
+                }
+              }
+              after=data.after;
+              if (!data.more) break;
+            } while (true);
+          }
+          const range=index.get(key)?.pages[number];
+          const rows=[];
+          if (range) {
+            let after=range.start-1;
+            while (after<range.end) {
+              const data=await api(url+'?filter='+key+'&after='+after+'&through='+range.end);
+              if (!attached()) return;
+              if (!Array.isArray(data.receipts) || data.through!==range.end || !(data.after>after))
+                throw Error('Invalid receipt page');
+              for (const r of data.receipts) {
+                rows.push({...r,id:'receipt-'+r.seq,status:r.status||(r.isError?'failed':'completed')});
+              }
+              after=data.after;
+            }
+            if (rows.length!==range.count) throw Error('Incomplete receipt page');
+          }
+          current.receiptPage={index,through,number,stepFilter:key,rows};
+        } catch {
+          current.pageError=true;
+        } finally {
+          current.loadingReceipts=false;
+          if (attached()) {
+            if (nav.isConnected) repaint(focus,direction);
+            else scheduleRenderSubagents();
+          }
         }
       }
+      if (page) {
+        switchHistoryFilter=key=>{ if (key!==page.stepFilter) loadPage(key,0,key); };
+        const total=page.index.get(page.stepFilter)?.pages.length || 1;
+        button('live','返回最近操作',()=>{ current.receiptPage=null; current.pageError=false; repaint(); });
+        if (page.number>0) button('prev','上一页',()=>loadPage(page.stepFilter,page.number-1,null,'prev'));
+        if (page.number+1<total) button('next','下一页',()=>loadPage(page.stepFilter,page.number+1,null,'next'));
+        nav.append(el('span','wb-member-limit','历史回执 · 第 '+(page.number+1)+' 页 / 共 '+total+' 页'));
+      } else button('open','从最早回执查看',()=>loadPage('all',0));
+      if (current.loadingReceipts) nav.append(el('span','wb-member-limit','正在查询回执…'));
+      if (current.pageError) nav.append(el('span','wb-member-limit','读取回执失败，请重试'));
+      else if (page && !page.rows.length) nav.append(el('span','wb-member-limit','这段记录中没有已返回的操作'));
+      stream.append(nav);
+    }
+    if (visibleSteps.length > 0) {
+      const stepsBox = el('div', 'wb-sub-steps-clean');
+      const filters = el('div', 'wb-member-filters');
+      filters.setAttribute('role', 'group');
+      filters.setAttribute('aria-label', '筛选成员操作');
+      const groups = new Map([['all',page?'全部回执':'全部操作'],['read','读取'],['edit','写入'],['verify','文件核验'],
+        ['command','命令'],['failed','失败'],['unknown','未确认']]);
+      const rows = visibleSteps.map(st => {
+        const pending = st.status === 'running' && isRunning && st.turn === current.turnCount;
+        const ok = !st.isError && st.status === 'completed';
+        const state = pending ? 'running' : st.isError ? 'failed' : ok ? 'completed' : 'unknown';
+        const keys = new Set(['all',state]);
+        if (st.toolName === 'verify_file') keys.add('verify');
+        else if (st.toolName === 'read_file' || st.actionCategory === 'read') keys.add('read');
+        else if (['edit','write'].includes(st.actionCategory)) keys.add('edit');
+        else if (['command','exec'].includes(st.actionCategory) || st.toolName === 'host_exec') keys.add('command');
+        const item = el('details', 'wb-sub-step-item status-' + state);
+        item.open = st.expanded ?? st.isError;
+        item.ontoggle = () => { if (item.isConnected) st.expanded = item.open; };
+        const sum = el('summary', 'wb-sub-step-row');
+        sum.dataset.hiveControl = 'step-' + current.id + '-' + st.turn + '-' + st.id;
+        const ico = el('span','wb-sub-step-ico');
+        ico.innerHTML = dockSvgIcon(subagentStepIconName(st.actionCategory),12);
+        const target = el('span','wb-sub-step-target',st.target || '');
+        target.setAttribute('data-i18n-skip','');
+        const mark = el('span','wb-sub-step-mark status-' + state,
+          pending ? '进行中' : st.isError ? '失败' : ok ? '完成' : '未确认');
+        const verb = st.toolName === 'read_file' && st.read_scope === 'project' ? '读取项目文件' :
+          st.toolName === 'read_file' && st.read_scope === 'task' ? '读取任务文件' :
+          st.toolName === 'verify_file' ? '核验文件' : st.verb || st.toolName || '执行操作';
+        if (current.turnCount>1 || page) sum.append(el('span','wb-member-limit','第 '+st.turn+' 轮'));
+        sum.append(ico,el('span','wb-sub-step-verb',verb),target,mark);
+        const pre = el('pre','wb-sub-step-pre thin-scroll',st.output || (pending ? '等待工具返回结果' :
+          state === 'unknown' ? '这次操作没有收到结束回执' : '工具已返回，没有可展示的输出'));
+        if (st.output) pre.setAttribute('data-i18n-skip','');
+        item.append(sum,pre);
+        stepsBox.append(item);
+        return {keys,item};
+      });
+      const controls = new Map();
+      function select(key) {
+        (page || current).stepFilter = key;
+        for (const [id,btn] of controls) btn.setAttribute('aria-pressed',String(id === key));
+        if (!page) for (const row of rows) row.item.hidden = !row.keys.has(key);
+      }
+      for (const [key,label] of groups) {
+        const count = page ? page.index.get(key)?.count : rows.filter(row=>row.keys.has(key)).length;
+        if (!count) continue;
+        const btn = el('button','wb-member-filter');
+        btn.type = 'button';
+        btn.dataset.filter = key;
+        btn.dataset.hiveControl = 'filter-' + current.id + '-' + key;
+        btn.append(el('span','',label),el('span','',String(count)));
+        btn.disabled=Boolean(current.loadingReceipts);
+        btn.onclick = () => page ? switchHistoryFilter(key) : select(key);
+        controls.set(key,btn);
+        filters.append(btn);
+      }
+      const selection = (page || current).stepFilter;
+      select(controls.has(selection) ? selection : 'all');
+      if (!page && current.stepsTrimmed) stream.append(el('div','wb-member-limit','仅统计最近 120 次操作'));
+      stream.append(filters);
       stream.append(stepsBox);
     }
 
@@ -3815,6 +4838,7 @@ export function createWorkArtifactsDock({
         const turn = el('div', 'wb-sub-turn-user is-followup');
         const msg = el('span', '', inp.message);
         msg.setAttribute('data-i18n-skip', '');
+        if (inp.turn>1) turn.append(el('div','wb-member-limit','第 '+inp.turn+' 轮'));
         turn.append(msg);
         stream.append(turn);
       }
@@ -3826,14 +4850,79 @@ export function createWorkArtifactsDock({
       stream.append(prog);
     }
 
+    // A member can post to the coordinator before its last model response.
+    // A reused roster name is not proof of authorship.
+    const posted = !current.text && current.kind === 'swarm' && swarmBoardPosts.findLast(post =>
+      !post.fromUser && post.authorAgentId === current.id && post.authorTurn === current.turnCount &&
+      post.mentions.includes('coordinator'));
+    if (posted) {
+      const report = el('div','wb-sub-posted');
+      const message = el('div','wb-sub-turn-progress',posted.message);
+      message.setAttribute('data-i18n-skip','');
+      report.append(el('strong','','已发给主会话的留言'),message,
+        el('div','wb-member-limit','尚未收到本轮最终交接，请核对操作记录。'));
+      stream.append(report);
+    }
+
+    const omittedEffects = current.handoff?.omitted_possible_effects;
+    if (Number.isSafeInteger(omittedEffects) && omittedEffects > 0) {
+      stream.append(el('div', 'wb-sub-turn-progress wb-sub-omitted',
+        '交接摘要省略了 ' + omittedEffects + ' 条写入或命令记录，请核对上方操作后再继续。'));
+    }
     if (current.error) {
       const err = el('div', 'wb-sub-turn-error', current.error);
       err.setAttribute('data-i18n-skip', '');
       stream.append(err);
     }
 
+    if (activeRid && onSubagentDraft && subagentNeedsReview(current.status, current.handoff)) {
+      const retry = el('button', 'wb-sub-copy-btn wb-sub-repair-draft', '拟一份补做指令');
+      retry.type = 'button';
+      retry.title = '在主输入框追加草稿，由你确认后发送';
+      retry.onclick = () => {
+        const latest = subagentMap.get(current.id);
+        if (!retry.isConnected || activeRid !== getCurrentRunId?.() || !latest ||
+            !subagentNeedsReview(latest.status, latest.handoff) || latest.id !== activeSubagentId) return;
+        // Reference the assignment only. Never splice a tool error, worker answer or log into a user instruction.
+        const label = String(latest.role || latest.nickname || latest.id).replace(/\s+/g, ' ').trim().slice(0, 160);
+        const roster = latest.kind === 'swarm' && latest.source === 'builtin';
+        const assignment = roster ? String(latest.prompt || '').split('【你的专属负责分片】：').at(-1)
+          .replace(/\s+/g, ' ').trim() : '';
+        const remaining = repairAssignment(assignment,latest.handoff,latest.turnCount);
+        const boundary = roster ? repairWriteBoundary(assignment,remaining,latest.handoff) : '';
+        const reviewOnly = boundary.startsWith('\n【补做可写文件】[]');
+        // A quoted creation command is still a deliverable to the native
+        // verifier. Describe historical targets as references on read-only turns.
+        const summary = reviewOnly ? remaining.replace(
+          /创建|生成|新建|写入|写到|另存为|保存为|输出到|\b(?:create|generate|write|save as)\s+/gi,'原交付目标 ') : remaining;
+        const excerpt = summary.length > 200 ? summary.slice(0, 199) + '…' : summary;
+        const target = JSON.stringify(label) + (excerpt && excerpt !== label ? '，分工摘要 ' + JSON.stringify(excerpt) : '');
+        const turn = latest.handoff?.turn ?? latest.turnCount;
+        const selector = {action:'history',agent_id:latest.id};
+        if (Number.isSafeInteger(turn) && turn>0) selector.turn=turn;
+        const check = roster ? '\n本轮请先重新调用 Ratkin 查交接历史和工具回执，参数 ' + JSON.stringify(selector) +
+          '。不要沿用上轮的文件状态。查不到对应记录就停下说明。\n' : '';
+        const prior = !reviewOnly && remaining !== assignment
+          ? '先读回已有文件，保留他人的改动。文件缺失时按原分工补齐，有冲突先说明。' : '';
+        const action = reviewOnly ? '只补做核对，不执行修改。' : latest.handoff?.budget_exhausted
+          ? '先核对现有成果，优先让原成员接着做剩下的工作。'
+          : latest.status === 'needs_review'
+          ? '请按原验收要求复核这项交付，补齐缺失内容并检查返回格式。'
+          : '请核对这项工作的执行记录和现有成果，只补做尚未完成的部分。';
+        const scope = roster && !reviewOnly ? '只能改动本分工明确要求的文件，不得清理、删除或改动其他文件，包括主会话此前的产物。' : '';
+        onSubagentDraft(activeRid, '仅处理本次任务中的子任务 ' + target + '（' +
+          subagentStatusLabel(latest.status) + '）。' + check + scope + prior + action +
+          '保留其他成员已经完成的成果，不重复执行已生效的操作。' +
+          (reviewOnly ? '核对结束时区分已确认的文件和仍待补做的文件。' : '请用三句以内说明保留了什么、补了什么、还有什么没完成。') +
+          boundary);
+      };
+      stream.append(retry);
+    }
+
     if (current.text) {
       const replyWrap = el('div', 'wb-sub-turn-assistant');
+      if (current.handoff?.turn === current.turnCount && current.kind === 'swarm')
+        replyWrap.append(el('div','wb-member-limit','交接时的记录'));
       const mdHost = el('div', 'wb-sub-result-md');
       mdHost.setAttribute('data-i18n-skip', '');
       try {
@@ -3915,6 +5004,7 @@ export function createWorkArtifactsDock({
     shellTab: () => shellTab,
     inspectedMemberId: () => (!host.hidden && shellTab === 'home' && activeTab === 'inspector' ? inspectorData?.memberId || '' : ''),
     openSubagents,
+    batchRepairPlan: (rid, members) => rid===getCurrentRunId?.() ? batchRepairPlan(rid, members, subagentMap) : null,
     toggleSubagents() {
       if (!host.hidden && shellTab === 'subagents') {
         close({ byUser: true });
@@ -3951,7 +5041,7 @@ export function createWorkArtifactsDock({
         if (isNew || payload?.phase === 'input') {
           markMotionHint(entry.id, 'dispatched');
           queueHiveToasterCue('dispatch', entry.id);
-        } else if (payload?.phase === 'completed' || (wasBusy && !nowBusy && !isSubagentDead(entry.status))) {
+        } else if (payload?.phase === 'completed' || (wasBusy && !nowBusy && ['completed','waiting'].includes(entry.status))) {
           markMotionHint(entry.id, 'completed');
           queueHiveToasterCue('receive', entry.id);
         }
@@ -4038,7 +5128,7 @@ export function createWorkArtifactsDock({
       window.__dimensionOpenSideChat?.(runId || resolveActiveRunId());
     },
     setActiveRunId(runId = '') {
-      currentRunId = String(runId || '').trim();
+      selectRun(String(runId || '').trim());
     },
     openDesktop() {
       // 旧版 Linux 桌面已下线：直接打开内置浏览器
@@ -4051,7 +5141,7 @@ export function createWorkArtifactsDock({
       const clean = normalizeBrowserInput(url);
       if (!clean) return openBrowserTabWithUrl('');
       if (!newTab) {
-        const existing = webTabs.find(t => t.url === clean);
+        const existing = webTabs.find(t => !t.engineSessionId && t.url === clean);
         if (existing) {
           openShellTab(existing.id);
           return existing.id;
@@ -4095,14 +5185,16 @@ export function createWorkArtifactsDock({
       return true;
     },
     syncNativeOverlay: () => scheduleNativeBoundsSync(),
-    updateOverview({ runId = '', steps = [], uploads = [], autoReveal = false } = {}) {
-      if (runId && runId !== currentRunId) {
-        currentRunId = runId;
-        expandEarlierSteps = false;
-      }
+    updateOverview({ runId = '', steps = [], uploads = [], projectPath = '', outcome = null, usage = null, autoReveal = false } = {}) {
+      if (runId) selectRun(runId);
       if (runId) resetAutoRevealFor(runId);
       progressSteps = Array.isArray(steps) ? steps : [];
       uploadedItems = Array.isArray(uploads) ? uploads : [];
+      overviewProjectPath = typeof projectPath === 'string' ? projectPath : '';
+      overviewOutcome = outcome;
+      overviewUsage = usage?.runId===currentRunId ? usage : null;
+      const checksLink = subagentsBody.querySelector('.wb-project-check');
+      if (checksLink) renderProjectCheckLink(checksLink);
       if (!host.hidden && shellTab === 'home' && activeTab === 'overview') {
         renderOverviewPane();
       } else if (autoReveal && host.hidden && progressSteps.length > 0 && window.innerWidth > 1080 && claimAutoReveal('overview')) {
@@ -4114,29 +5206,20 @@ export function createWorkArtifactsDock({
       runId = '',
       files: nextFiles = [],
       changes: nextChanges = [],
+      observations: nextObservations = [],
       sandboxCheckouts: nextSandbox = [],
       checkpoints: nextCheckpoints = null,
       warning = '',
       autoReveal = false,
     } = {}) {
+      if (runId) selectRun(runId);
       overviewActions = nextActions;
       refreshWarning = warning;
       const prevPrimary = files.filter(f => f.category !== 'byproduct').length + fileChanges.length + sandboxCheckouts.length;
-      if (runId && runId !== currentRunId) {
-        currentRunId = runId;
-        sourceCache.clear();
-        checkpointFileCache.clear();
-        selectedFileUrl = '';
-        activeCheckpointId = '';
-        devServerUrl = '';
-        checkpoints = [];
-        expandEarlierSteps = false;
-        showByproducts = false;
-        lastRenderedSignature = '';
-      }
       if (runId) resetAutoRevealFor(runId);
       files = Array.isArray(nextFiles) ? nextFiles : [];
       fileChanges = Array.isArray(nextChanges) ? nextChanges : [];
+      observations = Array.isArray(nextObservations) ? nextObservations : [];
       sandboxCheckouts = Array.isArray(nextSandbox) ? nextSandbox : [];
       if (Array.isArray(nextCheckpoints)) {
         checkpoints = nextCheckpoints;
@@ -4164,7 +5247,7 @@ export function createWorkArtifactsDock({
         cpLen: checkpoints.length,
         refreshWarning,
         dev: devServerUrl,
-        f: files.map(f => `${f.url}:${Math.round(f.mtimeMs || 0)}:${f.bytes || 0}`),
+        f: files.map(f => [cacheKeyOfFile(f), f.available, f.deliveryVersion, f.acceptedAttempt, f.reason]),
         c: fileChanges.length,
         s: sbChanges,
       });
@@ -4227,8 +5310,36 @@ export function createWorkArtifactsDock({
       viewMode = 'devserver';
       openPanel('artifacts');
     },
-    openOverview() {
+    openCheckHistory(runId) {
+      if (!runId || runId !== currentRunId || !progressSteps.some(s=>s.checkLabel && s.receiptId)) return false;
       openPanel('overview');
+      if (currentRunId !== runId) return false;
+      checkView = progressSteps.filter(s=>s.checkLabel && s.receiptId).length > 4 ? 'all' : 'recent';
+      renderOverviewPane();
+      const first = ovPane.querySelector('.work-check-record');
+      if (!first) return false;
+      const section = first.closest('details');
+      if (section) section.open = true;
+      first.focus({preventScroll:true});
+      first.scrollIntoView({block:'nearest',inline:'nearest'});
+      return true;
+    },
+    openCheckReceipt(runId, seq) {
+      if (!runId || runId !== currentRunId || !Number.isSafeInteger(seq) || seq < 1) return false;
+      const step = progressSteps.find(s => s.sourceRunId === runId && s.sourceSeq === seq &&
+        s.receiptId && s.received && ['command','check'].includes(s.category));
+      if (!step) return false;
+      openPanel('overview');
+      return currentRunId === runId && revealReceipt(step.receiptId);
+    },
+    openOverview({ section } = {}) {
+      openPanel('overview');
+      if (section !== 'products') return;
+      const products = ovPane.querySelector('details[data-section="products"]');
+      if (!products) return;
+      products.open = true;
+      products.firstElementChild.focus({ preventScroll:true });
+      ovPane.scrollTop += products.getBoundingClientRect().top - ovPane.getBoundingClientRect().top;
     },
     openArtifacts({ fileUrl, checkpointId, showChanges = false, showSandbox = false } = {}) {
       if (checkpointId !== undefined) {
@@ -4275,13 +5386,20 @@ export function createWorkArtifactsDock({
       if (shellTab === 'canvas') modelCanvasCtrl.deactivate();
       cleanupPreviewHost();
       currentRunId = '';
+      delete ovPane.dataset.runId;
       overviewActions = null;
+      checkView = "recent";
       files = [];
       fileChanges = [];
+      observations = [];
       sandboxCheckouts = [];
       checkpoints = [];
       progressSteps = [];
       uploadedItems = [];
+      overviewProjectPath = '';
+      overviewOutcome = null;
+      overviewUsage = null;
+      modelUsage.clear();
       expandEarlierSteps = false;
       activeCheckpointId = '';
       refreshWarning = '';

@@ -30,7 +30,7 @@
   background: var(--color-raised);
   color: var(--color-ink);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 500;
   line-height: 1.2;
   cursor: pointer;
@@ -88,7 +88,7 @@ html:not([data-motion="off"]) :where(button, [role="button"]):active:not(:disabl
 :is(dialog.capability-dialog, dialog.work-model-dialog) { border-radius: 16px; }
 /* Headings inside dialogs: one size and weight everywhere. */
 :is(dialog.capability-dialog, #modal) :is(header, .modal-head, .pwb-head) h2 {
-  font-size: 17px;
+  font-size: var(--fs-18);
   font-weight: 650;
   letter-spacing: -0.005em;
 }
@@ -98,7 +98,7 @@ html:not([data-motion="off"]) :where(button, [role="button"]):active:not(:disabl
   border: 0 !important;
   background: transparent !important;
   color: var(--color-ink-secondary) !important;
-  font-size: 12.5px !important;
+  font-size: var(--fs-13) !important;
 }
 .hub-back-btn:hover { color: var(--color-ink) !important; background: var(--color-menu-hover) !important; }
 
@@ -190,7 +190,7 @@ html:not([data-motion="off"]) .cs-pane:not([hidden]) { animation: ui-pane-in 0.1
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 14px;
+  font-size: var(--fs-14);
   font-weight: 500;
   color: var(--color-ink-tertiary);
 }
@@ -220,14 +220,14 @@ html:not([data-motion="off"]) .cs-pane:not([hidden]) { animation: ui-pane-in 0.1
 html:not([data-motion="off"]) .pwb-grid .pwb-card:hover::before { transform: scale(1.12) rotate(-4deg); }
 .pwb-grid .pwb-card > strong { grid-row: 1; }
 .pwb-group h3 {
-  font-size: 11.5px !important;
+  font-size: var(--fs-12) !important;
   text-transform: uppercase;
   letter-spacing: 0.06em !important;
 }
 
 /* ── 7. Sidebar ────────────────────────────────────────────────────────── */
 .group-section-title {
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
   color: var(--color-ink-tertiary);
   letter-spacing: 0.02em;
@@ -320,7 +320,7 @@ dialog.work-model-dialog fieldset {
   border-top: 1px solid var(--color-hairline);
   min-width: 0;
 }
-dialog.work-model-dialog legend { padding: 0; font-size: 13px; font-weight: 650; color: var(--color-ink); }
+dialog.work-model-dialog legend { padding: 0; font-size: var(--fs-13); font-weight: 650; color: var(--color-ink); }
 
 /* Settings: height follows the section (no big blank area on short tabs), capped by the window. */
 .client-settings {
@@ -349,7 +349,7 @@ dialog.work-model-dialog legend { padding: 0; font-size: 13px; font-weight: 650;
   background: none;
   color: var(--color-ink-secondary);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 500;
   cursor: pointer;
   justify-self: start;
@@ -376,7 +376,7 @@ dialog.work-model-dialog legend { padding: 0; font-size: 13px; font-weight: 650;
   transition: transform 0.15s ease;
 }
 .pwb-more[open] > summary::before { transform: rotate(90deg); }
-.pwb-more-hint { font-size: 12px; color: var(--color-ink-tertiary); }
+.pwb-more-hint { font-size: var(--fs-12); color: var(--color-ink-tertiary); }
 .pwb-more[open] .pwb-more-hint { display: none; }
 .pwb-more > .pwb-grid { margin-top: 10px; }
 
@@ -390,7 +390,7 @@ dialog.work-model-dialog legend { padding: 0; font-size: 13px; font-weight: 650;
 }
 .welcome-onboarding h2 {
   margin: 0 0 10px;
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 650;
   letter-spacing: 0.04em;
   color: var(--color-ink-secondary);
@@ -414,12 +414,12 @@ dialog.work-model-dialog legend { padding: 0; font-size: 13px; font-weight: 650;
   border-radius: 50%;
   background: var(--color-accent-soft, color-mix(in srgb, var(--color-accent) 16%, transparent));
   color: var(--color-accent-text, var(--color-accent));
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   font-weight: 700;
 }
 .welcome-step-text { display: grid; gap: 2px; min-width: 0; }
-.welcome-step-text strong { font-size: 13.5px; color: var(--color-ink); }
-.welcome-step-text span { font-size: 12px; line-height: 1.5; color: var(--color-ink-tertiary); }
+.welcome-step-text strong { font-size: var(--fs-14); color: var(--color-ink); }
+.welcome-step-text span { font-size: var(--fs-12); line-height: 1.5; color: var(--color-ink-tertiary); }
 .welcome-step-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .welcome-step-actions button {
   min-height: 30px;
@@ -429,7 +429,7 @@ dialog.work-model-dialog legend { padding: 0; font-size: 13px; font-weight: 650;
   background: var(--color-raised);
   color: var(--color-ink);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -473,8 +473,8 @@ dialog.work-model-dialog legend { padding: 0; font-size: 13px; font-weight: 650;
   color: var(--color-ink-secondary);
   font-weight: 700;
 }
-.global-search-cmd-title { font-size: 13px; font-weight: 550; }
-.global-search-cmd-key { font-size: 11px; color: var(--color-ink-tertiary); white-space: nowrap; }
+.global-search-cmd-title { font-size: var(--fs-13); font-weight: 550; }
+.global-search-cmd-key { font-size: var(--fs-11); color: var(--color-ink-tertiary); white-space: nowrap; }
 
 /* ── 10. Multi-tab embedded browser & sidebar browser panel ────────────── */
 .sidebar-foot.sidebar-dock-foot {
@@ -536,7 +536,7 @@ dialog.work-model-dialog legend { padding: 0; font-size: 13px; font-weight: 650;
   background: transparent;
   color: var(--color-ink-secondary);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   font-weight: 600;
   cursor: pointer;
   transition: background-color 0.14s ease, color 0.14s ease;
@@ -550,7 +550,7 @@ dialog.work-model-dialog legend { padding: 0; font-size: 13px; font-weight: 650;
   border-radius: 999px;
   background: var(--color-inset);
   color: var(--color-ink-tertiary);
-  font-size: 10.5px;
+  font-size: var(--fs-11);
   font-weight: 600;
 }
 .sidebar-browser-new-btn {
@@ -565,7 +565,7 @@ dialog.work-model-dialog legend { padding: 0; font-size: 13px; font-weight: 650;
   background: var(--color-raised);
   color: var(--color-ink-secondary);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-13);
   line-height: 1;
   cursor: pointer;
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
@@ -592,7 +592,7 @@ dialog.work-model-dialog legend { padding: 0; font-size: 13px; font-weight: 650;
   border-radius: 8px;
   background: transparent;
   color: var(--color-ink-secondary);
-  font-size: 12px;
+  font-size: var(--fs-12);
   cursor: pointer;
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
@@ -635,7 +635,7 @@ dialog.work-model-dialog legend { padding: 0; font-size: 13px; font-weight: 650;
   line-height: 1.25;
 }
 .sidebar-browser-host {
-  font-size: 10.5px;
+  font-size: var(--fs-11);
   color: var(--color-ink-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -653,7 +653,7 @@ dialog.work-model-dialog legend { padding: 0; font-size: 13px; font-weight: 650;
   border-radius: 5px;
   background: transparent;
   color: var(--color-ink-tertiary);
-  font-size: 13px;
+  font-size: var(--fs-13);
   line-height: 1;
   opacity: 0;
   cursor: pointer;
@@ -712,7 +712,7 @@ dialog.work-model-dialog legend { padding: 0; font-size: 13px; font-weight: 650;
   background: transparent;
   color: var(--color-ink-secondary);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   cursor: pointer;
   transition: background-color 0.13s ease, color 0.13s ease, border-color 0.13s ease;
 }
@@ -769,7 +769,7 @@ dialog.work-model-dialog legend { padding: 0; font-size: 13px; font-weight: 650;
   place-items: center;
   border-radius: 5px;
   color: var(--color-ink-tertiary);
-  font-size: 13px;
+  font-size: var(--fs-13);
   line-height: 1;
   opacity: 0.65;
 }
@@ -794,7 +794,7 @@ dialog.work-model-dialog legend { padding: 0; font-size: 13px; font-weight: 650;
   background: transparent;
   color: var(--color-ink-secondary);
   font: inherit;
-  font-size: 15px;
+  font-size: var(--fs-15);
   line-height: 1;
   cursor: pointer;
   transition: background-color 0.13s ease, border-color 0.13s ease, color 0.13s ease;

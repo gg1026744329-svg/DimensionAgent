@@ -8,7 +8,7 @@ const node = (tag, className, text) => {
 const styles = `
 .skill-learning-dialog{width:min(940px,calc(100vw - 32px));height:min(780px,calc(100dvh - 32px));padding:0;border:1px solid var(--color-composer-ring);border-radius:16px;background:var(--color-raised);color:var(--color-ink);overflow:hidden}.skill-learning-dialog::backdrop{background:rgb(18 16 14 / .35)}
 .skill-learning-shell{display:grid;grid-template-rows:auto auto minmax(0,1fr);height:100%}
-.skill-learning-head{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--color-composer-ring)}.skill-learning-head h2{margin:0;font-size:18px}
+.skill-learning-head{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--color-composer-ring)}.skill-learning-head h2{margin:0;font-size:var(--fs-18)}
 .sl-tabs{display:flex;gap:8px;padding:10px 20px;border-bottom:1px solid var(--color-composer-ring);background:var(--color-app)}
 .sl-tabs button[aria-pressed=true]{background:var(--color-accent);color:var(--color-accent-ink);border-color:transparent}
 .skill-learning-body{overflow:auto;padding:14px 20px 22px}
@@ -19,17 +19,17 @@ const styles = `
 .skill-learning-create .wide{grid-column:1/-1}
 .skill-learning-create[hidden]{display:none}
 .skill-learning-create-actions{display:flex;gap:8px}.skill-learning-create-actions button[type=submit]{flex:1}
-.sl-pane-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}.sl-pane-bar span{font-size:12px;color:var(--color-ink-tertiary)}
+.sl-pane-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}.sl-pane-bar span{font-size:var(--fs-12);color:var(--color-ink-tertiary)}
 .skill-learning-dialog .sl-new-btn{flex:none;border-color:transparent;background:var(--color-accent);color:var(--color-accent-ink);font-weight:600}.skill-learning-dialog .sl-new-btn[aria-expanded=true]{background:var(--color-control);color:var(--color-ink)}
 .skill-learning-dialog button:focus-visible{outline:2px solid var(--color-focus);outline-offset:2px}
 .skill-learning-badge[data-validation=verified]{color:var(--color-success)}.skill-learning-badge[data-validation=failed]{color:var(--color-danger)}
 .skill-learning-create button[type=submit]{min-height:34px;border:0;border-radius:9px;background:var(--color-accent);color:var(--color-accent-ink);font:inherit;cursor:pointer}
-.skill-learning-status{font-size:12px;color:var(--color-ink-secondary);margin:4px 0 8px}.skill-learning-note{font-size:11px;color:var(--color-ink-tertiary);margin:0 0 12px}
+.skill-learning-status{font-size:var(--fs-12);color:var(--color-ink-secondary);margin:4px 0 8px}.skill-learning-note{font-size:var(--fs-11);color:var(--color-ink-tertiary);margin:0 0 12px}
 .skill-learning-topic{margin:10px 0;padding:12px;border:1px solid var(--color-composer-ring);border-radius:12px;background:var(--color-app)}
-.skill-learning-topic h3{margin:0 0 8px;font-size:14px}.skill-learning-version{display:grid;gap:5px;margin-top:8px;padding:10px;border:1px solid var(--color-composer-ring);border-radius:10px;background:var(--color-raised)}
-.skill-learning-meta{font-size:11px;color:var(--color-ink-secondary);overflow-wrap:anywhere}.skill-learning-badge{padding:1px 6px;border-radius:6px;background:var(--color-control)}
+.skill-learning-topic h3{margin:0 0 8px;font-size:var(--fs-14)}.skill-learning-version{display:grid;gap:5px;margin-top:8px;padding:10px;border:1px solid var(--color-composer-ring);border-radius:10px;background:var(--color-raised)}
+.skill-learning-meta{font-size:var(--fs-11);color:var(--color-ink-secondary);overflow-wrap:anywhere}.skill-learning-badge{padding:1px 6px;border-radius:6px;background:var(--color-control)}
 .skill-learning-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}.skill-learning-dialog button{min-height:30px;padding:0 10px;border:1px solid var(--color-composer-ring);border-radius:8px;background:var(--color-raised);color:inherit;font:inherit;cursor:pointer}
-.skill-learning-body pre{max-height:140px;overflow:auto;margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;color:var(--color-ink-secondary)}
+.skill-learning-body pre{max-height:140px;overflow:auto;margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--fs-11);color:var(--color-ink-secondary)}
 @media(max-width:640px){.skill-learning-create{grid-template-columns:1fr}.skill-learning-create .wide{grid-column:auto}.skill-learning-head,.sl-tabs,.skill-learning-body{padding-left:14px;padding-right:14px}}
 `;
 

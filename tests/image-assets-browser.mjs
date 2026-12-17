@@ -157,9 +157,14 @@ try {
   assert.equal((await app.api('/api/dimension/stickers')).stickers.length, 4);
   pass('The shared sticker library preserves original GIF animation, literal names and opaque IDs while rejecting traversal and invalid uploads');
 
+  const personaSnapshot=async()=>app.api('/api/dimension/persona?botId='+owner);
+  const beforeRemoval=await personaSnapshot();
+  assert.equal(beforeRemoval.character.persona,'SYNTH_IMAGE_PERSONA_'+owner);
   await binary(botAvatar(owner), { method: 'DELETE' });
   assert.equal((await app.api('/api/dimension/bootstrap')).bots.find(row => row.id === owner).hasAvatar, false);
-  assert.equal((await app.api('/api/dimension/persona?botId=' + owner)).fields[0].content, 'SYNTH_IMAGE_PERSONA_' + owner);
+  const afterRemoval=await personaSnapshot();
+  assert.equal(afterRemoval.character.persona,beforeRemoval.character.persona);
+  assert.deepEqual(afterRemoval.fields,beforeRemoval.fields);
   assert.deepEqual((await binary(groupAvatar(group.id))).bytes, gif);
   assert.equal((await app.api('/api/dimension/stickers')).stickers.length, 4);
   await binary(botAvatar(owner), { status: 404 });
@@ -244,7 +249,12 @@ try {
   await until(() => cdp.evaluate('!!document.querySelector("#chatStickerDraft img")?.naturalWidth'), 'selected sticker draft');
   await selectBot(other); await click('#chatStickerBtn');
   await until(() => cdp.evaluate('!!document.querySelector(' + JSON.stringify('.sticker-grid img[src*="' + uploaded.id + '"]') + ')'), 'cross-Bot shared sticker');
-  await click('.sticker-grid > div:has(img[src*="' + stickerRows[2].id + '"]) .sticker-remove');
+  const removeSticker='.sticker-grid > div:has(img[src*="' + stickerRows[2].id + '"]) .sticker-remove';
+  await click(removeSticker);
+  await click('.paper-confirm-dialog[open] .paper-prompt-cancel');
+  assert((await app.api('/api/dimension/stickers')).stickers.some(row=>row.id===stickerRows[2].id));
+  await click(removeSticker);
+  await click('.paper-confirm-dialog[open] .paper-prompt-ok');
   await until(() => cdp.evaluate('!document.querySelector(' + JSON.stringify('.sticker-grid img[src*="' + stickerRows[2].id + '"]') + ')'), 'sticker removed in picker');
   await click('.sticker-dialog .close'); await cdp.call('Page.reload');
   await until(() => cdp.evaluate('!!document.querySelector("#botList [data-id=' + owner + ']")'), 'reloaded Bot list');
@@ -252,7 +262,7 @@ try {
   await screenshot('02-deleted-sticker-history-placeholder');
   pass('The real sticker picker uploads GIF, reports failed uploads, selects it, shares it across Bots and shows a history placeholder after deletion');
 
-  await closeModal(); await click('#newBotBtn'); await click('#createMenuBot');
+  await closeModal(); await click('#sidebarNewChatBtn'); await click('#createMenuBot');
   await click('#newBotName'); await cdp.call('Input.insertText', { text: 'image-create-failure' });
   await inputFile('#newBotAvatarInput', files['broken.png']); await click('#confirmNewBot');
   await until(() => statusHas('#botIntroMsg', 'Bot 已创建，头像上传失败'), 'new Bot partial-success explanation');

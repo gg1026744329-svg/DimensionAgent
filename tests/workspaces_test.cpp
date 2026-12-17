@@ -4,15 +4,24 @@
 #include <windows.h>
 #include <fstream>
 #include <iostream>
+#include <system_error>
 namespace fs=std::filesystem;
 int wmain(int argc,wchar_t**argv){
  try{
-  if(argc!=2)return 2;const auto base=fs::absolute(argv[1])/std::to_wstring(GetCurrentProcessId());fs::create_directories(base);
+  if(argc!=2)return 2;
+  const auto root=fs::absolute(argv[1]);
+  fs::create_directories(root);
+  // PID reuse can leave an existing pending hard link from a previous run.
+  // Claim a new directory before writing even the external sentinel.
+  const auto prefix=std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
+  auto base=root/prefix;
+  for(unsigned i=1;!fs::create_directory(base);++i)base=root/(prefix+L"-"+std::to_wstring(i));
   auto one=base/L"first",two=base/L"second";
   const auto sentinel=base/L"external-sentinel.txt";
   std::ofstream(sentinel,std::ios::binary)<<"external sentinel";
   fs::create_directories(base/L"bindings");
-  if(!CreateHardLinkW((base/L"bindings"/L"run-1.json.pending").c_str(),sentinel.c_str(),nullptr))throw std::runtime_error("pending hardlink fixture");
+  if(!CreateHardLinkW((base/L"bindings"/L"run-1.json.pending").c_str(),sentinel.c_str(),nullptr))
+   throw std::system_error(static_cast<int>(GetLastError()),std::system_category(),"pending hardlink fixture");
   {dimension::WorkspaceBindings b(base/L"bindings",base/L"tasks");
    if(b.bind("run-1","bot-one",one)!=one)throw std::runtime_error("first root");
    if(b.bind("run-1","bot-one",two)!=one)throw std::runtime_error("old task retargeted");

@@ -60,6 +60,7 @@ public:
     Json eval_script(const std::string& session_id, const std::string& script,
                      std::stop_token stop = {}, bool read_only = false);
     BrowserScreenshotResult screenshot(const std::string& session_id, std::stop_token stop = {});
+    bool preview_viewport(const std::string& session_id, bool portrait);
     Json set_takeover_visible(const std::string& session_id, bool visible);
     Json pane_command(const std::string& session_id, std::string_view command, const std::string& url = {});
     Json close_session(const std::string& session_id);

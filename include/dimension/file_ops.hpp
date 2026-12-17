@@ -4,11 +4,28 @@
 
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <stop_token>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace dimension {
+
+// Raised before the backup hook or disk mutation, so a fresh read can retry.
+struct FileVersionConflict : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+// Ephemeral proof for adjacent edits proposed together against one snapshot.
+// Never persisted or sourced from a tool argument.
+struct FileEditBatch {
+    struct Change { std::size_t start, end, inserted; };
+    std::filesystem::path root, file;
+    std::string base_sha, latest_sha, original;
+    std::vector<Change> changes;
+};
 
 struct FileEditRequest {
     std::filesystem::path root;
@@ -18,6 +35,8 @@ struct FileEditRequest {
     std::string replacement_text;
     bool replace_all = false;
     std::string expected_sha256{};
+    FileEditBatch* batch = nullptr;
+    std::string observed_sha256{}; // Most recent executor receipt, independent of model input
 };
 
 struct FileEditResult {
@@ -45,7 +64,10 @@ void write_file_locked(const std::filesystem::path& root,
                        const std::filesystem::path& target_path,
                        std::string_view content,
                        const BeforeFileWriteHook& on_before_write = {},
-                       std::stop_token stop = {});
+                       std::stop_token stop = {},
+                       std::optional<std::string_view> expected_sha256 = std::nullopt);
+
+std::wstring normalized_file_key(const std::filesystem::path& path);
 
 struct GrepOptions {
     std::string pattern;

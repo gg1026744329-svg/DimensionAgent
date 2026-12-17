@@ -1,6 +1,10 @@
 #include "dimension/work_cli_broker.hpp"
 
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #include <cstdlib>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -15,6 +19,13 @@ namespace {
 
 int g_checks = 0;
 
+fs::path dsh_patch(const PreparedCliInvocation& inv) {
+    const auto flag = std::find(inv.args.begin(), inv.args.end(), "--patch");
+    if (flag == inv.args.end() || flag + 1 == inv.args.end()) throw std::runtime_error("missing DSH patch");
+    const auto& value = *(flag + 1);
+    return fs::path(std::u8string(value.begin(), value.end()));
+}
+
 void check(bool ok, const char* msg) {
     if (!ok) {
         std::cerr << "FAIL: " << msg << "\n";
@@ -26,6 +37,42 @@ void check(bool ok, const char* msg) {
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && (std::wstring_view(argv[1]) == L"--version" || std::wstring_view(argv[1]) == L"models")) {
+        const fs::path exe = fs::absolute(argv[0]);
+        if (exe.filename() != L"agy.exe" && exe.filename() != L"opencode.exe") return 2;
+        const bool catalog = std::wstring_view(argv[1]) == L"models";
+        std::ofstream(exe.parent_path() / "invocations.log", std::ios::app) << (catalog ? "models" : "version") << '\n';
+        std::cout << (catalog ? "gemini-test-high\tTest catalog\n" : "fixture 4.5.6\n");
+        return 0;
+    }
+    if (argc >= 2 && std::wstring_view(argv[1]) == L"exec") {
+        if (fs::exists(".snapshot-fixture") && fs::is_regular_file("zz-existing.mjs")) {
+            const auto stamp=fs::last_write_time("zz-existing.mjs");
+            std::ofstream("zz-existing.mjs")<<"new";
+            fs::last_write_time("zz-existing.mjs",stamp);
+            std::ofstream("000-created.txt")<<"first";
+            std::ofstream("zzz-output.txt")<<"last";
+            std::ofstream("node_modules/noise.js")<<"ignore";
+        }
+        std::cout << R"({"type":"thread.started","thread_id":"01a271c3-97fa-78f2-abdf-f81ceae551b8"}
+{"type":"item.completed","item":{"type":"agent_message","text":"Checking"}}
+{"type":"item.completed","item":{"type":"agent_message","text":"Testing"}}
+{"type":"item.completed","item":{"type":"agent_message","text":"**Done**\n\nAll passed"}}
+{"type":"turn.completed","usage":{"input_tokens":7,"output_tokens":9}}
+)";
+        return 0;
+    }
+    if (argc == 4 && std::wstring_view(argv[2]) == L"--prewarm") {
+        if (fs::path(argv[1]).filename() != L"hermes-work.mjs" || !fs::exists("mock-profile") ||
+            !fs::is_regular_file(argv[3])) return 2;
+        std::ofstream("prewarm.launch") << "guarded";
+        return 0;
+    }
+    if (argc >= 2 && std::wstring_view(argv[1]) == L"gateway") {
+        if (argc != 5 || !fs::exists("mock-profile")) return 2;
+        std::ofstream("prewarm.launch") << "started";
+        return 0;
+    }
     fs::path test_root = argc > 1 ? fs::absolute(fs::path(argv[1])) : (fs::temp_directory_path() / "dim_work_cli_broker_test");
     std::error_code ec;
     fs::remove_all(test_root, ec);
@@ -42,6 +89,14 @@ int wmain(int argc, wchar_t** argv) {
         check(c.forbid_memory, "forbid_memory detected");
         check(c.single_file_only, "single_file_only detected");
         check(!c.hard_constraints.empty(), "hard_constraints verbatim extracted");
+        std::string path_rule = "不要修改 assets/";
+        for (int i = 0; i < 40; ++i) path_rule += "交付物/";
+        path_rule += "入口.json";
+        const auto repeated = extract_preserved_constraints(path_rule + "。" + path_rule);
+        check(repeated.hard_constraints == std::vector<std::string>{path_rule},
+              "A Chinese path constraint under 300 characters survives once even above 300 bytes");
+        check(extract_preserved_constraints("不要" + std::string(299, 'x')).hard_constraints.empty(),
+              "Oversized clauses still observe the character limit");
 
         const std::string dirty_persona =
             "傲娇优雅的大小姐，审美考究，偏爱宝石红与鎏金质感。\n每次回复不超过两句话，尽量少说话，保持惜字如金。";
@@ -99,6 +154,11 @@ int wmain(int argc, wchar_t** argv) {
         hreq.work_slot_model.reasoning_effort = "high";
         hreq.workspace_dir = test_root / "ws1";
         hreq.data_root = test_root / "data";
+        auto select_only = hreq;
+        select_only.workspace_dir = test_root / "selection-only-workspace";
+        select_only.data_root = test_root / "selection-only-data";
+        check(select_cli_harness(select_only, mock_harnesses).id == "hermes", "Select the requested Work engine before reading its model settings");
+        check(!fs::exists(select_only.workspace_dir) && !fs::exists(select_only.data_root), "Selecting an engine does not provision its workspace or write its query");
 
         auto sandbox_only_engine = mock_harnesses.front();
         sandbox_only_engine.platform = "wsl";
@@ -108,6 +168,46 @@ int wmain(int argc, wchar_t** argv) {
             prepare_cli_invocation(hreq, {sandbox_only_engine, mock_harnesses.back()});
         } catch (const std::runtime_error&) { missing_host_rejected = true; }
         check(missing_host_rejected, "Missing Windows engine cannot switch carrier or engine silently");
+        if (argc == 3 && std::wstring_view(argv[2]) == L"gateway-probe") {
+            const auto home = test_root / "hermes";
+            fs::create_directories(home);
+            std::ofstream(home / "mock-profile") << "fixture";
+            std::ofstream(home / "config.yaml") << "model: fixture";
+            SetEnvironmentVariableW(L"LOCALAPPDATA",test_root.c_str());
+            SetEnvironmentVariableW(L"HERMES_HOME",nullptr);
+            SetEnvironmentVariableW(L"HERMES_TUI_GATEWAY_URL",L"ws://127.0.0.1:1");
+            const auto exe = fs::absolute(argv[0]).u8string();
+            mock_harnesses.front().binary_path.assign(exe.begin(),exe.end());
+            const auto marker = home / "prewarm.launch";
+            const auto expect_skip = [&](const char* reason) {
+                prepare_cli_invocation(hreq,mock_harnesses);
+                Sleep(250);
+                check(!fs::exists(marker),reason);
+            };
+            expect_skip("remote endpoint must not launch local gateway");
+            SetEnvironmentVariableW(L"HERMES_TUI_GATEWAY_URL",nullptr);
+            std::ofstream(home / "gateway.pid") << "{";
+            FILETIME born{}, exited{}, kernel{}, user{};
+            check(GetProcessTimes(GetCurrentProcess(),&born,&exited,&kernel,&user),"process identity");
+            const auto ticks=(static_cast<unsigned long long>(born.dwHighDateTime)<<32)|born.dwLowDateTime;
+            const auto epoch=(ticks-116444736000000000ULL+50000)/100000;
+            const auto lock = [&](unsigned long long start) {
+                std::ofstream(home / "gateway.lock") << "{\"kind\":\"hermes-gateway\",\"pid\":" << GetCurrentProcessId()
+                    << ",\"start_time\":" << start << "}";
+            };
+            lock(epoch);
+            expect_skip("valid lock prevents duplicate launch even with incomplete pid file");
+            lock(epoch-1000);
+            prepare_cli_invocation(hreq,mock_harnesses);
+            for(int i=0;i<100 && !fs::exists(marker);++i) Sleep(20);
+            check(fs::exists(marker),"recycled pid must allow normal prewarm");
+            std::string route;
+            std::ifstream(marker) >> route;
+            check(route == (fs::absolute(argv[0]).parent_path().filename() == L"native" ? "guarded" : "started"),
+                  "packaged prewarm must use the guarded gateway");
+            std::cout << "gateway probe passed\n";
+            return 0;
+        }
         const auto h_inv = prepare_cli_invocation(hreq, mock_harnesses);
         check(h_inv.engine_id == "hermes", "Hermes engine selected");
         bool saw_custom = false, saw_session = false, saw_file_toolset = false, saw_reasoning = false;
@@ -152,6 +252,19 @@ int wmain(int argc, wchar_t** argv) {
                   "Hermes query file injects authoritative claude-opus-5-5 identity override against Hermes CLI self-branding");
         }
         fs::remove(hn_inv.temp_query_file, ec);
+        for (const std::string text : {"/Ratkin test", "  /RATKIN\ninspect", "/help", "/Ratkin", "/ratkin/log", "/ratkinX test", "explain /Ratkin"}) {
+            auto work = hn_req;
+            work.prompt = text;
+            work.verbatim_prompt = true;
+            const auto inv = prepare_cli_invocation(work, mock_hermes_named);
+            std::ifstream in(inv.temp_query_file, std::ios::binary);
+            const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            const bool delegate = text == "/Ratkin test" || text == "  /RATKIN\ninspect";
+            check(delegate ? bytes.starts_with("Use the Ratkin tool") && bytes.ends_with(text) : bytes == text,
+                  "Only an explicit Ratkin task is routed to the Hermes model");
+            in.close();
+            fs::remove(inv.temp_query_file, ec);
+        }
 
         // Host-to-other-model bare baseUrl / full endpoint normalization across Hermes & Codex
         CliHarnessRunRequest host_relay_req = hreq;
@@ -175,6 +288,42 @@ int wmain(int argc, wchar_t** argv) {
         }
         check(saw_stripped_endpoint, "Host full /v1/chat/completions URL stripped cleanly to /v1");
         fs::remove(hr2_inv.temp_query_file, ec);
+
+        {
+            auto option = [](const auto& inv, std::string_view flag) -> std::string {
+                for (std::size_t i = 0; i + 1 < inv.args.size(); ++i) if (inv.args[i] == flag) return inv.args[i + 1];
+                return {};
+            };
+            auto role = hreq;
+            role.work_slot_model.base_url = "https://relay.example/AnthropicTeam/v1/chat/completions";
+            const auto chat = prepare_cli_invocation(role, mock_harnesses);
+            check(option(chat, "--provider") == "custom" && option(chat, "--base-url") == "https://relay.example/AnthropicTeam/v1",
+                  "A tenant name does not change the selected Chat Completions protocol");
+            role.work_slot_model.protocol = "responses";
+            role.work_slot_model.base_url = "https://relay.example/AnthropicTeam/v1/responses/";
+            const auto responses = prepare_cli_invocation(role, mock_harnesses);
+            check(option(responses, "--provider") == "openai-api" && option(responses, "--base-url") == option(chat, "--base-url") &&
+                  option(responses, "-c") != option(chat, "-c"), "Responses keeps the configured relay and cannot resume a Chat Completions session");
+            auto ds = role;
+            ds.work_slot_model.model = "deepseek-flash";
+            ds.work_slot_model.base_url = "https://api.deepseek.com/v1/responses/";
+            const auto direct = prepare_cli_invocation(ds, mock_harnesses);
+            check(option(direct, "--provider") == "custom" && option(direct, "--base-url") == "https://api.deepseek.com/v1" &&
+                  option(direct, "-m") == "deepseek-flash", "Official DeepSeek uses Hermes reasoning echo on Chat Completions");
+            ds.work_slot_model.base_url = "https://api.deepseek.com.example/v1/responses";
+            const auto relay = prepare_cli_invocation(ds, mock_harnesses);
+            check(option(relay, "--provider") == "openai-api", "DeepSeek relay must retain the selected Responses protocol");
+            fs::remove(direct.temp_query_file, ec);
+            fs::remove(relay.temp_query_file, ec);
+            role.work_slot_model.protocol = "chat-completions";
+            role.work_slot_model.base_url = "https://relay.example/Tenant/anthropic/v1/";
+            role.work_slot_model.api_key.clear();
+            const auto messages = prepare_cli_invocation(role, mock_harnesses);
+            check(option(messages, "--provider") == "anthropic" && option(messages, "--base-url") == "https://relay.example/Tenant/anthropic",
+                  "A Messages relay base URL reaches an already-running Hermes gateway");
+            check(option(messages, "--api-key") == "no-key-required", "Keyless API routes do not inherit a gateway credential");
+            for (const auto* inv : {&chat,&responses,&messages}) fs::remove(inv->temp_query_file, ec);
+        }
 
         // Native subscription mode with explicit native model selection (e.g. Kimi Code k3.1p)
         CliHarnessRunRequest nreq = hreq;
@@ -257,8 +406,7 @@ int wmain(int argc, wchar_t** argv) {
         dreq.bot_id = "bot-gamma";
         const auto d_api_inv = prepare_cli_invocation(dreq, mock_with_dsh);
         check(d_api_inv.engine_id == "deepseek-harness", "DeepSeek Harness selected");
-        check(fs::is_regular_file(d_api_inv.isolated_home_dir / "dimension-run.patch.yml"),
-              "DeepSeek Harness dimension-run.patch.yml synthesized");
+        check(fs::is_regular_file(dsh_patch(d_api_inv)), "DeepSeek Harness has a launch patch");
         bool has_dsh_home_override = false;
         for (const auto& [ek, _] : d_api_inv.env_overrides) {
             if (ek == "DSH_HOME") has_dsh_home_override = true;
@@ -267,6 +415,25 @@ int wmain(int argc, wchar_t** argv) {
         check(!d_api_inv.stdin_payload.empty() && d_api_inv.args.back() == "-",
               "DeepSeek Harness passes full task safely via stdin");
         fs::remove(d_api_inv.temp_query_file, ec);
+
+        {
+            auto other = dreq;
+            other.work_slot_model.protocol = "responses";
+            other.work_slot_model.base_url = "https://relay.example/Tenant/v1/responses";
+            other.work_slot_model.api_key.clear();
+            const auto next = prepare_cli_invocation(other, mock_with_dsh);
+            auto contents = [](const auto& p) { std::ifstream in(p, std::ios::binary); return std::string(std::istreambuf_iterator<char>(in), {}); };
+            const auto first = contents(dsh_patch(d_api_inv)), second = contents(dsh_patch(next));
+            check(dsh_patch(next) != dsh_patch(d_api_inv) && first.find("openai-completions") != first.npos &&
+                  second.find("openai-responses") != second.npos && second.find("https://relay.example/Tenant/v1\"") != second.npos,
+                  "A second role route leaves the first launch's endpoint and wire protocol unchanged");
+            bool explicit_key = false;
+            for(const auto& [key,value] : next.env_overrides) if(key == "DIMENSION_WORK_API_KEY") explicit_key = value == "no-key-required";
+            check(explicit_key && first.find(dreq.work_slot_model.api_key) == first.npos, "Only a scoped credential reference goes in the DSH patch");
+            check(first.find("reasoningEfforts:\n              high: high") != first.npos &&
+                  first.find("reasoningEffort: \"high\"") != first.npos, "DSH declares the chosen effort in the custom model capability map");
+            fs::remove(next.temp_query_file, ec);
+        }
 
         dreq.model_source = "native";
         dreq.native_model = "deepseek-v4-pro";
@@ -310,6 +477,17 @@ int wmain(int argc, wchar_t** argv) {
     // 3. Stream-JSON normalization & programmatic action rollup classification
     {
         NormalizedCliEvent ev;
+        const std::string denied = R"({"event":"result","result":{"conversation_id":"","status":"ERROR","response":"","error":"Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.","num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"total_tokens":0},"finished_reason":"error"}})";
+        check(parse_cli_json_event("antigravity",denied,ev) && ev.cli_eligibility_denied, "explicit zero-turn eligibility denial");
+        for (auto key : {"num_turns","input_tokens","output_tokens","thinking_tokens","total_tokens"}) {
+            auto started = denied;
+            started.at(started.find(":0", started.find(key))+1)='1';
+            check(parse_cli_json_event("antigravity",started,ev) && !ev.cli_eligibility_denied, "no replay after usage");
+        }
+        auto quoted = denied;
+        quoted.replace(quoted.find("ERROR"),5,"SUCCESS");
+        check(parse_cli_json_event("antigravity",quoted,ev) && !ev.cli_eligibility_denied,"no replay for successful response");
+        check(parse_cli_json_event("kimi-code",denied,ev) && !ev.cli_eligibility_denied,"never trust another engine's error");
         check(parse_cli_json_event("deepseek-harness",
             R"({"type":"session","sessionId":"session-abc-123","cwd":"L:\\ws"})", ev),
             "parse DeepSeek Harness session init");
@@ -329,7 +507,7 @@ int wmain(int argc, wchar_t** argv) {
         check(ev.kind == "result" && ev.text == "任务已完成并通过验收。" && !ev.is_error,
               "DeepSeek Harness final normalized");
         check(parse_cli_json_event("hermes",
-            R"({"type":"tool_use","name":"read_file","tool_call_id":"c1","input":{"path":"L:/DimensionAgent-src/src/app.cpp"}})", ev),
+            R"({"type":"tool_use","name":"read_file","tool_call_id":"c1","input":{"path":"C:/Projects/MyApp/src/app.cpp"}})", ev),
             "parse hermes tool_use");
         check(ev.kind == "tool_start" && ev.action_category == "read" && ev.display_verb == "阅读" && ev.display_target == "app.cpp",
               "read_file classified as 阅读 app.cpp");
@@ -438,6 +616,112 @@ int wmain(int argc, wchar_t** argv) {
         ro_base.app_root = mock_app;
         ro_base.require_exact_engine = true;
         ro_base.read_only_reception = true;
+        {
+            auto req = ro_base;
+            req.engine_id = "codex";
+            req.read_only_reception = false;
+            req.verbatim_prompt = true;
+            req.workspace_dir = test_root / "codex-final";
+            fs::create_directories(req.workspace_dir);
+            auto mocks = ro_harnesses;
+            auto exe = fs::absolute(argv[0]).u8string();
+            mocks[3].binary_path.assign(exe.begin(), exe.end());
+            std::vector<std::string> messages;
+            const auto home=test_root/"usage-home";
+            const auto dir=home/"sessions"/"2026"/"12"/"13";
+            fs::create_directories(dir);
+            wchar_t previous_home[32768]{};
+            GetEnvironmentVariableW(L"CODEX_HOME",previous_home,32768);
+            SetEnvironmentVariableW(L"CODEX_HOME",home.c_str());
+            const auto log=dir/"rollout-2026-12-13T15-36-00-01a271c3-97fa-78f2-abdf-f81ceae551b8.jsonl";
+            const std::string sample=R"({"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":7,"output_tokens":9},"last_token_usage":{"input_tokens":4,"cached_input_tokens":3,"total_tokens":6},"model_context_window":258400}}}
+{"type":"event_msg","payload":{"type":"task_complete"}}
+)";
+            std::ofstream(log)<<std::string(600000,'x')<<"\n"<<sample;
+            const auto mapping = prepare_cli_invocation(req,mocks).session_id_map_file;
+            bool recorded_at_init = false;
+            const auto result = run_cli_harness(req, [&](const NormalizedCliEvent& ev) {
+                if (ev.kind == "init") {
+                    std::string id;
+                    std::ifstream(mapping) >> id;
+                    recorded_at_init = id == ev.session_id;
+                }
+                if (ev.kind == "commentary") messages.push_back(ev.text);
+            }, {}, mocks);
+            check(result.final_response == "**Done**\n\nAll passed", "Codex returns only the final message");
+            check(messages == std::vector<std::string>{"Checking", "Testing", result.final_response},
+                  "Codex preserves separate progress messages");
+            check(recorded_at_init, "Codex crash recovery mapping exists at init");
+            check(result.input_tokens==7 && result.last_context_tokens==6 && result.last_prompt_tokens==4 &&
+                  result.last_cached_tokens==3 && result.last_prompt_window==258400,"Codex separates recent context and cumulative totals");
+            req.prompt = "resume";
+            const auto next = prepare_cli_invocation(req, mocks);
+            check(has_pair(next.args,"resume","01a271c3-97fa-78f2-abdf-f81ceae551b8") &&
+                  next.args.back()=="-" && next.stdin_payload==req.prompt &&
+                  has_pair(next.args,"--sandbox","workspace-write"), "Codex resumes exact thread and uses stdin");
+            const auto fresh = [&](auto change) {
+                auto other=req;
+                change(other);
+                return !has_arg(prepare_cli_invocation(other,mocks).args,"resume");
+            };
+            check(fresh([](auto& r){r.session_key+="-another";}) &&
+                  fresh([](auto& r){r.workspace_dir/="other";}) &&
+                  fresh([](auto& r){r.bot_id+="-another";}) &&
+                  fresh([](auto& r){r.native_model="other-model";}) &&
+                  fresh([](auto& r){r.read_only_reception=true;}), "Codex isolates session, project, bot, model and pet");
+            std::ofstream(next.session_id_map_file) << "--last";
+            check(fresh([](auto&){}), "Codex rejects malformed session map");
+            for (const std::string& invalid : {sample+"{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n",
+                                               std::string(sample).replace(sample.find(":7,"),3,":8,"),
+                                               std::string("{bad \"event_msg\"}\n")}) {
+                std::ofstream(log)<<invalid;
+                const auto fallback=run_cli_harness(req,{}, {},mocks);
+                check(!fallback.last_context_tokens && fallback.input_tokens==7 && !fallback.final_response.empty(),
+                      "No stale Codex percentage from a different turn, mismatched counters or invalid data");
+            }
+            fs::rename(log,dir/"rollout-other-01a271c3-97fa-78f2-abdf-f81ceae551b9.jsonl");
+            check(!run_cli_harness(req,{}, {},mocks).last_context_tokens,"No Codex fallback from another session");
+            SetEnvironmentVariableW(L"CODEX_HOME",*previous_home?previous_home:nullptr);
+            if (argc==3 && std::wstring_view(argv[2]).starts_with(L"snapshot-")) {
+                const bool baseline=std::wstring_view(argv[2])==L"snapshot-before";
+                for (int count : {10,3900,6400}) {
+                    const auto project=test_root/("fixture-"+std::to_string(count));
+                    fs::create_directories(project/"node_modules");
+                    fs::create_directories(project/"lib");
+                    std::ofstream(project/".snapshot-fixture")<<"fixture";
+                    std::string line(2048,'x');
+                    for(int i=0;i<count;++i)std::ofstream(project/"lib"/(std::to_string(i)+".js"))<<line;
+                    for(int i=0;i<1000;++i)std::ofstream(project/"node_modules"/(std::to_string(i)+".js"))<<line;
+                    auto request=req;
+                    request.workspace_dir=project;
+                    for (int repeat=0;repeat<3;++repeat) {
+                        fs::remove(project/"000-created.txt");
+                        fs::remove(project/"zzz-output.txt");
+                        std::ofstream(project/"zz-existing.mjs")<<"old";
+                        auto start=std::chrono::steady_clock::now();
+                        long long init=-1;
+                        auto elapsed=[&]{return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count();};
+                        const auto observed=run_cli_harness(request,[&](const NormalizedCliEvent& e){
+                            if(e.kind=="init")init=elapsed();
+                        },{},mocks);
+                        const auto wall=elapsed();
+                        bool edited=false, first=false, last=false;
+                        for (const auto& d : observed.file_deltas) {
+                            if(d.relative_path=="zz-existing.mjs")edited=!d.created&&d.before_content=="old"&&d.after_content=="new";
+                            if(d.relative_path=="000-created.txt")first=d.created&&d.after_content=="first";
+                            if(d.relative_path=="zzz-output.txt")last=d.created&&d.after_content=="last";
+                        }
+                        const bool good=edited&&first&&last&&observed.file_deltas.size()==3;
+                        std::cout<<"snapshot files="<<count<<" init="<<init<<" total="<<wall<<" changes="<<observed.file_deltas.size()
+                                 <<" edited="<<edited<<" first="<<first<<" last="<<last<<"\n";
+                        check(observed.success&&init>=0,"benchmark reached CLI and completed");
+                        if(baseline&&count>4000)check(!good,"old traversal truncates the workspace");
+                        else check(good,"detect early and late creates and timestamp-preserving edit without false positives");
+                    }
+                }
+            }
+
+        }
 
         // 5a. Hermes read-only reception: oneshot + max-turns 1 + ignore-rules, no --yolo/--checkpoints/-c
         {
@@ -483,13 +767,18 @@ int wmain(int argc, wchar_t** argv) {
             auto req = ro_base;
             req.engine_id = "codex";
             const auto inv = prepare_cli_invocation(req, ro_harnesses);
-            check(has_pair(inv.args, "--sandbox", "read-only") && !inv.args.empty() && inv.args.back() == "-",
+            check(has_pair(inv.args, "--sandbox", "read-only") && has_arg(inv.args,"--ephemeral") && !inv.args.empty() && inv.args.back() == "-",
                   "Codex read_only_reception enforces --sandbox read-only and stdin '-'");
             check(!has_arg(inv.args, "--full-auto") && !has_arg(inv.args, "--trust"),
                   "Codex read_only_reception strips --full-auto and MCP --trust");
             check(inv.stdin_payload.find("不要修改任何文件") != std::string::npos,
                   "Codex read_only_reception passes prompt through stdin_payload");
             fs::remove(inv.temp_query_file, ec);
+            req.read_only_reception = false;
+            const auto work_inv = prepare_cli_invocation(req, ro_harnesses);
+            check(has_pair(work_inv.args, "--sandbox", "workspace-write") && !has_arg(work_inv.args,"--ephemeral") && !has_arg(work_inv.args,"--full-auto"),
+                  "Codex Work uses the supported project-write option");
+            fs::remove(work_inv.temp_query_file, ec);
         }
 
         // 5d. DeepSeek Harness read-only reception: DSH_PERMISSION_MODE=read-only + patch defaultPreset
@@ -501,7 +790,7 @@ int wmain(int argc, wchar_t** argv) {
             for (const auto& [ek, ev] : inv.env_overrides) {
                 if (ek == "DSH_PERMISSION_MODE" && ev == "read-only") saw_ro_env = true;
             }
-            std::ifstream pin(inv.isolated_home_dir / "dimension-run.patch.yml", std::ios::binary);
+            std::ifstream pin(dsh_patch(inv), std::ios::binary);
             const std::string patch_body((std::istreambuf_iterator<char>(pin)), {});
             check(saw_ro_env && patch_body.find("defaultPreset: read-only") != std::string::npos,
                   "DeepSeek Harness read_only_reception sets read-only env and patch preset");
@@ -714,8 +1003,8 @@ int wmain(int argc, wchar_t** argv) {
 
     // 7. Bubblewrap (bwrap) sandbox path mapping, mount isolation & strict require_sandbox enforcement
     {
-        check(windows_path_to_wsl_path(fs::path(L"L:\\DimensionAgent-src\\demo"), "dimension-sandbox") ==
-              "/mnt/l/DimensionAgent-src/demo",
+        check(windows_path_to_wsl_path(fs::path(L"C:\\Projects\\MyApp\\demo"), "dimension-sandbox") ==
+              "/mnt/c/Projects/MyApp/demo",
               "Windows drive path maps cleanly to /mnt/<drive>/...");
         check(windows_path_to_wsl_path(fs::path(L"\\\\wsl.localhost\\dimension-sandbox\\home\\dimension\\proj"), "dimension-sandbox") ==
               "/home/dimension/proj",
@@ -1110,6 +1399,56 @@ int wmain(int argc, wchar_t** argv) {
         check(ev.kind == "tool_start" && ev.action_category == "subagent" &&
               ev.subagent_id == "hm_sub_3" && ev.subagent_role == "Researcher",
               "Hermes delegate_task classified as subagent");
+    }
+    // Real probe executables confined to a test profile. Do not depend on any
+    // CLI installed on the developer's machine or launch it in these checks.
+    {
+        const auto profile = test_root / "passive CLI profile";
+        const auto agy = profile / "agy/bin";
+        const auto other = profile / ".opencode/bin";
+        for (auto p : {agy, other, profile / ".gemini/antigravity-cli", profile / "nodejs/node_modules/@google/gemini-cli"})
+            fs::create_directories(p);
+        fs::copy_file(fs::absolute(argv[0]), agy / "agy.exe");
+        fs::copy_file(fs::absolute(argv[0]), other / "opencode.exe");
+        std::ofstream(profile / ".gemini/antigravity-cli/settings.json")
+            << R"({"model":"local-one","customModelsConfig":{"models":["local-one"]}})";
+        std::ofstream(profile / "nodejs/gemini.cmd") << "@exit /b 1\r\n";
+        std::ofstream(profile / "nodejs/node_modules/@google/gemini-cli/package.json") << R"({"version":"7.8.9"})";
+        for (const auto key : {L"USERPROFILE", L"LOCALAPPDATA", L"APPDATA", L"PATH"})
+            check(SetEnvironmentVariableW(key, profile.c_str()), "Install isolated discovery profile");
+        auto scan = [&](std::string_view engine = {}) {
+            return discover_cli_harnesses(profile, {}, {}, "host_only", engine);
+        };
+        auto lookup = [](const auto& items, const auto& id) -> const CliHarnessDescriptor& {
+            for (const auto& d : items) if (d.id == id) return d;
+            throw std::runtime_error("missing cli descriptor");
+        };
+        auto calls = [](const fs::path& dir) {
+            std::ifstream in(dir / "invocations.log");
+            std::vector<std::string> result;
+            for (std::string line; std::getline(in,line);) result.push_back(line);
+            return result;
+        };
+        const auto disk = scan();
+        const auto& local = lookup(disk, "antigravity");
+        check(local.installed && local.version.empty() && local.native_default_model == "local-one" &&
+              local.native_model_groups.size() == 1 && lookup(disk,"gemini-cli").version == "7.8.9",
+              "Passive discovery keeps local model and package data");
+        check(calls(agy).empty() && calls(other).empty(), "Passive discovery never spawns third-party clients");
+        const auto scoped = scan("opencode");
+        check(lookup(scoped,"opencode").version == "4.5.6" && calls(agy).empty() &&
+              calls(other) == std::vector<std::string>{"version"}, "Manual refresh only runs the selected engine");
+        const auto live = scan("antigravity");
+        const auto& remote = lookup(live, "antigravity");
+        check(remote.version == "4.5.6" && remote.native_model_groups.size() == 2 &&
+              remote.native_model_groups.front().models == std::vector<std::string>{"gemini-test-high"},
+              "Explicit refresh returns the new subscription catalog on the first call");
+        const auto cached = scan();
+        scan("antigravity");
+        check(lookup(cached,"antigravity").native_model_groups.size() == 2 &&
+              calls(agy) == std::vector<std::string>{"version","models"} && calls(other).size() == 1,
+              "Cached versions and models survive passive and repeated reads without executing again");
+        shutdown_cli_reception_pool();
     }
     fs::remove_all(test_root, ec);
     std::cout << "work_cli_broker: " << g_checks << " checks passed\n";

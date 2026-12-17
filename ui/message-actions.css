@@ -24,7 +24,7 @@
   color: var(--color-ink, #332c24);
   text-align: left;
   font: inherit;
-  font-size: 14px;
+  font-size: var(--fs-14);
   line-height: 1.4;
   cursor: pointer;
 }
@@ -45,7 +45,7 @@
   background: var(--color-menu, #fffefa);
   box-shadow: var(--shadow-lg, 0 5px 20px #30291d24);
   color: var(--color-ink, #332c24);
-  font-size: 14px;
+  font-size: var(--fs-14);
   pointer-events: none;
   overflow-wrap: anywhere;
 }

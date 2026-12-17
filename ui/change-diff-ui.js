@@ -3,7 +3,7 @@ const element = (tag, className, text) => {
   if (text !== undefined) node.textContent = text; return node;
 };
 const styles = `
-.change-diff{display:grid;gap:6px;margin-top:8px;min-width:0}.change-diff-summary{font-size:11px;color:var(--color-ink-secondary)}
+.change-diff{display:grid;gap:6px;margin-top:8px;min-width:0}.change-diff-summary{font-size:var(--fs-11);color:var(--color-ink-secondary)}
 .change-diff-lines{border:1px solid var(--color-composer-ring);border-radius:9px;overflow:auto;max-height:320px;background:var(--color-app)}
 .change-diff-row{display:grid;grid-template-columns:20px minmax(0,1fr);gap:5px;padding:2px 8px;font:11px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 .change-diff-row[data-kind=add]{background:color-mix(in srgb,var(--color-success) 12%,transparent);color:var(--color-success)}.change-diff-row[data-kind=del]{background:color-mix(in srgb,var(--color-danger) 10%,transparent);color:var(--color-danger)}

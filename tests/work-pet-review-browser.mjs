@@ -22,14 +22,29 @@ const browsers = { output, processes: [] };
 let browser;
 try {
   browser = await startBrowser(browsers, 'http://127.0.0.1:'+server.address().port);
+  if(process.argv[4]?.startsWith('preview')) {
+    const {testPreview}=await import('./work-pet-editing.mjs');
+    await testPreview(browser,output,process.argv[4]);
+  } else if(process.argv[4]==='windows') {
+    const {testReviewWindows}=await import('./work-pet-windows.mjs');
+    await testReviewWindows(browser,output);
+  } else if(process.argv[4]==='editing') {
+    const {testReviewEditing}=await import('./work-pet-editing.mjs');
+    await testReviewEditing(browser,output);
+  } else if(process.argv[4]) {
+    const {testPetEdges}=await import('./work-pet-edges.mjs');
+    await testPetEdges(browser,output,process.argv[4]);
+  } else {
   const result = await browser.evaluate(`(async () => {
     const { createWorkPetCompanion } = await import('/dimension-ui/work-pet-companion.js');
     const settings = await import('/dimension-ui/client-settings-ui.js');
     const link = document.createElement('link'); link.rel='stylesheet'; link.href='/dimension-ui/work-pet-companion.css'; document.head.append(link);
     const checks=[]; function check(v, label) { if (!v) throw Error(label); checks.push(label); }
+    const {petRequestError} = await import('/dimension-ui/work-pet-review.js');
+    check(petRequestError(Error('HTTP 502 模型在给出完整解读前已用完输出额度。'),'').includes('输出额度'),'解读截断时准确显示原因');
     const wait = ms => new Promise(r => setTimeout(r,ms));
     let run='A', bot='ai-claude', delayReply=null, explain=0, draftRequest=null;
-    let finishStatus, queriedRun, savedStatus;
+    let finishStatus, queriedRun, savedStatus, explainUrl;
     const q = sel => document.querySelector(sel), field=q('#composerInput');
     const keys=['claude','gemini','deepseek','grok','gpt','glm','kimi','qwen'];
     const bots=keys.map(k=>({ id:'ai-'+k,name:k }));
@@ -42,8 +57,8 @@ try {
           savedStatus={role:'assistant',text:'A 的第三页核对好了。'};
           return {messages:[savedStatus]};
         }
-        if (url.endsWith('/explain')) { explain++; const body=JSON.parse(opts.body); if(delayReply) await new Promise(r=>delayReply=r);
-          return {runId:run,callId:body.callId,text:'程序已经完成这次检查。'}; }
+        if (url.endsWith('/explain')) { explain++; explainUrl=url; const body=JSON.parse(opts.body); if(delayReply) await new Promise(r=>delayReply=r);
+          return {runId:url.split('/runs/')[1].split('/')[0],callId:body.callId,text:'程序已经完成这次检查。'}; }
         if (url.endsWith('/draft-prompt')) {
           draftRequest=JSON.parse(opts.body);
           return {prompt:'按保留的两条要求拟稿'};
@@ -78,11 +93,31 @@ try {
     field.value=''; field.dispatchEvent(new Event('input',{bubbles:true})); const pending=pet.playPromptAnimation('新草稿');
     field.value='继续打的字';field.dispatchEvent(new Event('input',{bubbles:true})); await pending;
     check(field.value==='继续打的字' && !q('.wpet-draft-tray').hidden,'动画期间键入受保护');
-    function complete(id) {window.dispatchEvent(new CustomEvent('dimension:cli-reply-complete',{detail:{run,id}}));}
+    q('.wpet-draft-remove').click();
+    for (const lock of ['disabled','readOnly']) {
+      field.value=''; field.dispatchEvent(new Event('input',{bubbles:true}));
+      const delivery=pet.playPromptAnimation('等输入框恢复后再插入');
+      field[lock]=true;
+      await delivery;
+      const button=q('.wpet-draft-insert');
+      check(field[lock] && field.value==='' && button?.disabled,lock+' 期间保留草稿并尊重输入框状态');
+      button.click();
+      check(field.value==='' && !q('.wpet-draft-tray').hidden,lock+' 期间无法误插入');
+      field[lock]=false; await wait(0);
+      check(!button.disabled,lock+' 解除后可插入');
+      button.click();
+      check(field.value==='等输入框恢复后再插入' && q('.wpet-draft-tray').hidden,lock+' 解除后只插入一次');
+    }
+    function complete(id, sequence, completedAt = Date.now()) {window.dispatchEvent(new CustomEvent('dimension:cli-reply-complete',{detail:{run,id,sequence,completedAt}}));}
     complete('cli-input-1');check(!q('.wpet-review-bar').hidden && explain===0 && !!q('.is-presenting-translation'),'翻译键可用并抱肩');
     q('.wpet-item').click(); await wait(50); check(explain===0,'点角色只打开旁聊');
     q('.wpet-translate').click(); await wait(15);q('.wpet-translate').click(); await wait(15);
-    check(explain===1 && q('.wpet-translation-bubble').textContent.includes('完成'),'同一输出复用解释');
+    const bubble=q('.wpet-translation-bubble'), key=q('.wpet-translate');
+    check(bubble.hidden && key.getAttribute('aria-expanded')==='false' && !q('.wpet-review-bar').hidden,'再点翻译仅收起气泡');
+    key.click();
+    check(explain===1 && !bubble.hidden && bubble.textContent.includes('完成'),'同一输出复用解释');
+    bubble.focus(); bubble.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+    check(bubble.hidden && document.activeElement===key,'Esc 收起气泡并返回翻译键');
     await wait(5050); check(!q('.is-presenting-translation') && !q('.wpet-review-bar').hidden,'五秒恢复且按钮常驻');
     complete('cli-input-2'); delayReply=true; q('.wpet-translate').click();
     run='B';pet.setRunId('B');delayReply();await wait(10);check(q('.wpet-translation-bubble').hidden,'迟到解释已丢弃');
@@ -137,6 +172,16 @@ try {
     run='A';pet.setRunId(run);
     for(let i=0;i<50 && !q('#host').textContent.includes('A 的第三页核对好了。');i++)await wait(10);
     check(q('#host').textContent.includes('A 的第三页核对好了。'),'回到 A 可看到对应的监工答复');
+    check(q('.wpet-translate').textContent==='翻译上次任务','切换会话时显示翻译来源');
+    delayReply=null;
+    q('.wpet-translate').click();await wait(20);
+    check(explainUrl==='/api/dimension/work/runs/B/side-chat/explain' && q('.wpet-translation-bubble').textContent.includes('完成'),'在 A 点击上次任务只解读 B 的输出');
+    complete('older-result',50);q('.wpet-translate').click();await wait(20);
+    complete('latest-result',75);q('.wpet-translate').click();await wait(20);
+    complete('older-result',50);
+    const latest=JSON.parse(localStorage.getItem('dimension.workPet.review.v1')).translation;
+    check(latest.id==='latest-result' && Object.keys(latest.cache).join()==='latest-result','历史事件重放不替换最新解释，缓存仅保留当前输出');
+    check(q('.wpet-translate').textContent==='翻译','回到输出所属任务后使用当前任务按钮');
     settings.writeClientSettings({petQuality:'original'});pet.destroy(); return checks;
   })()`);
   assert(Array.isArray(result)); assert.deepEqual(browser.exceptions,[]);
@@ -147,8 +192,26 @@ try {
     if(persisted!=='original') await new Promise(r=>setTimeout(r,50));
   }
   assert.equal(persisted,'original');result.push('刷新恢复已选清晰度');
+  const restored=await browser.evaluate(`(async()=>{
+    const {createPetReview}=await import('/dimension-ui/work-pet-review.js');
+    const host=document.getElementById('host');let calls=0;
+    const review=createPetReview({perch:host,panel:host,composer:()=>document.getElementById('composerInput'),scope:()=>'B',runId:()=>'B',request:()=>{calls++;},pose:()=>{}});
+    const button=host.querySelector('.wpet-translate');button.click();
+    const value=[button.textContent,host.querySelector('.wpet-translation-bubble').textContent,calls];
+    const replay = () => window.dispatchEvent(new CustomEvent('dimension:cli-reply-complete',{
+      detail:{run:'B',id:'old-B',sequence:99999,completedAt:Date.now()-60000}}));
+    replay();
+    value.push(button.textContent,JSON.parse(localStorage.getItem('dimension.workPet.review.v1')).translation.id);
+    window.dispatchEvent(new CustomEvent('dimension:work-task-started',{detail:{submittedAt:Date.now()}}));
+    replay();
+    value.push(host.querySelector('.wpet-review-bar').hidden);
+    review.destroy();return value;
+  })()`);
+  assert.equal(restored[0],'翻译上次任务');assert.match(restored[1],/完成/);assert.equal(restored[2],0);
+  result.push('刷新后从另一任务查看最近解释无需再次调用模型');
+  assert.deepEqual(restored.slice(3),['翻译上次任务','latest-result',true]);
+  result.push('跨会话重放旧结果不会替换最新解读或在新任务开始后恢复按钮');
   await writeFile(path.join(output,'checks.json'),JSON.stringify(result,null,2));
   console.log(result.length+' checks passed');
+  }
 } finally { if(browser) await browser.stop(); server.closeAllConnections(); await new Promise(r=>server.close(r)); }
-
-

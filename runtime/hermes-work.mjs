@@ -142,10 +142,30 @@ function hermesPython(binary) {
   return existsSync(exe) ? exe : null;
 }
 
-if (process.argv[2] === '--session') {
+if (process.argv[2] === '--prewarm') {
+  // Only start managed installations. Leave unsupported layouts to the session launcher.
+  const python = hermesPython(process.argv[3]);
+  if (python && path.isAbsolute(python) && !process.env.HERMES_TUI_GATEWAY_URL) {
+    const child = spawn(python, ['-I', '-B', path.join(runtime, 'hermes-work-gateway.py'),
+      'gateway', 'run', '--quiet', '--idle-exit'], { stdio: 'ignore', windowsHide: true, detached: true });
+    child.once('error', () => { process.exitCode = 1; });
+    child.unref();
+  }
+} else if (process.argv[2] === '--session') {
   const [binary, ...args] = process.argv.slice(3);
   const python = hermesPython(binary);
   const env = { ...process.env };
+  if (!python && env.DIMENSION_HERMES_WORK_IMAGES) {
+    process.stderr.write('此 Hermes 安装缺少图片投递所需的会话入口，任务尚未提交。\n');
+    process.exit(1);
+  }
+  if (!python && args.includes('--query-file')) {
+    const input=args[args.indexOf('--query-file')+1];
+    if(input&&input!=='-'&&/^\s*(?:【只读复核】|\[Read-only review\])/m.test(readFileSync(input,'utf8'))){
+      process.stderr.write('当前 Hermes 不支持只读复核，本次请求没有发送。\n');
+      process.exit(1);
+    }
+  }
   let command = binary, options = args;
   if (python) {
     if (env.DIMENSION_WORK_PLUGIN_CONTEXT) {
@@ -165,24 +185,59 @@ if (process.argv[2] === '--session') {
   child.once('error', err => { process.stderr.write(err.message + '\n'); process.exitCode = 1; });
   child.once('exit', code => { process.exitCode = code ?? 1; });
 } else {
-  const { Server } = await import('@modelcontextprotocol/sdk/server/index.js');
-  const { StdioServerTransport } = await import('@modelcontextprotocol/sdk/server/stdio.js');
-  const { ListToolsRequestSchema, CallToolRequestSchema } = await import('@modelcontextprotocol/sdk/types.js');
-  const { handleRequest } = await import('./plugin-host-guard.mjs');
-  const { checkProject } = await import('./hermes-project-checks.mjs');
+  // Discovery and turn execution may launch separate processes for the same session.
+  // Load the same SDK from one build artifact when available, never from the project.
+  const bundle = new URL('./hermes-mcp-sdk.mjs', import.meta.url);
+  const { Server, StdioServerTransport, ListToolsRequestSchema, CallToolRequestSchema } =
+    existsSync(bundle) ? await import(bundle.href) : {
+      Server: (await import('@modelcontextprotocol/sdk/server/index.js')).Server,
+      StdioServerTransport: (await import('@modelcontextprotocol/sdk/server/stdio.js')).StdioServerTransport,
+      ...await import('@modelcontextprotocol/sdk/types.js'),
+    };
   const context = JSON.parse(process.argv[2]);
-  const { pluginsEnabled = true, allowProjectChecks = false, allowCrossHarness = false, dshOfficeSkillsDir = '', recallPitfalls = false, ...scope } = context;
+  const { pluginsEnabled = true, allowProjectChecks: checksEnabled = false, allowCrossHarness = false, dshOfficeSkillsDir = '', recallPitfalls = false, ratkin, ...scope } = context;
+  const allowProjectChecks = checksEnabled && !scope.readOnly;
+  const completedFailures = new Set(['failed','empty_suite','stdout_mismatch','stderr_mismatch','exit_failed','exited_before_eof','stdin_closed']);
+  const allowProbe = allowProjectChecks && scope.allowInlineProbe === true;
+  const probeScripts = allowProbe ? new Map() : null;
+  const logDir = scope.dataDir && typeof scope.runId === 'string' && /^[a-zA-Z0-9_-]+$/.test(scope.runId)
+    ? path.join(path.dirname(scope.dataDir), 'work-runs', 'runs', scope.runId, 'project-check-logs') : undefined;
   const server = new Server({ name: 'dimension-work', version: '1.2.0' }, {
     capabilities: { tools: {} },
-    instructions: 'Follow a strict read -> edit -> verify loop: inspect relevant files first (prefer batched/verified reads and edits when available), then call work_project_checks after code edits to discover and run declared project checks. Inspect non-zero exit codes and failureSummary/output, fix the root cause, and rerun until passing. For domain workflows or external software MCP tools, use work_harness_arsenal, work_read_harness_skill, and work_harness_mcp when enabled. Use work_checkpoint to record verified receipts and next steps on long tasks, and avoid repeating failed attempts without a new hypothesis.'
+    instructions: [
+      ratkin && 'When the user requests 鼠族, 鼠群 or Ratkin, use this server’s Ratkin tool. The client selects each member from the user’s allowed model pool. If recruitment is unavailable, report the tool result. Ratkin action=guide explains task specialties.',
+      'Read the relevant files before editing. Verify the requested behavior and report the evidence. If a check fails, inspect its diagnostic before retrying.',
+      'For a localized change to an existing file, use patch with unique matching text from the current file. If write_file reports a stale or partial read, re-read and reconcile the affected text before patching. Preserve unrelated edits and verify the result.',
+      allowProjectChecks && 'After code changes, call work_project_checks to discover the applicable checks, then run their IDs. In a monorepo, select the affected package directory. Inspect passed, exitCode, and failureSummary before claiming success.',
+      allowCrossHarness && 'For domain workflows, search work_harness_arsenal. Use work_read_harness_skill or work_harness_mcp for the matching skill or server.',
+      pluginsEnabled && 'For long tasks, use work_find_tools to look for a checkpoint tool. If one is available, use its returned name and schema to record verified progress and next steps.',
+    ].filter(Boolean).join(' '),
   });
   const prefix = 'mcp__champions__';
   const string = { type: 'string' };
   const schema = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
   const specs = [];
+  if (ratkin) specs.push({name:'Ratkin',description:ratkin.description,inputSchema:ratkin.schema});
+  const stdioExample = {id:'stdio',stdio:{script:'echo.py',steps:[{input:'x\n',expectStdout:'x\n'}]}};
   if (allowProjectChecks) specs.push({ name: 'work_project_checks',
-    description: 'After editing code, call without arguments to discover checks declared by this project. Pass one returned id to run it and get the real exit code, output, and failureSummary. Investigate any failure before retrying or reporting completion.',
-    inputSchema: schema({ id: string }) });
+    description: 'Discover and run project checks. Omit ID to list project checks. Pass the affected package directory in a monorepo. For Node/Python CLIs, supply id and stdio together. Adapt this example: ' + JSON.stringify(stdioExample) + '. Each step sends input and checks the new stdout before proceeding with stdin still open. Use finalInput and finalStdout for the EOF boundary. For buffered CLIs, send nonempty input with expectStdout="" at each step and explicitly set finalStdout, even if empty. For EOF-only checks including empty input, use steps: [] and specify finalStdout. This does not test streaming. For error cases set stdio.expectedExitCode and expectedStderr according to the specification. All checks accept 1–270 seconds. Defaults: 5 for stdio, 120 otherwise. Inspect the result before claiming validation.' +
+      (allowProbe ? ' Use id="probe" with probe.language and probe.source to run one-off assertions via stdin in the selected directory. Node reads stdin with native module detection. Prefer relative ESM imports. Do not mix bare require() with imports or top-level await. No temporary script needed. Probe uses the standard timeout (default 120 seconds, 1–270). Throw on failure. This supplements project tests. Reuse a returned probeRef with probe={"ref":"..."} to execute again in the same directory. For one unique exact replacement add oldText and newText. Returns a new ref. Never retry side effects blindly.' : ''),
+    inputSchema: schema({ id: {type:'string',description:'Omit to list. For stdio include stdio.script and stdio.steps in this call.'}, directory: {type:'string', description:'Omit for project root. Prefer a relative folder such as packages/web. Absolute folders must be inside this project.'}, timeoutSeconds: { type: 'integer', minimum: 1, maximum: 270 },
+      ...(allowProbe ? {probe:schema({language:{type:'string',enum:['node','python']},
+        source:{type:'string',description:'Up to 32 KiB UTF-8 of Node (ESM or CommonJS) or Python source. Prefer relative imports. Stdin contains the script.'},
+        ref:{type:'string',description:'Instead of language/source. Last 16 scripts in this bridge.'},
+        oldText:{type:'string',description:'Unique literal fragment in referenced script.'},newText:string,
+        changes:{type:'array',minItems:1,maxItems:8,description:'Multiple distinct replacements against the same original ref. No overlaps.',
+          items:schema({oldText:string,newText:string},['oldText','newText'])}})} : {}),
+      stdio: schema({ script: {type:'string', description:'Node or Python entry file relative to directory'},
+        steps: {type:'array', minItems:0, maxItems:12, items:schema({input:string,
+          inputHex:{type:'string',description:'Instead of input, send raw hex bytes without spaces. Split UTF-8 across steps, e.g. f09f then 98800a. LF=0a, CRLF=0d0a.'},
+          expectStdout:{type:'string', description:'Exact additional stdout before sending the next input. Use "" to check silence (400 ms on step 1, then 150 ms). Concatenate fragments before computing expected lines; blank lines still consume LF.'}}, ['expectStdout'])},
+        finalInput: string, finalInputHex:{type:'string',description:'Raw hex bytes instead of finalInput.'}, finalStdout: string, expectedStderr: string,
+        expectedExitCode:{type:'integer',minimum:0,maximum:255,default:0,description:'Exact exit code required after EOF, e.g. 2 for invalid input. Also specify expectedStderr.'} }, ['script','steps']),
+      logId: {type: 'string', description: 'Read retained output from a previous check without rerunning it. Omit id.'},
+      stream: {type: 'string', enum: ['stdout', 'stderr']}, keyword: string,
+      line: {type: 'integer', minimum: 1}, limit: {type: 'integer', minimum: 1, maximum: 40} }) });
   if (pluginsEnabled) specs.push(
     { name: 'work_find_tools', description: 'Find enabled plugin tools for this Work session by keyword. Returns their exact names, readOnly flags, and argument schemas. Page using offset.',
       inputSchema: schema({ query: string, offset: { type: 'integer', minimum: 0 } }) },
@@ -202,6 +257,7 @@ if (process.argv[2] === '--session') {
   const observe = recoveryTracker({ ...scope, builtinTools: new Set(specs.map(s => s.name)) },
     recallPitfalls && !!scope.runId && !scope.readOnly && !scope.forbidMemory);
   async function granted(action, fields = {}) {
+    const { handleRequest } = await import('./plugin-host-guard.mjs');
     const result = await handleRequest({ ...scope, ...fields, action });
     if (!result.ok) throw Error(result.error?.message || '工具请求失败');
     return result;
@@ -223,9 +279,23 @@ if (process.argv[2] === '--session') {
     const args = params.arguments ?? {};
     const reply = (value, isError = false) => ({ isError, content: [{ type: 'text', text: JSON.stringify(value) }] });
     try {
+      if (params.name === 'Ratkin' && ratkin) {
+        let grant;
+        try { grant = JSON.parse(readFileSync(ratkin.grantFile, 'utf8')); }
+        catch { throw Error('当前执行轮次的鼠族调用授权不可用。'); }
+        if (!Number.isInteger(grant?.port) || grant.port < 1 || grant.port > 65535 ||
+            typeof grant.token !== 'string' || !/^[a-f0-9]{32}$/.test(grant.token))
+          throw Error('当前执行轮次的鼠族调用授权不可用。');
+        const url = new URL('/api/dimension/work/runs/'+encodeURIComponent(scope.runId)+'/ratkin','http://127.0.0.1:'+grant.port);
+        const res = await fetch(url,{method:'POST',redirect:'error',signal,
+          headers:{'content-type':'application/json','x-dimension-ratkin':grant.token},body:JSON.stringify(args)});
+        const body = await res.json();
+        return reply(body,!res.ok);
+      }
       if (params.name === 'work_project_checks') {
         if (!allowProjectChecks) throw Error('本轮没有启用项目检查。');
-        const result = await checkProject(scope.workspace, args.id, signal);
+        const { runProjectCheck } = await import('./hermes-project-checks.mjs');
+        const result = await runProjectCheck(scope.workspace, args, {signal, logDir, probeScripts});
         return reply(result, result.passed === false);
       }
       if (params.name === 'work_harness_arsenal') {
@@ -266,7 +336,19 @@ if (process.argv[2] === '--session') {
   }
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
     const result = await dispatch(params, signal);
-    return signal.aborted ? result : observe(params, result);
+    if (signal.aborted) return result;
+    const observed = observe(params, result);
+    // Report an executed negative verdict as data to Hermes. Keep validation,
+    // permissions, launch failures, timeouts and transport errors as MCP errors.
+    if (scope.structuredCheckResults === true && params.name === 'work_project_checks' && result.isError) {
+      const value = JSON.parse(result.content[0].text);
+      if (value.passed === false && completedFailures.has(value.status)) {
+        const guidance = observed.content.slice(1).map(part=>part.text).join('\n');
+        if (guidance) value.recovery = guidance;
+        return {isError:false,content:[{type:'text',text:JSON.stringify(value)}]};
+      }
+    }
+    return observed;
   });
   await server.connect(new StdioServerTransport());
 }

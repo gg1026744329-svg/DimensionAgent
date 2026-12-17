@@ -15,6 +15,11 @@ std::vector<std::string> fields(std::string line){
     for(;;){auto j=line.find(',',i);out.emplace_back(line.substr(i,j-i));if(j==line.npos)return out;i=j+1;}
 }
 }
+std::string_view ratkin_benchmark_task_category(std::string_view task) {
+    if (task == "javascript" || task == "typescript" || task == "python") return "Agentic Coding";
+    if (task == "tablejoin" || task == "tablereformat") return "Data Analysis";
+    return {};
+}
 Json parse_livebench_scores(const Json& categories,const std::string& csv){
     std::istringstream in(csv);std::string line;
     if(!std::getline(in,line))throw std::runtime_error("empty benchmark");
@@ -24,7 +29,11 @@ Json parse_livebench_scores(const Json& categories,const std::string& csv){
         const auto* tasks=categories.find(key);if(!tasks||!tasks->is_array()||tasks->as_array().empty())continue;
         std::vector<size_t> cols;
         for(const auto& t:tasks->as_array()){auto it=std::find(header.begin()+1,header.end(),t.as_string());if(it==header.end()){cols.clear();break;}cols.push_back(it-header.begin());}
-        if(!cols.empty())columns[key]=std::move(cols);
+        if (!cols.empty()) {
+            for (auto col : cols)
+                if (ratkin_benchmark_task_category(header[col]) == key) columns[header[col]] = {col};
+            columns[key] = std::move(cols);
+        }
     }
     std::map<std::string,std::vector<std::pair<double,std::string>>> scores;
     std::set<std::string> models;
@@ -48,6 +57,10 @@ Json parse_livebench_scores(const Json& categories,const std::string& csv){
     }
     if(result.empty())throw std::runtime_error("missing leaderboard scores");
     return result;
+}
+Json WorkBenchmark::cached() {
+    std::lock_guard guard(mutex_);
+    return snapshot_;
 }
 Json WorkBenchmark::get(std::stop_token stop){
     using Clock=std::chrono::steady_clock;

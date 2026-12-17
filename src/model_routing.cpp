@@ -1,6 +1,8 @@
 #include "dimension/model_routing.hpp"
+#include "dimension/message_context.hpp"
 
 #include <algorithm>
+#include <random>
 #include <set>
 #include <utility>
 
@@ -14,9 +16,26 @@ int rank(std::string_view tier) {
     throw std::invalid_argument("Invalid model route tier");
 }
 Json public_route(const ModelRoute& route) {
-    return Json::Object{{"tier", route.tier}, {"providerId", route.provider_id}, {"model", route.config.model}};
+    Json::Object row{{"tier", route.tier}, {"providerId", route.provider_id}, {"model", route.config.model},
+                     {"traceRouteKey",work_trace_route_key(route.config)}};
+    if (route.config.protocol=="deepseek-messages" || (route.config.protocol=="chat-completions" &&
+        deepseek_v4_model(route.config.model))) {
+        row["protocol"]=route.config.protocol;
+        const auto& level=route.config.reasoning_effort;
+        if (level=="low" || level=="high" || level=="max") row["reasoningEffort"]=level;
+    }
+    return row;
 }
 } // namespace
+std::string work_trace_route_key(const ModelConfig& c) {
+    if(c.base_url.empty()||c.model.empty()||c.protocol=="cli-reception")return {};
+    static const std::string salt=[]{
+        std::random_device random; std::string s;
+        for(int i=0;i<8;++i)s+=std::to_string(random())+"/";
+        return s;
+    }();
+    return source_data_digest(Json(Json::Array{salt,c.provider_id,c.protocol,c.base_url,c.model,c.api_key}).dump());
+}
 std::string model_upgrade_reason(std::exception_ptr failure) {
     if (!failure) return {};
     try { std::rethrow_exception(failure); }

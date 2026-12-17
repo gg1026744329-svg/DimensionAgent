@@ -3,7 +3,21 @@ const LABELS = ['默认', '低', '中', '高', '超高', '最高'];
 const HIDDEN = 'dimension.hiddenModelFamilies.v1';
 const metadata = new WeakMap();
 
-export function apiEffortLevels(id) {
+// Same precedence as the native launcher's active_cli_specific_config. When
+// auto is selected it can carry a binding of its own, or inherit the chosen CLI's.
+export function workEngineModelConfig(settings = {}, engineId, resolvedEngine = engineId) {
+  const map = settings.cliEngineConfigs || {};
+  const chosen = map[engineId], resolved = map[resolvedEngine];
+  const specific = (chosen?.model ? chosen : resolved?.model ? resolved : chosen || resolved) || {};
+  const fallback = engineId === (settings.cliEngine || 'auto') ? settings.cliModelSource : '';
+  return {
+    modelSource: specific.modelSource || fallback || 'work',
+    providerId: specific.providerId || '', model: specific.model || '', reasoningEffort: specific.reasoningEffort || '',
+  };
+}
+
+export function apiEffortLevels(id, work = false) {
+  if (work && /^(deepseek-flash|deepseek-v4-flash(?:-vision-exp)?|deepseek-v4-pro)$/.test(id)) return ['', 'low', 'high', 'max'];
   return /(?:^|\/)(?:gpt-5(?:[.\-]|$)|o[134](?:-|$))/i.test(id) && !/chat-latest/i.test(id)
     ? LEVELS.slice(0, 4) : [];
 }

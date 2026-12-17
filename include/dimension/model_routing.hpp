@@ -10,6 +10,10 @@ struct ModelRoute {
     ModelConfig config;
 };
 
+// Opaque, process-local identity used to keep optional post-run processing on
+// the account, endpoint and model that received the original trace.
+std::string work_trace_route_key(const ModelConfig& config);
+
 // Empty for cancellation, authentication/configuration/protocol errors, and
 // non-model exceptions. The result contains no URL, key or upstream text.
 std::string model_upgrade_reason(std::exception_ptr failure);

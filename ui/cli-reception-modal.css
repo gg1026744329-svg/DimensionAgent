@@ -1,6 +1,8 @@
 /* ==========================================================================
    DimensionAgent · 本机 CLI 模型选项与设置弹窗样式
-   - 极简单色线性 SVG / 暖纸白高质感卡片 / 兼容全屏沉浸舞台 top-layer <dialog>
+   - 极简单色线性 SVG / 兼容全屏沉浸舞台 top-layer <dialog>
+   - 顶层对话框（dialog.cli-rec-dialog 及 .cli-rec-*）配色全部走主题 token，五套主题通用
+   - 下拉行（.model-menu-cli-*）的 token 覆写在 design-polish.css
    ========================================================================== */
 
 /* Chat / 沉浸舞台模型下拉菜单中的「本机 CLI 模型」组合行 */
@@ -48,13 +50,13 @@
   gap: 1px;
 }
 .model-menu-cli-title {
-  font-size: 13.5px;
+  font-size: var(--fs-14);
   font-weight: 600;
   color: #2A2723;
   line-height: 1.25;
 }
 .model-menu-cli-sub {
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   color: #776E64;
   line-height: 1.2;
   white-space: nowrap;
@@ -74,7 +76,7 @@
   border: 1px solid #D9D0C3;
   background: #FFFDF9;
   color: #4A3E33;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -111,12 +113,12 @@
   gap: 1px;
 }
 .gal-model-cli-title {
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   font-weight: 700;
   color: #473222;
 }
 .gal-model-cli-sub {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: #7D6450;
   white-space: nowrap;
   overflow: hidden;
@@ -130,7 +132,7 @@
   border: 1px solid rgba(176, 126, 78, 0.52);
   background: #FFFBF4;
   color: #5C3A1E;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   font-weight: 700;
   display: inline-flex;
   align-items: center;
@@ -149,7 +151,7 @@
   border: 1px solid rgba(164, 142, 120, 0.45);
   background: #FFFDF9;
   color: #4F3E30;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -168,11 +170,11 @@ dialog.cli-rec-dialog {
   width: min(740px, calc(100vw - 28px));
   max-height: min(84vh, 720px);
   padding: 0;
-  border: 1px solid #DCD3C6;
+  border: 1px solid var(--color-hairline);
   border-radius: 20px;
-  background: #FCF9F4;
-  color: #2A2520;
-  box-shadow: 0 24px 64px rgba(24, 18, 12, 0.28);
+  background: var(--color-panel);
+  color: var(--color-ink);
+  box-shadow: var(--shadow-xl);
   overflow: hidden;
 }
 dialog.cli-rec-dialog[open] {
@@ -180,7 +182,7 @@ dialog.cli-rec-dialog[open] {
   flex-direction: column;
 }
 dialog.cli-rec-dialog::backdrop {
-  background: rgba(22, 18, 16, 0.48);
+  background: color-mix(in srgb, var(--color-ink) 48%, transparent);
   backdrop-filter: blur(4px);
 }
 
@@ -190,8 +192,8 @@ dialog.cli-rec-dialog::backdrop {
   justify-content: space-between;
   gap: 12px;
   padding: 16px 20px 12px;
-  border-bottom: 1px solid #EAE2D6;
-  background: #FFFDF9;
+  border-bottom: 1px solid var(--color-hairline);
+  background: var(--color-raised);
 }
 .cli-rec-head-left {
   display: flex;
@@ -201,17 +203,17 @@ dialog.cli-rec-dialog::backdrop {
 }
 .cli-rec-title {
   margin: 0;
-  font-size: 16.5px;
+  font-size: var(--fs-16);
   font-weight: 700;
-  color: #2A2520;
+  color: var(--color-ink);
 }
 .cli-rec-bot-chip {
   padding: 2px 9px;
   border-radius: 999px;
-  background: #F3E9DA;
-  border: 1px solid #DFC9A9;
-  color: #6E4720;
-  font-size: 11.5px;
+  background: var(--color-accent-soft);
+  border: 1px solid color-mix(in srgb, var(--color-accent) 32%, var(--color-hairline));
+  color: var(--color-accent-text);
+  font-size: var(--fs-12);
   font-weight: 600;
   white-space: nowrap;
 }
@@ -224,10 +226,10 @@ dialog.cli-rec-dialog::backdrop {
   height: 32px;
   padding: 0 12px;
   border-radius: 10px;
-  border: 1px solid #D8CFC2;
-  background: #FFFFFF;
-  color: #3C342D;
-  font-size: 12.5px;
+  border: 1px solid var(--color-composer-ring);
+  background: var(--color-raised);
+  color: var(--color-ink);
+  font-size: var(--fs-13);
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -236,20 +238,20 @@ dialog.cli-rec-dialog::backdrop {
   transition: background 0.14s ease, border-color 0.14s ease;
 }
 .cli-rec-btn:hover:not(:disabled) {
-  background: #F4ECE0;
-  border-color: #C29665;
+  background: var(--color-raised-hover);
+  border-color: color-mix(in srgb, var(--color-accent) 45%, var(--color-composer-ring));
 }
 .cli-rec-btn:disabled {
   opacity: 0.55;
   cursor: wait;
 }
 .cli-rec-btn.is-primary {
-  background: #8F5422;
-  border-color: #7D4618;
-  color: #FFFDF9;
+  background: var(--color-accent);
+  border-color: var(--color-accent-border);
+  color: var(--color-accent-ink);
 }
 .cli-rec-btn.is-primary:hover:not(:disabled) {
-  background: #7A4519;
+  background: var(--color-accent-border);
 }
 
 .cli-rec-toolbar {
@@ -258,8 +260,8 @@ dialog.cli-rec-dialog::backdrop {
   align-items: center;
   gap: 10px;
   padding: 12px 20px;
-  background: #F8F3EB;
-  border-bottom: 1px solid #EAE2D6;
+  background: var(--color-inset);
+  border-bottom: 1px solid var(--color-hairline);
 }
 .cli-rec-cur-pill {
   display: inline-flex;
@@ -267,23 +269,23 @@ dialog.cli-rec-dialog::backdrop {
   gap: 6px;
   padding: 5px 11px;
   border-radius: 999px;
-  background: #FFFFFF;
-  border: 1px solid #DFD5C7;
-  font-size: 12px;
-  color: #4E4339;
+  background: var(--color-raised);
+  border: 1px solid var(--color-hairline);
+  font-size: var(--fs-12);
+  color: var(--color-ink-secondary);
 }
 .cli-rec-cur-pill strong {
-  color: #7D4618;
+  color: var(--color-accent-text);
 }
 .cli-rec-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #36A665;
+  background: var(--color-success);
   flex-shrink: 0;
 }
 .cli-rec-dot.is-missing {
-  background: #B8AEA3;
+  background: var(--color-ink-tertiary);
 }
 .cli-rec-search {
   flex: 1 1 200px;
@@ -291,15 +293,15 @@ dialog.cli-rec-dialog::backdrop {
   height: 34px;
   padding: 0 12px;
   border-radius: 10px;
-  border: 1px solid #D8CFC2;
-  background: #FFFFFF;
-  color: #2A2520;
-  font-size: 13px;
+  border: 1px solid var(--color-composer-ring);
+  background: var(--color-raised);
+  color: var(--color-ink);
+  font-size: var(--fs-13);
   outline: none;
 }
 .cli-rec-search:focus {
-  border-color: #B4783F;
-  box-shadow: 0 0 0 2px rgba(180, 120, 63, 0.16);
+  border-color: var(--color-focus);
+  box-shadow: 0 0 0 2px var(--color-accent-soft);
 }
 
 .cli-rec-body {
@@ -316,9 +318,9 @@ dialog.cli-rec-dialog::backdrop {
 }
 
 .cli-rec-engine-card {
-  border: 1px solid #E5DDD0;
+  border: 1px solid var(--color-hairline);
   border-radius: 14px;
-  background: #FFFFFF;
+  background: var(--color-raised);
   overflow: hidden;
   flex-shrink: 0;
 }
@@ -328,8 +330,8 @@ dialog.cli-rec-dialog::backdrop {
   justify-content: space-between;
   gap: 10px;
   padding: 10px 14px;
-  background: #FAF6F0;
-  border-bottom: 1px solid #EFE8DC;
+  background: var(--color-panel);
+  border-bottom: 1px solid var(--color-hairline);
 }
 .cli-rec-engine-name-wrap {
   display: inline-flex;
@@ -337,20 +339,20 @@ dialog.cli-rec-dialog::backdrop {
   gap: 8px;
 }
 .cli-rec-engine-name {
-  font-size: 13.5px;
+  font-size: var(--fs-14);
   font-weight: 700;
-  color: #2D2620;
+  color: var(--color-ink);
 }
 .cli-rec-engine-status {
-  font-size: 11.5px;
-  color: #776C60;
+  font-size: var(--fs-12);
+  color: var(--color-ink-secondary);
 }
 .cli-rec-group-title {
   padding: 8px 14px 4px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 700;
   letter-spacing: 0.04em;
-  color: #8B7D6E;
+  color: var(--color-ink-tertiary);
   text-transform: uppercase;
 }
 .cli-rec-model-grid {
@@ -367,23 +369,23 @@ dialog.cli-rec-dialog::backdrop {
   width: 100%;
   padding: 8px 10px;
   border-radius: 10px;
-  border: 1px solid #E6DFD3;
-  background: #FFFDFB;
-  color: #2E2823;
-  font-size: 12.5px;
+  border: 1px solid var(--color-hairline);
+  background: var(--color-raised);
+  color: var(--color-ink);
+  font-size: var(--fs-13);
   font-weight: 500;
   text-align: left;
   cursor: pointer;
   transition: background 0.13s ease, border-color 0.13s ease, transform 0.12s ease;
 }
 .cli-rec-model-btn:hover {
-  background: #F8EFE2;
-  border-color: #C9945E;
+  background: color-mix(in srgb, var(--color-accent) 8%, var(--color-raised));
+  border-color: color-mix(in srgb, var(--color-accent) 40%, var(--color-hairline));
 }
 .cli-rec-model-btn.is-selected {
-  background: #F4E4CE;
-  border-color: #B47236;
-  color: #5C310C;
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+  color: var(--color-accent-text);
   font-weight: 700;
 }
 .cli-rec-model-label {
@@ -394,24 +396,24 @@ dialog.cli-rec-dialog::backdrop {
 }
 .cli-rec-model-badge {
   flex: 0 0 auto;
-  font-size: 10.5px;
+  font-size: var(--fs-11);
   padding: 1px 6px;
   border-radius: 999px;
-  background: #EFE7DB;
-  color: #6F5B48;
+  background: var(--color-control);
+  color: var(--color-ink-secondary);
 }
 
 .cli-rec-manual {
-  border: 1px dashed #D7CCBC;
+  border: 1px dashed var(--color-composer-ring);
   border-radius: 12px;
   padding: 10px 14px;
-  background: #FAF6EF;
+  background: var(--color-inset);
 }
 .cli-rec-manual summary {
   cursor: pointer;
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   font-weight: 600;
-  color: #5B4B3C;
+  color: var(--color-ink-secondary);
 }
 .cli-rec-manual-row {
   display: flex;
@@ -424,10 +426,10 @@ dialog.cli-rec-dialog::backdrop {
   height: 32px;
   padding: 0 10px;
   border-radius: 8px;
-  border: 1px solid #D6CBBC;
-  background: #FFFFFF;
-  color: #2A2520;
-  font-size: 12.5px;
+  border: 1px solid var(--color-composer-ring);
+  background: var(--color-raised);
+  color: var(--color-ink);
+  font-size: var(--fs-13);
 }
 .cli-rec-manual-row input {
   flex: 1 1 150px;
@@ -441,18 +443,18 @@ dialog.cli-rec-dialog::backdrop {
   gap: 8px;
   padding: 9px 12px;
   border-radius: 10px;
-  background: #F4EFE6;
-  color: #72675B;
-  font-size: 12px;
+  background: var(--color-inset);
+  color: var(--color-ink-secondary);
+  font-size: var(--fs-12);
 }
 
 .cli-rec-empty {
   padding: 24px 16px;
   text-align: center;
   border-radius: 12px;
-  background: #F6F0E6;
-  color: #6B5F53;
-  font-size: 13px;
+  background: var(--color-inset);
+  color: var(--color-ink-secondary);
+  font-size: var(--fs-13);
   line-height: 1.6;
 }
 
@@ -463,21 +465,25 @@ dialog.cli-rec-dialog::backdrop {
   flex-wrap: wrap;
   gap: 10px;
   padding: 12px 20px;
-  border-top: 1px solid #EAE2D6;
-  background: #FFFDF9;
+  border-top: 1px solid var(--color-hairline);
+  background: var(--color-raised);
 }
 .cli-rec-sync-label {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 12.5px;
-  color: #4E4339;
+  font-size: var(--fs-13);
+  color: var(--color-ink-secondary);
+  cursor: pointer;
+}
+.cli-rec-sync-label input[type="checkbox"] {
+  accent-color: var(--color-accent);
   cursor: pointer;
 }
 .cli-rec-status {
   margin: 0;
-  font-size: 12px;
-  color: #7D5224;
+  font-size: var(--fs-12);
+  color: var(--color-accent-text);
   min-height: 18px;
 }
 
@@ -497,7 +503,7 @@ dialog.cli-rec-dialog::backdrop {
   border-radius: 8px;
   background: color-mix(in srgb, var(--color-accent) 7%, var(--color-panel));
   color: var(--color-ink);
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .model-effort-heading { display: flex; align-items: center; justify-content: space-between; }
 .model-effort-heading output { font-weight: 650; color: var(--color-accent-text); }

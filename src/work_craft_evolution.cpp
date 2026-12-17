@@ -2,6 +2,7 @@
 #include "dimension/work_craft_evolution.hpp"
 #include "dimension/atomic_file.hpp"
 #include "dimension/living_memory.hpp"
+#include "dimension/work_skill_selection.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -154,14 +155,61 @@ bool contains_any(std::string_view haystack_lower, std::initializer_list<const c
 }
 
 double tag_overlap_score(const std::vector<std::string>& a, const std::vector<std::string>& b) {
-    if (a.empty() || b.empty()) return 0.0;
-    std::set<std::string> sa(a.begin(), a.end());
+    // The host OS alone is not evidence that two tasks are related.
+    const auto topics=[](const auto& tags) {
+        std::set<std::string> result;
+        for (const auto& t:tags)
+            if (t!="windows" && t!="linux-sandbox" && t!="general-engineering") result.insert(t);
+        return result;
+    };
+    const auto sa=topics(a), sb=topics(b);
+    if (sa.empty() || sb.empty()) return 0.0;
     std::size_t hits = 0;
-    for (const auto& t : b) {
+    for (const auto& t : sb) {
         if (sa.contains(t)) ++hits;
     }
     if (hits == 0) return 0.0;
-    return static_cast<double>(hits) / static_cast<double>(std::min(sa.size(), b.size()));
+    return static_cast<double>(hits) / static_cast<double>(std::min(sa.size(), sb.size()));
+}
+
+std::string_view task_without_skill_ids(std::string_view text) {
+    while (!take_work_skill(text).empty()) {}
+    return text;
+}
+
+// A result can contain arbitrary source text, a project's private skill, or a
+// completed answer. Only transfer a known failure category, never that text.
+std::optional<PitfallAntibody> operational_failure(std::string_view line) {
+    const auto s=ascii_lower(trim_str(line));
+    if (s.starts_with("task_finish:") || s.starts_with("read_harness_skill:") ||
+        s.starts_with("list_harness_arsenal:") || s.find("skill_format_review:")!=s.npos) return {};
+    PitfallAntibody p;
+    if (contains_any(s,{"syntaxerror","unexpected token","语法错误"})) {
+        p.trigger_signature="语法解析失败";
+        p.remedy="核对报错行、语言版本与模块格式，用目标环境的解析器复验。";
+    } else if (contains_any(s,{"pathnotfound","enoent","no such file or directory","找不到指定的路径"})) {
+        p.trigger_signature="找不到文件或目录";
+        p.remedy="先核对本次任务的工作目录、路径拼写和文件是否存在。";
+    } else if (contains_any(s,{"modulenotfounderror","err_module_not_found","cannot find module"})) {
+        p.trigger_signature="模块无法加载";
+        p.remedy="核对当前解释器、依赖声明和模块搜索路径，再验证导入。";
+    } else if (contains_any(s,{"stale_file","stale_delivery_file","file_version_conflict","file_changed"})) {
+        p.trigger_signature="文件版本已变化";
+        p.remedy="重新读取当前版本并比对差异，保留并发修改后再核验。";
+    } else if (contains_any(s,{"unicodedecodeerror","invalid utf-8","invalid utf8"})) {
+        p.trigger_signature="文本解码失败";
+        p.remedy="先确认文件编码和字节边界，按原始编码读取并复核内容。";
+    } else return {};
+    return p;
+}
+
+bool legacy_receipt(const PitfallAntibody& p) {
+    // Leave old profiles intact for inspection. Do not inject or merge the
+    // old fallback's verbatim errors, paths or final answers into future work.
+    return p.trigger_signature.starts_with("task_finish:") ||
+        p.remedy.starts_with("避开上述失败调用方式，优先采用已验证通过的路径：") ||
+        p.remedy.starts_with("执行前先核验目标路径、运行环境与参数格式，参考最终通过方案：") ||
+        p.root_cause=="执行过程中曾触发命令或环境报错，经后续步骤修正后通过验收";
 }
 
 double recency_factor(std::int64_t item_ms, std::int64_t now_ms) {
@@ -465,6 +513,7 @@ struct CraftEvolutionEngine::Impl {
         incoming.updated_at_ms = ts;
 
         for (auto& existing : list) {
+            if (legacy_receipt(existing)) continue;
             const double sim = LivingMemoryEngine::semantic_relevance(
                 incoming.trigger_signature + " " + incoming.remedy,
                 existing.trigger_signature + " " + existing.remedy);
@@ -694,14 +743,23 @@ CraftDistillationOutcome CraftEvolutionEngine::distill_from_run(
     std::string combined_inputs;
     for (const auto& inp : sample.user_inputs) {
         if (!combined_inputs.empty()) combined_inputs += "\n";
-        combined_inputs += inp;
+        combined_inputs += task_without_skill_ids(inp);
     }
     const auto constraints = extract_preserved_constraints(combined_inputs);
     if (constraints.forbid_memory) return outcome;
 
     const auto ts = now_ms.value_or(current_epoch_ms());
-    const auto inferred_tags = infer_domain_tags(
-        combined_inputs + "\n" + sample.final_response, sample.platform_hint);
+    const auto inferred_tags = infer_domain_tags(combined_inputs, sample.platform_hint);
+    std::vector<PitfallAntibody> failures;
+    for (const auto& line:sample.failed_tool_summaries) {
+        auto p=operational_failure(line);
+        if (!p || std::any_of(failures.begin(), failures.end(), [&](const auto& prior) {
+            return p->trigger_signature==prior.trigger_signature;
+        })) continue;
+        p->domain_tags=inferred_tags;
+        p->source_bot_id=sample.bot_id;
+        failures.push_back(std::move(*p));
+    }
 
     std::vector<PitfallAntibody> extracted_pitfalls;
     std::vector<UserTasteHabit> extracted_habits;
@@ -709,7 +767,8 @@ CraftDistillationOutcome CraftEvolutionEngine::distill_from_run(
 
     // Try high-precision Chat-slot LLM abstraction first when available
     if (caller && !stop.stop_requested() &&
-        (sample.completed_successfully || sample.user_inputs.size() > 1 || !sample.failed_tool_summaries.empty())) {
+        (sample.user_inputs.size()>1 || !failures.empty() || sample.succeeded_tool_summaries.size()>=3 ||
+         sample.changed_files.size()>1)) {
         try {
             const std::string sys_prompt =
                 "你是工匠经验蒸馏与举一反十方法论提炼引擎。请从本次完成的工程任务轨迹中提炼可跨任务长期复用的经验，严格只输出一个 JSON 对象，格式如下：\n"
@@ -727,36 +786,34 @@ CraftDistillationOutcome CraftEvolutionEngine::distill_from_run(
             usr << "【运行平台】" << (sample.platform_hint.empty() ? "auto" : sample.platform_hint) << "\n";
             usr << "【用户历次输入（若有多条则含中途纠偏）】\n";
             for (std::size_t i = 0; i < sample.user_inputs.size(); ++i) {
-                usr << "  [" << (i + 1) << "] " << safe_clip_utf8(sample.user_inputs[i], 500) << "\n";
+                usr << "  [" << (i + 1) << "] " << safe_clip_utf8(task_without_skill_ids(sample.user_inputs[i]), 500) << "\n";
             }
-            if (!sample.failed_tool_summaries.empty()) {
+            if (!failures.empty()) {
                 usr << "【中途遭遇并克服的错误/陷阱】\n";
-                for (const auto& f : sample.failed_tool_summaries) {
-                    usr << "  - " << safe_clip_utf8(f, 360) << "\n";
+                for (const auto& f : failures) {
+                    usr << "  - " << f.trigger_signature << "\n";
                 }
             }
-            if (!sample.succeeded_tool_summaries.empty()) {
-                usr << "【关键成功操作链】\n";
-                for (std::size_t i = 0; i < std::min<std::size_t>(8, sample.succeeded_tool_summaries.size()); ++i) {
-                    usr << "  - " << safe_clip_utf8(sample.succeeded_tool_summaries[i], 240) << "\n";
+            usr << "【操作类型】";
+            std::size_t shown=0;
+            for (const auto& line:sample.succeeded_tool_summaries) {
+                const auto name=line.substr(0,line.find(':'));
+                if (name=="read_file" || name=="write_file" || name=="verify_file" || name=="apply_patch" ||
+                    name=="edit_file" || name=="browser_preview" || name=="work_project_checks" ||
+                    name=="exec_command" || name=="write_stdin" || name=="dispatch_native_cli") {
+                    usr << " " << name;
+                    if (++shown==12) break;
                 }
             }
-            if (!sample.changed_files.empty()) {
-                usr << "【产出/修改文件】";
-                for (std::size_t i = 0; i < std::min<std::size_t>(10, sample.changed_files.size()); ++i) {
-                    if (i > 0) usr << ", ";
-                    usr << sample.changed_files[i];
-                }
-                usr << "\n";
-            }
-            usr << "【最终交付摘要】\n" << safe_clip_utf8(sample.final_response, 900);
+            usr << "\n【产出数量】" << sample.changed_files.size()
+                << "\n【通过验收】" << (sample.completed_successfully ? "是" : "否");
 
             const auto raw_reply = caller(sys_prompt, usr.str(), stop);
             const auto json_str = extract_first_json_object(raw_reply);
             if (!json_str.empty()) {
                 const auto parsed = Json::parse(json_str);
                 outcome.used_model = true;
-                if (const auto* parr = parsed.find("pitfalls"); parr && parr->is_array()) {
+                if (const auto* parr = parsed.find("pitfalls"); !failures.empty() && parr && parr->is_array()) {
                     for (const auto& item : parr->as_array()) {
                         auto p = PitfallAntibody::from_json(item);
                         p.source_bot_id = sample.bot_id;
@@ -787,35 +844,22 @@ CraftDistillationOutcome CraftEvolutionEngine::distill_from_run(
     if (!outcome.used_model) {
         // Signal A: Mid-turn user corrections -> high-priority per-Bot habit
         for (std::size_t i = 1; i < sample.user_inputs.size(); ++i) {
-            const auto& corr = sample.user_inputs[i];
+            const auto corr = task_without_skill_ids(sample.user_inputs[i]);
             if (corr.starts_with("[[MEMBER_CALLBACK]]")) continue;
-            if (looks_like_user_correction(corr) && !looks_like_ephemeral_constraint(corr)) {
+            if (looks_like_user_correction(corr) && !looks_like_ephemeral_constraint(corr) &&
+                contains_any(corr,{"偏好","以后","习惯","通常","风格","配色","留白","字号","字体","布局"}) &&
+                corr.find_first_of("\r\n\x60/\\:")==corr.npos) {
                 UserTasteHabit h;
                 h.domain_tags = inferred_tags;
                 h.evidence_kind = "correction";
                 h.strength = 1.6;
-                h.preference = "注意用户纠偏倾向：「" + safe_clip_utf8(trim_str(corr), 160) +
-                               "」（避免误判为：" + safe_clip_utf8(trim_str(sample.user_inputs[0]), 80) + "）";
+                h.preference = safe_clip_utf8(trim_str(corr), 160);
                 extracted_habits.push_back(std::move(h));
             }
         }
 
         // Signal B: Overcome tool/CLI errors -> Global shared pitfall antibody
-        if (sample.completed_successfully && !sample.failed_tool_summaries.empty()) {
-            PitfallAntibody anti;
-            anti.domain_tags = inferred_tags;
-            anti.source_bot_id = sample.bot_id;
-            anti.trigger_signature = safe_clip_utf8(sample.failed_tool_summaries.front(), 180);
-            anti.root_cause = "执行过程中曾触发命令或环境报错，经后续步骤修正后通过验收";
-            if (!sample.succeeded_tool_summaries.empty()) {
-                anti.remedy = "避开上述失败调用方式，优先采用已验证通过的路径：" +
-                              safe_clip_utf8(sample.succeeded_tool_summaries.back(), 180);
-            } else {
-                anti.remedy = "执行前先核验目标路径、运行环境与参数格式，参考最终通过方案：" +
-                              safe_clip_utf8(sample.final_response, 160);
-            }
-            extracted_pitfalls.push_back(std::move(anti));
-        }
+        if (sample.completed_successfully) extracted_pitfalls=std::move(failures);
 
         // Signal C: Transferable archetype playbook synthesis on substantial completed work
         if (sample.completed_successfully &&
@@ -917,6 +961,7 @@ CraftRecallSelection CraftEvolutionEngine::recall_for_task(
     std::string_view platform_hint,
     std::optional<std::int64_t> now_ms) const {
     CraftRecallSelection sel;
+    task_prompt=task_without_skill_ids(task_prompt);
     if (bot_id.empty() || trim_str(task_prompt).empty() || constraints.forbid_memory) {
         return sel;
     }
@@ -939,9 +984,7 @@ CraftRecallSelection CraftEvolutionEngine::recall_for_task(
     };
     std::vector<ScoredPlaybook> scored_pbs;
     for (const auto& pb : prof.playbooks) {
-        if (constraints.forbid_skills && pb.materialized_skill) {
-            // Still allow internal methodological recall unless memory is forbidden, just don't invoke external SKILL files
-        }
+        if (constraints.forbid_skills && pb.materialized_skill) continue;
         const double sem = LivingMemoryEngine::semantic_relevance(
             task_prompt, pb.title + " " + pb.problem_archetype);
         const double tag_sim = tag_overlap_score(query_tags, pb.domain_tags);
@@ -962,6 +1005,8 @@ CraftRecallSelection CraftEvolutionEngine::recall_for_task(
     };
     std::vector<ScoredHabit> scored_habits;
     for (const auto& h : prof.habits) {
+        if (h.preference.starts_with("注意用户纠偏倾向：「") && h.preference.find("避免误判为：")!=h.preference.npos)
+            continue; // Old fallback copied the previous prompt into this field.
         const double sem = LivingMemoryEngine::semantic_relevance(task_prompt, h.preference);
         const double tag_sim = tag_overlap_score(query_tags, h.domain_tags);
         const double base = std::max(sem, tag_sim * 0.65) + (h.evidence_kind == "correction" ? 0.12 : 0.0);
@@ -981,6 +1026,7 @@ CraftRecallSelection CraftEvolutionEngine::recall_for_task(
     };
     std::vector<ScoredPitfall> scored_pits;
     for (const auto& p : all_pitfalls) {
+        if (legacy_receipt(p)) continue;
         const double sem = LivingMemoryEngine::semantic_relevance(
             task_prompt, p.trigger_signature + " " + p.remedy);
         const double tag_sim = tag_overlap_score(query_tags, p.domain_tags);

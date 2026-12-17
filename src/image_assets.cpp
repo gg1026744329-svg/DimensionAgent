@@ -312,7 +312,49 @@ struct Apartment {
     Apartment() { if (FAILED(result) && result != RPC_E_CHANGED_MODE) io_error(); }
     ~Apartment() { if (SUCCEEDED(result)) CoUninitialize(); }
 };
-void pixels(std::string_view input, const Parsed& parsed, const ImageLimits& limits) {
+static void encode_frame(IWICImagingFactory* factory,IWICBitmapSource* rgba,UINT w,UINT h,
+                         unsigned edge,ImagePreview& preview){
+    const auto valid=[](HRESULT hr){if(FAILED(hr))invalid();};
+    ComRef<IWICBitmapScaler> scaler;
+    IWICBitmapSource* source=rgba;
+    const UINT longest=std::max(w,h);
+    if(longest>edge){
+        w=std::max(1U,static_cast<UINT>((static_cast<std::uint64_t>(w)*edge+longest/2)/longest));
+        h=std::max(1U,static_cast<UINT>((static_cast<std::uint64_t>(h)*edge+longest/2)/longest));
+        valid(factory->CreateBitmapScaler(scaler.out()));
+        valid(scaler->Initialize(source,w,h,WICBitmapInterpolationModeFant));
+        source=scaler.value;
+    }
+    ComRef<IWICFormatConverter> bgra;
+    valid(factory->CreateFormatConverter(bgra.out()));
+    valid(bgra->Initialize(source,GUID_WICPixelFormat32bppBGRA,WICBitmapDitherTypeNone,nullptr,0.0,WICBitmapPaletteTypeCustom));
+    ComRef<IStream> mem;
+    ComRef<IWICBitmapEncoder> writer;
+    ComRef<IWICBitmapFrameEncode> frame;
+    valid(CreateStreamOnHGlobal(nullptr,TRUE,mem.out()));
+    valid(factory->CreateEncoder(GUID_ContainerFormatPng,nullptr,writer.out()));
+    valid(writer->Initialize(mem.value,WICBitmapEncoderNoCache));
+    valid(writer->CreateNewFrame(frame.out(),nullptr));
+    valid(frame->Initialize(nullptr));
+    valid(frame->SetSize(w,h));
+    auto pixelFormat=GUID_WICPixelFormat32bppBGRA;
+    valid(frame->SetPixelFormat(&pixelFormat));
+    if(!IsEqualGUID(pixelFormat,GUID_WICPixelFormat32bppBGRA))invalid();
+    valid(frame->WriteSource(bgra.value,nullptr));
+    valid(frame->Commit());
+    valid(writer->Commit());
+    STATSTG size{};
+    valid(mem->Stat(&size,STATFLAG_NONAME));
+    if(!size.cbSize.QuadPart||size.cbSize.QuadPart>5U*1024U*1024U)reject(413,"image_preview_size","缩略图过大，请降低预览尺寸。");
+    const auto length=size.cbSize.LowPart;
+    valid(mem->Seek(LARGE_INTEGER{},STREAM_SEEK_SET,nullptr));
+    preview.png.resize(length);
+    ULONG n=0;valid(mem->Read(preview.png.data(),length,&n));
+    if(n!=length)invalid();
+    preview.width=w;preview.height=h;
+}
+void pixels(std::string_view input, const Parsed& parsed, const ImageLimits& limits,
+            ImagePreview* preview, unsigned index, unsigned edge) {
     Apartment apartment;
     ComRef<IWICImagingFactory> factory;
     ComRef<IWICStream> stream;
@@ -343,6 +385,7 @@ void pixels(std::string_view input, const Parsed& parsed, const ImageLimits& lim
         if (decoded > limits.max_decoded_pixels) reject(413, "image_frames", "图片总解码尺寸超过限制");
         valid(factory->CreateFormatConverter(rgba.out()));
         valid(rgba->Initialize(frame.value, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom));
+        if(preview&&i==index)encode_frame(factory.value,rgba.value,width,height,edge,*preview);
         const UINT stride = width * 4U;
         std::vector<BYTE> strip(static_cast<std::size_t>(stride) * std::min(height, 64U));
         for (UINT y = 0; y < height; y += 64U) {
@@ -359,7 +402,8 @@ void image_limits(const ImageLimits& limits) {
 }
 } // namespace
 
-ImageInfo inspect_image(std::string_view bytes, ImageLimits limits) {
+static ImageInfo inspect_frames(std::string_view bytes, ImageLimits limits, ImagePreview* preview,
+                                unsigned index, unsigned edge) {
     image_limits(limits);
     if (bytes.empty()) invalid();
     if (bytes.size() > limits.max_bytes) reject(413, "image_size", "图片文件超过大小限制");
@@ -369,8 +413,18 @@ ImageInfo inspect_image(std::string_view bytes, ImageLimits limits) {
     else if (bytes.starts_with("GIF87a") || bytes.starts_with("GIF89a")) parsed = gif(bytes, limits);
     else if (bytes.size() >= 12 && bytes.starts_with("RIFF") && bytes.substr(8, 4) == "WEBP") parsed = webp(bytes, limits);
     else reject(415, "image_type", "只支持 PNG、JPEG、WebP 和 GIF 图片");
-    pixels(bytes, parsed, limits);
+    if(preview&&index>=parsed.info.frames)reject(400,"image_frame","图片帧编号超出范围，请从 0 开始选择。");
+    pixels(bytes, parsed, limits,preview,index,edge);
     return parsed.info;
+}
+ImageInfo inspect_image(std::string_view bytes, ImageLimits limits) {
+    return inspect_frames(bytes,limits,nullptr,0,0);
+}
+ImagePreview image_preview(std::string_view bytes, unsigned index, unsigned edge, ImageLimits limits) {
+    if(edge<1||edge>1024)reject(400,"image_edge","图片预览长边须在 1 至 1024 之间。");
+    ImagePreview result;
+    result.source=inspect_frames(bytes,limits,&result,index,edge);
+    return result;
 }
 
 namespace {

@@ -8,7 +8,7 @@ function Read-Sha256($path) {
 }
 $InstallDir = (Resolve-Path -LiteralPath $InstallDir).Path
 $config = Get-Content -LiteralPath (Join-Path $InstallDir 'native-client.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($config.ui -notin @('app/native-release/public-0.7.36/ui','app/native-release/public-0.7.36-qq/ui')) { throw '请安装 DimensionAgent v0.7.36，再添加此资源包。' }
+if ($config.ui -notin @('app/native-release/public-0.7.37/ui','app/native-release/public-0.7.37-qq/ui')) { throw '请安装 DimensionAgent v0.7.37，再添加此资源包。' }
 $ui = Join-Path $InstallDir $config.ui
 $plan = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'files.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 foreach ($item in $plan) {
