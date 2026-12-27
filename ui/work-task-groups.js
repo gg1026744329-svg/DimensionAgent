@@ -49,9 +49,79 @@ export function shortWorkReport(value, limit = 140) {
   return points.length > limit ? points.slice(0, limit - 1).join('') + '…' : text;
 }
 
+// Only display labels from a bounded list of project checks. The complete
+// receipt stays in Details and never becomes input to a shell or a prompt.
+function projectCheckIssue(text) {
+  const match = /^unresolved_acceptance_check: (missing|unavailable) project checks (.+)$/.exec(text);
+  if (!match) return '';
+  const en = globalThis.DimI18n?.getLanguage?.() === 'en';
+  const unavailable = match[1] === 'unavailable';
+  let labels = [];
+  try {
+    const data = JSON.parse(match[2]);
+    if (Array.isArray(data) && data.length <= 64) {
+      for (const item of data) {
+        if (!item || typeof item.id !== 'string' || !/^(?:[a-z][a-z-]{1,30}|(?:unittest|node-test)-[1-9][0-9]{0,7}-of-[1-9][0-9]{0,7})$/.test(item.id)) continue;
+        const label = item.testSuite === true ? (en ? 'project tests' : '项目测试') : item.id;
+        const dir = typeof item.directory === 'string' && /^[a-z0-9_.\/-]{1,160}$/.test(item.directory)
+          && !item.directory.includes('..') && item.directory !== '.' ? shortWorkReport(item.directory, 42) : '';
+        labels.push(dir ? dir + '/' + label : label);
+      }
+    }
+  } catch { /* Fall back to a concise message. */ }
+  const list = labels.slice(0, 4).join(en ? ', ' : '、') + (labels.length > 4 ? '…' : '');
+  if (en) {
+    const names = list || 'the requested checks';
+    return unavailable ? 'Could not run ' + names + '. Check the project setup before resuming.'
+      : 'Still waiting for ' + names + '. Resume to verify the remaining checks.';
+  }
+  const names = list || '项目检查';
+  return unavailable ? names + ' 没有运行。请先核对项目配置，再继续任务。'
+    : names + ' 还没有通过验证。继续任务后会核对进度，补齐缺少的检查。';
+}
+
+// Exact native provider errors only. A command, project log or generated
+// file can contain the same status numbers without a model failure.
+function nativeModelIssue(detail, status, editDenied = false) {
+  if (status !== 'failed' && status !== 'interrupted') return null;
+  const http = /^Model HTTP error ([45]\d\d)$/.exec(detail);
+  const transport = /^Model (network error \(WinHTTP \d+\)|request timed out)(；服务端可能已收到生成请求，已停止自动重发)?$/.exec(detail);
+  if (!http && !transport) return null;
+  const en = globalThis.DimI18n?.getLanguage?.() === 'en';
+  const code = Number(http?.[1]);
+  const copy = {
+    400: ['模型服务没有接受这次请求。请核对模型与接口设置。', 'The provider rejected the request. Check the model and endpoint settings.'],
+    401: ['模型服务验证失败。请检查 API 密钥或重新登录。', 'Authentication failed. Check the API key or sign in again.'],
+    402: ['请核对模型账户的账单、余额或订阅状态。', 'Check the model account’s billing, balance or subscription.'],
+    403: ['当前账户没有获得访问权限。请核对所选模型和订阅范围。', 'Access was denied. Check model permissions and the account subscription.'],
+    404: ['模型或接口地址不可用。请检查模型名称和地址。', 'Check the model name and endpoint address.'],
+    408: ['等待模型回复超时。请稍后继续。', 'The model request timed out. Try again later.'],
+    413: ['请求过大。请检查附件大小和当前模型的输入限制。', 'The request was too large. Check the attachments and model input limits.'],
+    422: ['模型服务无法处理这次请求。请核对模型和接口设置。', 'The provider could not process this request. Check model and endpoint settings.'],
+    429: ['模型服务限制了请求频率或用量。请稍后继续，或核对可用额度。', 'The model provider limited request frequency or usage. Wait or check your quota.'],
+  };
+  const reason = transport
+    ? (transport[1] === 'request timed out' ? copy[408] :
+      ['与模型服务的连接断开了。请检查网络。', 'The connection to the model service was lost. Check the network.'])
+    : copy[code] || (code >= 500 && code <= 599
+      ? ['模型服务暂时没有正常响应。请稍后继续或切换模型。', 'The model service is temporarily unavailable. Try again later or switch models.'] : null);
+  if (!reason) return null;
+  const caution = transport?.[2] ? (en ? ' The service may have received the request. It was not sent again.'
+    : '服务端可能已收到请求，客户端没有自动重发。') : '';
+  const next = editDenied ? (en ? ' Check the existing work.' : '请核对已有进度。')
+    : (en ? ' Resuming will check the work already done.' : '继续时会先核对已有进度。');
+  return {
+    message: reason[en ? 1 : 0] + caution + next, detail,
+    resumable: !editDenied, offerModelSwitch: !!http && !editDenied,
+    continueText: '请继续刚才的任务。先核对用户原要求、当前文件、已执行的操作和测试回执。保留已有修改，只处理仍缺少或失效的步骤，避免重复写入。若只缺报告，先核对交付文件，再按原要求答复。',
+  };
+}
+
 export function workReport(value, status = 'failed') {
   const text = String(value || '');
   if (['failed', 'interrupted', 'partial'].includes(status)) {
+    const issue = projectCheckIssue(text) || nativeModelIssue(text.trim(), status)?.message;
+    if (issue) return shortWorkReport(issue);
     if (/^hermes_(?:iteration_limit|stop_unconfirmed):/.test(text)) return shortWorkReport(text.split(':', 2)[1]);
     if (/tool_round_limit_exceeded/i.test(text)) return '已达到本次操作轮数上限，任务尚未完成。可以继续任务。';
     if (/model output token limit reached/i.test(text)) return '本次模型输出达到长度上限，任务尚未完成。可以继续任务。';
@@ -124,6 +194,11 @@ const WORK_ERROR_RULES = [
 
 export function classifyWorkError(value, status = 'failed', editDenied = false) {
   const detail = String(value || '').trim();
+  const modelIssue = nativeModelIssue(detail, status, editDenied);
+  if (modelIssue) return modelIssue;
+  const check = projectCheckIssue(detail);
+  if (check) return { message: check, detail, resumable: !editDenied && status !== 'blocked',
+    continueText: '继续刚才的任务。保留已有修改，先核对用户要求、当前文件和有效回执。只补验仍缺少或已经过期的检查，如实报告结果。' };
   if (detail.startsWith('hermes_invalid_batch:')) {
     return { message: shortWorkReport(detail.slice('hermes_invalid_batch:'.length).trim().split(/\r?\n/,1)[0]),
       detail, resumable: !editDenied && status !== 'blocked',
@@ -144,6 +219,17 @@ export function classifyWorkError(value, status = 'failed', editDenied = false) 
   }
   if (detail.startsWith('edit_method_unverified:')) {
     return { message: '文件修改方式尚未通过核验。查看详情可核对缺少的 patch 回执。', detail, resumable: true };
+  }
+  if (detail.startsWith('stale_table_input:') || detail.startsWith('stale_source_input:') ||
+      detail.startsWith('incomplete_source_read:') || detail.startsWith('stale_source_review:')) {
+    const source = /^[a-z_]+:\s*(?:来源表|参考材料)?「([^」\r\n]{1,256})」/.exec(detail);
+    const kind = detail.startsWith('stale_table_input:') ? '来源表' : '参考材料';
+    const name = source ? kind + '「' + source[1] + '」' : kind;
+    const reason = detail.includes('当前版本尚未连续读完') ? '还没读完' :
+      detail.startsWith('stale_source_review:') ? '已更新，相关结果还要复核' :
+      detail.includes('读取后已变化') ? '有了新内容' : '暂时读不到';
+    return { message: name + reason + '。已有修改已保留，点「继续任务」重新读取并核对受影响的结果。',
+      detail, resumable: !editDenied };
   }
   if (detail.startsWith('stale_delivery_file:')) {
     return { message: shortWorkReport(detail.slice('stale_delivery_file:'.length).trim()), detail, resumable: true,
@@ -216,4 +302,12 @@ export function classifyWorkError(value, status = 'failed', editDenied = false) 
     detail,
     resumable: false,
   };
+}
+
+// Native Work creates a private folder per run if no project was selected.
+// A similar-looking project name alone must never reclassify a user folder.
+export function isRunWorkspace(path, runId) {
+  if (!runId || !/^run-[a-z0-9-]+$/i.test(runId)) return false;
+  const parts = String(path || '').split(/[\\/]/).filter(Boolean);
+  return parts.at(-2)?.toLowerCase() === 'workspaces' && parts.at(-1) === runId;
 }

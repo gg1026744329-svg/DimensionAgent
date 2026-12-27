@@ -8,6 +8,7 @@ import { createWorkUsageSection } from './context-usage-ui.js';
 import { copyMessageText, messageActionNotice } from './message-context-ui.js';
 import { renderRichMessage } from './markdown-lite.js';
 import { svgIcon } from './ui-icons.js';
+import { isRunWorkspace } from './work-task-groups.js';
 import { downloadWorkArtifact } from './work-artifact-download.js';
 import {
   USER_RATKIN_PETS,
@@ -477,7 +478,7 @@ export function createWorkArtifactsDock({
     if (portrait) portrait.src = advisor.defaultPetPortrait;
   });
 
-  const heightKey = 'dimension-work-dock-height-ratio';
+  const compactWidthKey = 'dimension-work-dock-compact-width-ratio';
   const savedSize = (key, min, max) => {
     try {
       const value = Number(localStorage.getItem(key));
@@ -488,19 +489,20 @@ export function createWorkArtifactsDock({
   const preferences = new Map([
     [DOCK_WIDTH_KEY, savedSize(DOCK_WIDTH_KEY, 320, 880)],
     [DOCK_WIDE_WIDTH_KEY, savedSize(DOCK_WIDE_WIDTH_KEY, 320, 1240)],
-    [heightKey, savedSize(heightKey, 0.05, 0.95)]
+    [compactWidthKey, savedSize(compactWidthKey, 0.30, 0.60)]
   ]);
   const isWideShellTab = () => shellTab !== 'home' && shellTab !== 'subagents';
   const splitBounds = () => {
-    const {clientWidth: width, clientHeight: height} = host.parentElement;
+    const width = host.parentElement.clientWidth;
     if (width < 740) {
-      const initial = Math.round(height * (innerHeight <= 580 ? 1/3 : 0.4));
-      const min = Math.min(168, initial);
-      return {stacked:true, key:heightKey, min, max:Math.max(min, height - 320), initial, scale:height || 1};
+      // Persist a proportion for narrow windows without overwriting desktop widths.
+      const min = Math.min(286, Math.round(width * .39));
+      const max = Math.max(min, Math.min(Math.round(width * .54), width - Math.min(320, Math.round(width * .535))));
+      return {compact:true, key:compactWidthKey, min, max, initial:Math.round(width * .435), scale:width || 1};
     }
     const wide = isWideShellTab();
     const max = Math.min(wide ? 1240 : 880, width - 420, Math.round(innerWidth * (wide ? 0.72 : 0.6)));
-    return {stacked:false, key:wide ? DOCK_WIDE_WIDTH_KEY : DOCK_WIDTH_KEY, min:320,
+    return {compact:false, key:wide ? DOCK_WIDE_WIDTH_KEY : DOCK_WIDTH_KEY, min:320,
       max:Math.max(320,max), initial:wide ? 720 : 440, scale:1};
   };
   const clampSize = (bounds, value) => Math.max(bounds.min, Math.min(bounds.max, Math.round(value)));
@@ -869,8 +871,8 @@ export function createWorkArtifactsDock({
     return Boolean(document.querySelector(
       '#clientSettings:not([hidden]), #modal:not([hidden]), #globalSearchModal:not([hidden]), ' +
       '#drawer:not([hidden]), #publicWorkbenchModal:not([hidden]), #chatImageLightbox:not([hidden]), .modal:not([hidden]), ' +
-      '#modelMenu:not([hidden]), #reviewMenu:not([hidden]), #brandModeMenu:not([hidden]), #createMenu:not([hidden]), ' +
-      '#sidebarFilterMenu:not([hidden]), #workPlusMenu:not([hidden]), #workEngineBar:not([hidden]), #workPersonaMenu:not([hidden]), ' +
+      '#modelMenu:not([hidden]), #reviewMenu:not([hidden]), #createMenu:not([hidden]), ' +
+      '#brandModeMenu:not([hidden]), #sidebarFilterMenu:not([hidden]), #workPlusMenu:not([hidden]), #workEngineBar:not([hidden]), #workPersonaMenu:not([hidden]), ' +
       '#botContextMenu:not([hidden]), #botGroupMenu:not([hidden]), ' +
       '.hcp-popover:not([hidden]), .work-cli-popover:not([hidden]), [data-cli-picker-open="true"], .context-menu:not([hidden])'
     ));
@@ -881,6 +883,7 @@ export function createWorkArtifactsDock({
     boundsRaf = 0;
     const activeWeb = getActiveWebTab();
     const engine = Boolean(activeWeb?.engineSessionId);
+    watchOverlays(Boolean(nativeBrowserReady && !host.hidden && activeWeb?.url));
     selectEngineTab(nativeEnginePane && !host.hidden && engine ? activeWeb : null);
     const wantVisible = Boolean(
       nativeBrowserReady &&
@@ -997,11 +1000,15 @@ export function createWorkArtifactsDock({
   const overlayObserver = typeof MutationObserver === 'function'
     ? new MutationObserver(() => scheduleNativeBoundsSync())
     : null;
-  if (overlayObserver && document.body) {
+  // Watch obstructions only while a native page actually needs compositing.
+  // Keep listening while a dialog covers it so closing restores the page.
+  let watching = false;
+  function watchOverlays(enabled) {
+    if (watching === enabled || !overlayObserver || !document.body) return;
+    watching = enabled;
+    if (!enabled) return overlayObserver.disconnect();
     overlayObserver.observe(document.body, {
-      subtree: true,
-      childList: true,
-      attributes: true,
+      subtree: true, childList: true, attributes: true,
       attributeFilter: ['hidden', 'open', 'class', 'data-cli-picker-open'],
     });
   }
@@ -1031,22 +1038,21 @@ export function createWorkArtifactsDock({
     if (!workspace) return;
     const open = !host.hidden;
     const bounds = splitBounds();
-    const {stacked, min, max} = bounds;
+    const {min, max} = bounds;
     if (drag && (!open || drag.key !== bounds.key)) stopDrag(false);
     const size = drag ? clampSize(bounds, drag.size) : splitSize(bounds);
     workspace.classList.toggle('has-work-dock', open);
-    workspace.classList.toggle('work-dock-stacked', open && stacked);
-    workspace.classList.toggle('work-dock-short', open && stacked && size < 360);
+    workspace.classList.toggle('work-dock-compact', open && bounds.compact);
+    workspace.classList.toggle('work-dock-short', open && workspace.clientHeight < 390);
     host.classList.toggle('is-wide-tab', isWideShellTab());
-    workspace.style.setProperty('--work-dock-width', open && !stacked ? size + 'px' : '0px');
-    if (stacked && open) workspace.style.setProperty('--work-dock-height', size + 'px');
-    resizer.setAttribute('aria-orientation', stacked ? 'horizontal' : 'vertical');
-    resizer.setAttribute('aria-label', stacked ? '调整下方面板高度' : '调整右侧面板宽度');
+    workspace.style.setProperty('--work-dock-width', open ? size + 'px' : '0px');
+    resizer.setAttribute('aria-orientation', 'vertical');
+    resizer.setAttribute('aria-label', '调整右侧面板宽度');
     resizer.setAttribute('aria-valuemin', String(min));
     resizer.setAttribute('aria-valuemax', String(max));
     resizer.setAttribute('aria-valuenow', String(size));
     resizer.setAttribute('aria-valuetext', size + ' 像素');
-    resizer.title = (stacked ? '上下拖动或按 ↑ ↓ 调整高度' : '左右拖动或按 ← → 调整宽度') + '，双击或按回车恢复默认';
+    resizer.title = '左右拖动或按 ← → 调整宽度，双击或按回车恢复默认';
     notifyVisibility(open);
   };
 
@@ -1068,7 +1074,7 @@ export function createWorkArtifactsDock({
     const active = drag;
     if (!active) return;
     drag = null;
-    document.body.classList.remove('is-resizing-work-dock', 'is-resizing-work-rows');
+    document.body.classList.remove('is-resizing-work-dock');
     if (resizer.hasPointerCapture(active.id)) resizer.releasePointerCapture(active.id);
     if (commit && active.moved && active.key === splitBounds().key) saveSplit(splitBounds(), active.size);
   }
@@ -1077,14 +1083,13 @@ export function createWorkArtifactsDock({
     event.preventDefault();
     const bounds = splitBounds();
     const size = splitSize(bounds);
-    const axis = bounds.stacked ? 'clientY' : 'clientX';
     resizer.setPointerCapture(event.pointerId);
-    drag = {id:event.pointerId, axis, key:bounds.key, start:event[axis], initial:size, size};
-    document.body.classList.add(bounds.stacked ? 'is-resizing-work-rows' : 'is-resizing-work-dock');
+    drag = {id:event.pointerId, key:bounds.key, start:event.clientX, initial:size, size};
+    document.body.classList.add('is-resizing-work-dock');
   });
   resizer.addEventListener('pointermove', event => {
     if (drag?.id !== event.pointerId) return;
-    const delta = drag.start - event[drag.axis];
+    const delta = drag.start - event.clientX;
     if (!drag.moved && Math.abs(delta) < 2) return;
     drag.moved = true;
     drag.size = drag.initial + delta;
@@ -1101,11 +1106,11 @@ export function createWorkArtifactsDock({
   resizer.addEventListener('keydown', event => {
     if (event.ctrlKey || event.metaKey || event.altKey || drag) return;
     const bounds = splitBounds();
-    const {stacked, min, max} = bounds;
+    const {min, max} = bounds;
     const step = event.shiftKey ? 48 : 16;
     let value = splitSize(bounds);
-    if (event.key === (stacked ? 'ArrowUp' : 'ArrowLeft')) value += step;
-    else if (event.key === (stacked ? 'ArrowDown' : 'ArrowRight')) value -= step;
+    if (event.key === 'ArrowLeft') value += step;
+    else if (event.key === 'ArrowRight') value -= step;
     else if (event.key === 'Home') value = min;
     else if (event.key === 'End') value = max;
     else if (event.key === 'Enter') value = null;
@@ -1991,7 +1996,8 @@ export function createWorkArtifactsDock({
       const icon = el('span', 'work-tri-ico');
       icon.innerHTML = TRI_ICONS.folder;
       const name = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
-      open.append(icon, el('span', 'work-tri-name', name || '选择项目文件夹'));
+      const label = isRunWorkspace(path, currentRunId) ? '本次任务文件夹' : name || '选择项目文件夹';
+      open.append(icon, el('span', 'work-tri-name', label));
       if (path) open.title = path;
       open.onclick = async () => {
         if (!path) return onPickProjectCwd?.();
@@ -2111,7 +2117,8 @@ export function createWorkArtifactsDock({
         progressSteps.slice(0, pivotIdx - 1).some(s => openReceipts.has(s.receiptId) || (focusedReceipt && s.receiptId === focusedReceipt))) {
         expandEarlierSteps = true;
       }
-      const hiddenCount = !expandEarlierSteps && pivotIdx >= 2 ? pivotIdx - 1 : 0;
+      const summarized = overviewOutcome?.status === 'partial' && progressSteps.length <= 5;
+      const hiddenCount = !summarized && !expandEarlierSteps && pivotIdx >= 2 ? pivotIdx - 1 : 0;
 
       if (hiddenCount > 0) {
         const earlierBtn = el('button', 'work-tri-earlier');
@@ -2125,7 +2132,7 @@ export function createWorkArtifactsDock({
           renderOverviewPane();
         };
         timeline.append(earlierBtn);
-      } else if (expandEarlierSteps && pivotIdx >= 2) {
+      } else if (!summarized && expandEarlierSteps && pivotIdx >= 2) {
         const foldBtn = el('button', 'work-tri-earlier');
         foldBtn.type = 'button';
         foldBtn.append(
@@ -2243,9 +2250,6 @@ export function createWorkArtifactsDock({
     const usageSection=modelUsage.render(overviewUsage);
     if (usageSection) card.append(el('div','work-tri-divider'),usageSection);
 
-    // Divider 1
-    card.append(el('div', 'work-tri-divider'));
-
     // Section 2: 产物 (Deliverables & Live Canvas Entry)
     const { det: prodSec, body: prodBody } = makeTriSection('产物', 'products');
     const primaryFiles = (files || []).filter(f => f.category !== 'byproduct');
@@ -2256,9 +2260,7 @@ export function createWorkArtifactsDock({
     if (recovery && currentRunId && api) {
       prodBody.append(el('div','work-tri-muted','上次版本回退未完成，部分文件可能已更改。'), checkpointRestoreButton(recovery));
     }
-    if (!primaryFiles.length && !devServerUrl && !fileChanges.length && !sbChanges && !intermediateFiles.length) {
-      prodBody.append(el('div', 'work-tri-muted', '暂无产出文件'));
-    } else {
+    if (primaryFiles.length || devServerUrl || fileChanges.length || sbChanges || intermediateFiles.length) {
       const list = el('div', 'work-tri-list');
 
       if (devServerUrl) {
@@ -2276,6 +2278,10 @@ export function createWorkArtifactsDock({
         list.append(devItem);
       }
 
+      // The page and its download stay within reach, even if a site has
+      // hundreds of support files. Keep the complete list accessible.
+      const webEntry = overviewActions?.dataset.webEntry;
+      const extras = webEntry ? el('details', 'work-overview-intermediate work-web-files') : null;
       const productNames = new Map();
       for (const f of primaryFiles) {
         const key = String(f.name).toLowerCase();
@@ -2308,7 +2314,8 @@ export function createWorkArtifactsDock({
           viewMode = 'preview';
           setTab('artifacts');
         };
-        list.append(item);
+        if (extras && f.url !== webEntry && available && !changed && f.sourceScope === 'task') extras.append(item);
+        else list.append(item);
       }
 
       if (fileChanges.length > 0) {
@@ -2342,6 +2349,13 @@ export function createWorkArtifactsDock({
       }
 
       prodBody.append(list);
+      if (webEntry && !overviewActions.hidden) prodBody.append(overviewActions);
+      if (extras?.childElementCount) {
+        extras.dataset.section = 'web-files';
+        const label = window.DimI18n?.t?.('其他交付文件') || '其他交付文件';
+        extras.prepend(el('summary', '', label + ' (' + extras.childElementCount + ')'));
+        prodBody.append(extras);
+      }
 
       if (checkpoints.filter(cp => !cp.recovery).length > 1) {
         const cpMini = el('div', 'work-tri-cp-bar');
@@ -2461,8 +2475,9 @@ export function createWorkArtifactsDock({
       history.append(el('div', 'work-tri-muted', '仅对照当时的写入记录。是否通过验收，以交付清单为准。'));
       prodBody.append(history);
     }
-    if (overviewActions && !overviewActions.hidden) prodBody.append(overviewActions);
-    card.append(prodSec);
+    if (overviewActions && !overviewActions.hidden && !prodBody.contains(overviewActions)) prodBody.append(overviewActions);
+    // Recovery controls and checkpoints count as content even without new files.
+    if (prodBody.childElementCount) card.append(el('div', 'work-tri-divider'), prodSec);
     const observed = [...new Set(observations.flatMap(group => group.paths))];
     const omitted = observations.reduce((n, group) => n + group.omitted, 0);
     if (observed.length || omitted) {
@@ -2490,13 +2505,8 @@ export function createWorkArtifactsDock({
       card.append(det);
     }
 
-    // Divider 2
-    card.append(el('div', 'work-tri-divider'));
-
-    const { det: upSec, body: upBody } = makeTriSection('已发送附件', 'uploads');
-    if (!uploadedItems.length) {
-      upBody.append(el('div', 'work-tri-muted', '本次聊天暂无已发送附件'));
-    } else {
+    if (uploadedItems.length) {
+      const { det: upSec, body: upBody } = makeTriSection('已发送附件', 'uploads');
       const upList = el('div', 'work-tri-list');
       for (const { key, name, imageUrl, downloadUrl } of uploadedItems) {
         const row = el('div', 'work-overview-attachment');
@@ -2537,8 +2547,8 @@ export function createWorkArtifactsDock({
         upList.append(row);
       }
       upBody.append(upList);
+      card.append(el('div', 'work-tri-divider'), upSec);
     }
-    card.append(upSec);
 
     ovPane.append(card);
     const checkList = card.querySelector('.work-check-list');
@@ -5331,6 +5341,10 @@ export function createWorkArtifactsDock({
       if (!step) return false;
       openPanel('overview');
       return currentRunId === runId && revealReceipt(step.receiptId);
+    },
+    toggleOverview() {
+      if (!host.hidden && shellTab === 'home' && activeTab === 'overview') close({ byUser: true });
+      else openPanel('overview');
     },
     openOverview({ section } = {}) {
       openPanel('overview');

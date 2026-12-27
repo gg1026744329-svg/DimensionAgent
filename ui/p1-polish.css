@@ -240,11 +240,10 @@ dialog > .hub-back-btn, .modal > .hub-back-btn { margin: 14px 0 4px 18px !import
 }
 html[lang="en"] .cs-theme-card.is-auto::after { content: "Auto"; }
 
-/* 界面动效「精简」：关掉装饰性循环动画（头像待机漂浮、星轨、欢迎页光晕与星屑、印章呼吸），保留加载与状态提示 */
-html[data-motion="lite"] :is(.dimension-bot.is-idle *, .atelier-wordmark-float, .atelier-wordmark-halo, [class*="mote"], .paper-seal, .paper-seal *) {
+/* 界面动效「精简」：关掉装饰性循环动画（头像待机漂浮、星轨、印章呼吸），保留加载与状态提示 */
+html[data-motion="lite"] :is(.dimension-bot.is-idle *, [class*="mote"], .paper-seal, .paper-seal *) {
   animation: none !important;
 }
-html[data-motion="lite"] .atelier-fx-layer { display: none !important; }
 /* 界面动效「关闭」：与系统“减少动画”一致 */
 html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="off"] *::after {
   animation-duration: 0.01ms !important;
@@ -252,7 +251,6 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
   transition-duration: 0.01ms !important;
   scroll-behavior: auto !important;
 }
-html[data-motion="off"] .atelier-fx-layer { display: none !important; }
 
 /* ───────── 全局：选中色与焦点环兜底 ───────── */
 ::selection { background: color-mix(in srgb, var(--color-accent) 26%, transparent); color: inherit; }

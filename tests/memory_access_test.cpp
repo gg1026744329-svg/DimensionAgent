@@ -74,6 +74,32 @@ void visible_pages(const fs::path& path) {
     rejected(StoreErrorCode::InvalidArgument, [&] { (void)store.visible_memories("alpha", "", 0); });
     rejected(StoreErrorCode::InvalidArgument, [&] { (void)store.visible_memories("alpha", "", 10, -1); });
 
+    const auto candidates=store.visible_memories("alpha","",100,{},"VISible-",MemoryState::Candidate);
+    CHECK(candidates.size()==70 && candidates.front().id==expected[139].id);
+    const auto confirmed=store.visible_memories("alpha","",100,{},"visible-",MemoryState::Confirmed);
+    CHECK(confirmed.size()==71 && confirmed.back().id==expected.front().id);
+    CHECK(store.visible_memories("alpha","",2,{},"Other Bot").empty());
+    CHECK(store.visible_memories("alpha","",2,{},"Exact group").empty());
+    CHECK(store.visible_memories("alpha","",2,{},"Visible only").empty());
+    CHECK(store.visible_memories("alpha","",2,{},"rejected-").empty());
+    CHECK(store.visible_memories("alpha","",2,{},"%").empty());
+    const auto special=memory(store,"有下划线_%和双引号\" SINGLE '",MemoryState::Rejected);
+    const auto escaped=store.visible_memories("alpha","",100,{},"_%和双引号\"",MemoryState::Rejected);
+    CHECK(escaped.size()==1 && escaped.front().id==special.id);
+    const auto rejected_page=store.visible_memories("alpha","",100,{},"rejected-",MemoryState::Rejected);
+    CHECK(rejected_page.size()==100);
+    CHECK(store.visible_memories("alpha","",100,rejected_page.back().id,"rejected-",MemoryState::Rejected).size()==67);
+    rejected(StoreErrorCode::InvalidArgument,[&]{(void)store.visible_memories("alpha","",100,{},std::string(513,'a'));});
+    rejected(StoreErrorCode::Conflict,[&]{(void)store.restore_memory_fact("alpha","",special.id,1);});
+    rejected(StoreErrorCode::NotFound,[&]{(void)store.restore_memory_fact("beta","",special.id,2);});
+    rejected(StoreErrorCode::NotFound,[&]{(void)store.restore_memory_fact("alpha","team:1",special.id,2);});
+    const auto restored=store.restore_memory_fact("alpha","",special.id,special.revision);
+    CHECK(restored.state==MemoryState::Candidate && restored.revision==3 && restored.text==special.text);
+    CHECK(store.visible_memories("alpha","",10,{},"_%",MemoryState::Rejected).empty());
+    CHECK(store.visible_memories("alpha","",10,{},"_%").front().id==special.id);
+    rejected(StoreErrorCode::Conflict,[&]{(void)store.restore_memory_fact("alpha","",special.id,3);});
+    store.delete_memory(restored.id,restored.revision);
+
     // Edit two explicit old rows, neither present on the current first page.
     const auto untouched = expected[4];
     const auto notes = store.read_relation_notes("alpha").revision;

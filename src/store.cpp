@@ -1395,6 +1395,26 @@ PRAGMA user_version=9;
         return message;
     }
 
+    // Called with the store locked and inside the same snapshot as the write.
+    // Adjacency alone is insufficient. Deleting an input can make another
+    // user's earlier message appear next to the reply.
+    std::optional<Message> private_reply_input(std::string_view bot, Id reply) const {
+        Statement pair(api, db,
+            "SELECT id,bot_id,group_id,mode,actor,text,created_at_ms FROM messages "
+            "WHERE bot_id=? AND mode='chat' AND group_id='' ORDER BY id DESC LIMIT 2");
+        pair.bind(1, bot);
+        if (!pair.next() || pair.integer(0) != reply || pair.text(4) != "bot" ||
+            !pair.next() || pair.text(4) != "user") return std::nullopt;
+        Statement linked(api, db,
+            "SELECT 1 FROM message_receipts r JOIN chat_delivery_receipts d "
+            "ON d.run_id=substr(r.request_key,7) AND d.bot_id=r.bot_id "
+            "WHERE r.message_id=? AND r.bot_id=? AND r.mode='chat' AND r.group_id='' "
+            "AND substr(r.request_key,1,6)='reply:' AND d.run_id<>'' AND d.saved=1 AND d.message_id=? LIMIT 1");
+        linked.bind(1, reply); linked.bind(2, bot); linked.bind(3, std::to_string(pair.integer(0)));
+        if (!linked.next()) return std::nullopt;
+        return read_message(pair);
+    }
+
     Message require_message(Id id) const {
         if (id <= 0) throw StoreError(StoreErrorCode::InvalidArgument, "Invalid source message ID");
         Statement select(api, db, "SELECT id,bot_id,group_id,mode,actor,text,created_at_ms FROM messages WHERE id=?");
@@ -2855,9 +2875,32 @@ Message Store::append_message(std::string_view bot_id, Mode mode,
     return {id, std::string(bot_id), std::string(group_id), mode, std::string(actor), std::string(text), timestamp, std::move(context)};
 }
 
+std::optional<Message> Store::private_reply_input(std::string_view bot_id, Id reply_id) const {
+    validate_bot_id(bot_id);
+    if (reply_id <= 0) return std::nullopt;
+    std::lock_guard lock(impl_->mutex);
+    Transaction tx(impl_->api, impl_->db, true);
+    const auto input = impl_->private_reply_input(bot_id, reply_id);
+    tx.commit();
+    return input;
+}
+
+Message Store::replace_private_reply_once(std::string_view bot_id, Id user_id, Id reply_id,
+    std::string_view text, std::string_view request_key) {
+    if (user_id <= 0 || reply_id <= user_id || !request_key.starts_with("reply:") || request_key.size() == 6)
+        throw StoreError(StoreErrorCode::InvalidArgument, "Invalid private reply replacement");
+    return append_once(bot_id, Mode::Chat, "bot", text, "", request_key, {}, user_id, reply_id);
+}
+
 Message Store::append_message_once(std::string_view bot_id, Mode mode,
     std::string_view actor, std::string_view text, std::string_view group_id,
     std::string_view request_key, std::optional<Id> quote_source) {
+    return append_once(bot_id, mode, actor, text, group_id, request_key, quote_source, 0, 0);
+}
+
+Message Store::append_once(std::string_view bot_id, Mode mode,
+    std::string_view actor, std::string_view text, std::string_view group_id,
+    std::string_view request_key, std::optional<Id> quote_source, Id replace_user, Id replace_reply) {
     validate_bot_id(bot_id);
     const auto selected_mode = mode_text(mode);
     validate_scope(group_id);
@@ -2893,6 +2936,19 @@ Message Store::append_message_once(std::string_view bot_id, Mode mode,
             transaction.commit();
             return result;
         }
+    }
+    // Check after the idempotency lookup so recovery after commit returns
+    // the new message. On a conflict or a failed insert the old one survives.
+    if (replace_reply) {
+        const auto source = impl_->private_reply_input(bot_id, replace_reply);
+        if (!source || source->id != replace_user)
+            throw StoreError(StoreErrorCode::Conflict, "The private conversation changed during regeneration");
+        Statement mark(impl_->api, impl_->db,
+            "INSERT INTO message_deletions(message_id,bot_id,group_id,mode) VALUES(?,?,'','chat')");
+        mark.bind(1, replace_reply); mark.bind(2, bot_id); mark.finish();
+        Statement remove(impl_->api, impl_->db,
+            "DELETE FROM messages WHERE id=? AND bot_id=? AND group_id='' AND mode='chat' AND actor='bot'");
+        remove.bind(1, replace_reply); remove.bind(2, bot_id); remove.finish();
     }
     impl_->require_new_group_message(group_id, bot_id, mode);
     std::optional<MessageContext> context;
@@ -3044,7 +3100,8 @@ std::vector<Message> Store::messages(std::string_view bot_id, Mode mode,
 }
 
 Memory Store::propose_memory(std::string_view bot_id, std::string_view group_id,
-    std::string_view text, std::string_view source_actor) {
+    std::string_view text, std::string_view source_actor, bool* inserted) {
+    if (inserted) *inserted = false;
     validate_bot_id(bot_id);
     validate_scope(group_id);
     text = trim(text);
@@ -3079,7 +3136,36 @@ Memory Store::propose_memory(std::string_view bot_id, std::string_view group_id,
     insert.finish();
     const Id id = impl_->api.last_insert_rowid(impl_->db);
     transaction.commit();
+    if (inserted) *inserted = true;
     return {id, std::string(bot_id), std::string(group_id), std::string(text), MemoryState::Candidate, 1, "user"};
+}
+
+void Store::confirm_replacement(std::string_view bot_id, std::string_view group_id,
+    Id candidate_id, std::int64_t candidate_revision, Id old_id, std::int64_t old_revision) {
+    validate_bot_id(bot_id); validate_scope(group_id);
+    validate_record_id(candidate_id); validate_revision(candidate_revision);
+    validate_record_id(old_id); validate_revision(old_revision);
+    std::lock_guard lock(impl_->mutex);
+    Transaction transaction(impl_->api, impl_->db);
+    const auto next = impl_->require_revision(candidate_id, candidate_revision);
+    const auto prev = impl_->require_revision(old_id, old_revision);
+    for (const auto* row : {&next, &prev}) {
+        if (row->bot_id != bot_id || row->group_id != group_id)
+            throw StoreError(StoreErrorCode::NotFound, "Memory outside current conversation");
+        if (row->kind != "fact" || is_relation_note_text(row->text))
+            throw StoreError(StoreErrorCode::Conflict, "Only ordinary facts can be replaced");
+    }
+    if (next.state != MemoryState::Candidate || prev.state != MemoryState::Confirmed ||
+        next.revision == std::numeric_limits<std::int64_t>::max())
+        throw StoreError(StoreErrorCode::Conflict, "Memory state changed before replacement");
+    Statement confirm(impl_->api, impl_->db,
+        "UPDATE memories SET state='confirmed',revision=revision+1 WHERE id=? AND revision=? AND state='candidate'");
+    confirm.bind(1, candidate_id); confirm.bind(2, candidate_revision); confirm.finish();
+    impl_->require_one_change();
+    Statement remove(impl_->api, impl_->db, "DELETE FROM memories WHERE id=? AND revision=? AND state='confirmed'");
+    remove.bind(1, old_id); remove.bind(2, old_revision); remove.finish();
+    impl_->require_one_change();
+    transaction.commit();
 }
 
 Memory Store::propose_episode(std::string_view bot_id, std::string_view group_id,
@@ -3298,12 +3384,38 @@ std::vector<Memory> Store::list_memories(std::string_view bot_id,
     return result;
 }
 
+std::vector<Memory> Store::concise_facts(std::string_view bot_id, std::string_view group_id) const {
+    validate_bot_id(bot_id);
+    validate_scope(group_id);
+    std::lock_guard lock(impl_->mutex);
+    (void)impl_->require_bot(bot_id);
+    Statement select(impl_->api, impl_->db, std::string("SELECT ") + memory_columns +
+        " FROM memories WHERE bot_id=? AND group_id=? AND kind='fact' AND state='confirmed'"
+        " AND length(CAST(text AS BLOB))<=600 ORDER BY id DESC LIMIT 500");
+    select.bind(1, bot_id);
+    select.bind(2, group_id);
+    std::vector<Memory> rows;
+    while (select.next()) {
+        auto row=read_memory(select);
+        if (!is_relation_note_text(row.text)) rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
 std::vector<Memory> Store::visible_memories(std::string_view bot_id,
-    std::string_view group_id, std::size_t limit, std::optional<Id> before) const {
+    std::string_view group_id, std::size_t limit, std::optional<Id> before, std::string_view search,
+    std::optional<MemoryState> filter) const {
     validate_bot_id(bot_id); validate_scope(group_id); validate_page(limit, before);
+    search=trim(search);
+    if(!search.empty()) validate_text(search,512,false,"Memory search");
     std::string sql = std::string("SELECT ") + memory_columns +
-        " FROM memories WHERE bot_id=? AND group_id=? AND state IN ('confirmed','candidate') AND kind<>'impression'"
+        " FROM memories WHERE bot_id=? AND group_id=? AND kind<>'impression'"
         " AND substr(text,1,?)<>? COLLATE BINARY";
+    if(!filter) sql+=" AND state IN ('confirmed','candidate')";
+    else if(*filter==MemoryState::Rejected) sql+=" AND state='rejected' AND kind='fact'";
+    else sql+=*filter==MemoryState::Confirmed ? " AND state='confirmed'" : " AND state='candidate'";
+    // Literal substring, including '%' and '_'. Apply before the page limit.
+    if(!search.empty()) sql+=" AND instr(lower(text),lower(?))>0";
     if (before) sql += " AND id<?";
     sql += " ORDER BY id DESC LIMIT ?";
     std::lock_guard lock(impl_->mutex);
@@ -3313,11 +3425,37 @@ std::vector<Memory> Store::visible_memories(std::string_view bot_id,
     select.bind(3, static_cast<std::int64_t>(relation_note_reserved_prefix.size()));
     select.bind(4, relation_note_reserved_prefix);
     int index = 5;
+    if(!search.empty()) select.bind(index++,search);
     if (before) select.bind(index++, *before);
     select.bind(index, static_cast<std::int64_t>(limit));
     std::vector<Memory> result;
     while (select.next()) result.push_back(read_memory(select));
     return result;
+}
+
+Memory Store::restore_memory_fact(std::string_view bot_id, std::string_view group_id,
+    Id memory_id, std::int64_t expected_revision) {
+    validate_bot_id(bot_id); validate_scope(group_id);
+    validate_record_id(memory_id); validate_revision(expected_revision);
+    std::lock_guard lock(impl_->mutex);
+    Transaction transaction(impl_->api, impl_->db);
+    auto memory=impl_->require_revision(memory_id,expected_revision);
+    if(memory.bot_id!=bot_id || memory.group_id!=group_id || memory.kind!="fact" ||
+            is_relation_note_text(memory.text))
+        throw StoreError(StoreErrorCode::NotFound,"No restorable fact in this scope");
+    if(memory.state!=MemoryState::Rejected || memory.revision==std::numeric_limits<std::int64_t>::max())
+        throw StoreError(StoreErrorCode::Conflict,"Only an ignored fact can be restored");
+    Statement update(impl_->api,impl_->db,
+        "UPDATE memories SET state='candidate',revision=revision+1"
+        " WHERE id=? AND revision=? AND state='rejected' AND kind='fact'");
+    update.bind(1,memory_id);
+    update.bind(2,expected_revision);
+    update.finish();
+    impl_->require_one_change();
+    transaction.commit();
+    memory.state=MemoryState::Candidate;
+    ++memory.revision;
+    return memory;
 }
 
 Memory Store::review_memory(Id memory_id, std::int64_t expected_revision, MemoryState state) {

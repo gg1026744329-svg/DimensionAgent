@@ -249,6 +249,30 @@ static Json select_ratkin_route(const Json& args, const std::string& task, const
     return selected;
 }
 
+// Only a member explicitly tasked with a visual tool needs this
+// preference. Keep specialty, benchmark and cost ordering within the best
+// available capability; the caller has already excluded manual-only routes.
+Json Application::Impl::ratkin_tool_route(const Json& args,const std::string& task,const Json& settings,
+                                         const A& eligible,const Json& board) {
+    const auto* tools=args.find("requiredTools");
+    const auto image=[](const Json& name){
+        return name.is_string() && (name.as_string()=="view_image" || name.as_string()=="read_attachment");
+    };
+    if(!tools || !tools->is_array() || !std::any_of(tools->as_array().begin(),tools->as_array().end(),image))
+        return select_ratkin_route(args,task,settings,eligible,board);
+    A candidates;
+    auto best=WorkVision::text;
+    for(const auto& row:eligible) {
+        const auto capability=route_vision(row.find("engineId")?"":str(row,"providerId"),str(row,"model"));
+        if(capability<best)continue;
+        if(capability>best) {candidates.clear();best=capability;}
+        candidates.push_back(row);
+    }
+    auto selected=select_ratkin_route(args,task,settings,candidates,board);
+    selected["visualInput"]=best==WorkVision::images?"supported":best==WorkVision::text?"metadata_only":"unknown";
+    return selected;
+}
+
 static Json ratkin_retry_profile(const Json& original) {
     Json profile = O{{"specialty", str(original,"specialty")},
         {"benchmarkCategory", flag(original,"benchmarkDisabled") ? "none" : str(original,"benchmarkCategory")},
@@ -275,7 +299,7 @@ Json Application::Impl::ratkin_route_after_wait(const RunExecutionContext& ctx, 
     const auto refreshed = options.provider_file.empty() ? work_benchmark.cached() : Json{};
     const auto& board = refreshed.find("scores") ? refreshed : bundled_ratkin_benchmark();
     const auto profile=ratkin_retry_profile(original);
-    return select_ratkin_route(profile, "", settings, routes, board);
+    return ratkin_tool_route(profile,"",settings,routes,board);
 }
 
 Json Application::Impl::ratkin_replacement_route(const RunExecutionContext& ctx, const Json& original,
@@ -321,7 +345,7 @@ Json Application::Impl::ratkin_replacement_route(const RunExecutionContext& ctx,
     const auto refreshed = options.provider_file.empty() ? work_benchmark.cached() : Json{};
     const auto& board = refreshed.find("scores") ? refreshed : bundled_ratkin_benchmark();
     const auto profile=ratkin_retry_profile(original);
-    auto route = select_ratkin_route(profile, "", settings, routes, board);
+    auto route = ratkin_tool_route(profile,"",settings,routes,board);
     if (denied) route.as_object().erase("skippedEngine");
     route["fallbackFrom"]=failed;
     route["fallbackHistory"]=std::move(history);

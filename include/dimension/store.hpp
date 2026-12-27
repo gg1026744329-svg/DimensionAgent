@@ -365,6 +365,11 @@ public:
     [[nodiscard]] Message append_message_once(std::string_view bot_id, Mode mode,
         std::string_view actor, std::string_view text, std::string_view group_id,
         std::string_view request_key, std::optional<Id> quote_source = {});
+    // A regenerated private reply must still belong to the latest user turn.
+    // A missing delivery receipt is ambiguous (for example after import).
+    [[nodiscard]] std::optional<Message> private_reply_input(std::string_view bot_id, Id reply_id) const;
+    [[nodiscard]] Message replace_private_reply_once(std::string_view bot_id, Id user_id, Id reply_id,
+        std::string_view text, std::string_view request_key);
     // The source is read from this database and must have the exact destination
     // conversation scope. The bounded snapshot is data, never authorization.
     [[nodiscard]] MessageContext capture_quote(std::string_view bot_id, Mode mode,
@@ -389,7 +394,11 @@ public:
     // Only the literal source_actor "user" is accepted. Exact trimmed text is
     // deduplicated within the same bot and scope without changing its state.
     [[nodiscard]] Memory propose_memory(std::string_view bot_id, std::string_view group_id,
-        std::string_view text, std::string_view source_actor);
+        std::string_view text, std::string_view source_actor, bool* inserted = nullptr);
+    // Only an explicit user choice may replace a confirmed fact. Check both
+    // versions and both scopes in the same write transaction.
+    void confirm_replacement(std::string_view bot_id, std::string_view group_id,
+        Id candidate_id, std::int64_t candidate_revision, Id old_id, std::int64_t old_revision);
     [[nodiscard]] Memory propose_episode(std::string_view bot_id, std::string_view group_id,
         std::string_view text, std::int64_t event_time_ms, std::string_view source_ref,
         std::string_view participants, std::string_view user_choice, std::string_view outcome);
@@ -414,11 +423,18 @@ public:
     [[nodiscard]] std::vector<Memory> list_memories(std::string_view bot_id,
         std::optional<std::string_view> group_id = {}, bool include_candidates = true,
         std::size_t limit = 100, std::optional<Id> before = {}) const;
+    // Bounded lookups for concise, typed chat facts across editor pages.
+    // Never pull large free-form memories into the classifier.
+    [[nodiscard]] std::vector<Memory> concise_facts(std::string_view bot_id, std::string_view group_id) const;
     // Only ordinary Confirmed/Candidate records in one exact scope. Rejected
     // rows and reserved relation notes do not consume a visible page slot.
     [[nodiscard]] std::vector<Memory> visible_memories(std::string_view bot_id,
         std::string_view group_id = "", std::size_t limit = 100,
-        std::optional<Id> before = {}) const;
+        std::optional<Id> before = {}, std::string_view search = {},
+        std::optional<MemoryState> filter = {}) const;
+    // A recovered item must be reviewed again. This operation never confirms it.
+    [[nodiscard]] Memory restore_memory_fact(std::string_view bot_id, std::string_view group_id,
+        Id memory_id, std::int64_t expected_revision);
     [[nodiscard]] Memory review_memory(Id memory_id, std::int64_t expected_revision,
         MemoryState state);
     // A text change returns the memory to Candidate for explicit review.
@@ -493,6 +509,9 @@ public:
         const std::function<void()>& on_create_failure = {});
 
 private:
+    [[nodiscard]] Message append_once(std::string_view bot_id, Mode mode,
+        std::string_view actor, std::string_view text, std::string_view group_id,
+        std::string_view request_key, std::optional<Id> quote_source, Id replace_user, Id replace_reply);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

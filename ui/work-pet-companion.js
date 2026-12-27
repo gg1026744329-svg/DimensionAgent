@@ -992,6 +992,8 @@ function normalizeDisplayMessages(rawList) {
         modelFallback: msg.modelFallback === true,
         thinkingEffort: typeof msg.thinkingEffort === 'string' ? msg.thinkingEffort : '',
         checkRefs: msg.checkRefs,
+        lookups: Array.isArray(msg.lookups) ? msg.lookups : [],
+        webSources: Array.isArray(msg.webSources) ? msg.webSources : [],
         memberFileRefs: msg.memberFileRefs,
         observedRun: msg.observedRun,
         text,
@@ -1008,6 +1010,7 @@ function normalizeDisplayMessages(rawList) {
 
 export function createWorkPetCompanion({
   hostEl,
+  partners,
   getRunId,
   getBots,
   getActiveBotId,
@@ -1220,7 +1223,9 @@ export function createWorkPetCompanion({
     return explicitRunId;
   }
 
+  const shared = rid => partners?.get(ensureSelectedBotId(),rid);
   function cacheKeyFor(runId) {
+    if (partners) return shared(runId).key;
     // Existing tasks share their transcript when the advisor changes. Before a
     // task exists, the owning Work composer is the only stable conversation ID.
     return runId || JSON.stringify(['new',getComposerScope?.() || '',getWorkBot?.() || getActiveBotId?.() || '']);
@@ -1228,16 +1233,26 @@ export function createWorkPetCompanion({
 
   function isCurrentRunBusy() {
     const rid = resolveRunId();
-    return pendingQuestions.has(cacheKeyFor(rid));
+    const ch=shared(rid);
+    return !!(ch?.sending || ch?.busy || ch?.otherBusy || pendingQuestions.has(cacheKeyFor(rid)));
   }
 
   function getCachedMessages(runId, key = cacheKeyFor(runId)) {
+    if(partners) {
+      const ch=shared(runId);
+      return [...ch.rows,...(ch.pending?[ch.pending]:[]),...(ch.error?[{id:'err-msg-partner',role:'assistant',text:ch.error}]:[])];
+    }
     const entry = runCache.get(key);
     return Array.isArray(entry?.messages) ? entry.messages : [];
   }
 
   function setCachedMessages(runId, messages, botId = '', key = cacheKeyFor(runId)) {
     if (removedRuns.has(runId)) return;
+    if(partners) {
+      const ch=partners.get(botId||ensureSelectedBotId(),runId);
+      ch.error=messages.at(-1)?.text||'';
+      return;
+    }
     const prev = runCache.get(key) || {};
     runCache.set(key, {
       botId: botId || prev.botId || selectedBotId || '',
@@ -1359,7 +1374,15 @@ export function createWorkPetCompanion({
   const inputEl = document.createElement('textarea');
   inputEl.className = 'wpet-input';
   inputEl.rows = 1;
-  inputEl.placeholder = '聊聊想法，点消息右侧箭头生成提示词…';
+  const fullHint = '聊聊想法，点消息右侧箭头生成提示词…';
+  inputEl.placeholder = fullHint;
+  function setInputHint(short) {
+    const hint = short ? '聊聊想法…' : fullHint;
+    const translated = window.DimI18n?.t?.(hint) || hint;
+    if (inputEl.placeholder === translated) return;
+    inputEl.placeholder = translated;
+    autoResizeInput();
+  }
   inputEl.autocomplete = 'off';
   inputEl.setAttribute('aria-label', '向桌宠提问或讨论提示词');
 
@@ -1379,7 +1402,13 @@ export function createWorkPetCompanion({
   inputBarEl.append(inputEl, sendBtn);
   const dockChatHeader = document.createElement('header');
   dockChatHeader.className = 'wpet-dock-chat-head';
-  dockChatHeader.textContent = '顾问旁聊';
+  dockChatHeader.textContent = partners?'伙伴':'顾问旁聊';
+  if(partners) {
+    const expand=document.createElement('button');
+    expand.type='button'; expand.className='wpet-partner-expand';expand.textContent='展开对话';
+    expand.onclick=()=>partners.enter({botId:ensureSelectedBotId(),runId:resolveRunId()});
+    dockChatHeader.append(expand);
+  }
   const taskState = document.createElement('small');
   taskState.className = 'wpet-task-state';
   taskState.setAttribute('role','status');
@@ -1400,8 +1429,9 @@ export function createWorkPetCompanion({
       taskObserver.observe(transcript,{childList:true});
       const root = transcript.querySelector('.work-run[data-run-id="' + CSS.escape(rid) + '"]');
       if (root) {
-        taskObserver.observe(root,{attributes:true,attributeFilter:['data-status','data-connected']});
-        label = statusLabels.get(root.dataset.status);
+        taskObserver.observe(root,{attributes:true,attributeFilter:['data-status','data-connected','data-needs-verification']});
+        label = root.dataset.status === 'failed' && root.dataset.needsVerification === '1'
+          ? '尚未核验' : statusLabels.get(root.dataset.status);
         if (label && root.dataset.connected === '0' &&
             !['completed','partial','cancelled','failed','interrupted'].includes(root.dataset.status)) label = '正在重连';
       }
@@ -1415,7 +1445,7 @@ export function createWorkPetCompanion({
   dismissChat.textContent = '×';
   dismissChat.setAttribute('aria-label', '收起顾问旁聊');
   dismissChat.onclick = () => { close(); petBtn.focus({ preventScroll: true }); };
-  dockChatHeader.append(dismissChat);
+  dockChatHeader.prepend(dismissChat);
   popoverEl.append(dockChatHeader, messagesEl, inputBarEl);
   hostEl.append(perchEl, popoverEl);
 
@@ -1849,7 +1879,11 @@ export function createWorkPetCompanion({
     const hadFocus = document.activeElement === petBtn;
     if (advisorSlot) layoutObserver?.unobserve(advisorSlot);
     advisorSlot = slot;
-    if (advisorSlot) { reserveThreadSpace(); layoutObserver?.observe(advisorSlot); }
+    if (advisorSlot) {
+      popoverEl.classList.remove('is-low','is-floating-tight','is-below-pet');
+      setInputHint(advisorSlot.closest('#workDock')?.clientWidth < 350);
+      layoutObserver?.observe(advisorSlot);
+    }
     perchEl.classList.toggle('has-hive-advisor', Boolean(slot));
     petBtn.classList.toggle('is-hive-docked', Boolean(slot));
     (slot || perchEl).prepend(petBtn);
@@ -1870,130 +1904,61 @@ export function createWorkPetCompanion({
     advisorTransfer = { layers, timer: window.setTimeout(clearAdvisorTransfer, 760) };
   }
 
-  const thread = hostEl.closest('.main-shell')?.querySelector('#transcript');
-  let splitKey = '', followThreadEnd = false;
-  function reserveThreadSpace(left=0, right=0, above=0) {
-    if (!thread) return;
-    const key = left || right || above ? [left,right,above].join(',') : '';
-    if (!key) perchEl.classList.remove('is-beside-advisor');
-    if (key === splitKey) return;
-    const atEnd = (splitKey && followThreadEnd) || thread.scrollHeight-thread.clientHeight-thread.scrollTop < 6;
-    followThreadEnd = Boolean(key && atEnd);
-    const before = thread.getBoundingClientRect();
-    const anchor = !atEnd && Array.from(thread.querySelectorAll('.work-run > *, .work-inline-error')).find(
-      row => row.getBoundingClientRect().bottom > before.top && row.getBoundingClientRect().top < before.bottom);
-    const offset = anchor && anchor.getBoundingClientRect().top-before.top;
-    splitKey = key;
-    thread.classList.toggle('with-pet-chat',!!key);
-    popoverEl.classList.toggle('is-thread-companion',!!key);
-    for (const [name,value] of Object.entries({left,right,above})) {
-      if (key) thread.style.setProperty('--pet-space-'+name,value+'px');
-      else thread.style.removeProperty('--pet-space-'+name);
-    }
-    if (atEnd) thread.scrollTop=thread.scrollHeight;
-    else if (anchor) thread.scrollTop+=anchor.getBoundingClientRect().top-thread.getBoundingClientRect().top-offset;
-  }
-
-  function fitBesideThread(bounds,petRect) {
-    if (!thread || !thread.querySelector('.work-run')) return false;
-    const stage=thread.parentElement.getBoundingClientRect();
-    const top=Math.ceil(Math.max(bounds.top,stage.top+70));
-    const bottom=Math.floor(hostEl.closest('#composer').getBoundingClientRect().top);
-    const height=bottom-top;
-    const rail=document.querySelector('#workspace.has-work-dock:not(.work-dock-stacked) #workDock .wb-bookmarks')?.getBoundingClientRect();
-    const right=rail?.width ? Math.min(bounds.right,rail.left-8) : bounds.right;
-    const width=Math.floor(right-bounds.left);
-    if (height<106 || width<220) return false;
-    const short=height<222;
-    const stacked=width<610 && !short;
-    const petRoom=stacked && width>=340 ? 84 : short && width>=590 ? 88 : 0;
-    const usable=width-petRoom;
-    const panelWidth=stacked ? Math.min(usable,480) :
-      Math.min(408,Math.max(short ? Math.min(250,Math.floor(usable*.5)) : 288,Math.round(usable*.39)));
-    const x=Math.round(Math.min(right-petRoom-panelWidth,stage.right+12));
-    const panelHeight=stacked ? Math.min(284,Math.floor(height*.46)) :
-      Math.min(680,short ? height : height-94);
-    const end=x-12;
-    // Reuse empty gutters before narrowing the transcript. Never move the composer.
-    const start=Math.max(bounds.left,end-900);
-    reserveThreadSpace(stacked?0:Math.ceil(start-stage.left),stacked?0:Math.ceil(stage.right-end),stacked?panelHeight+12:0);
-    // Park the sprite beside the compact panel without changing the saved drag location.
-    perchEl.classList.toggle('is-beside-advisor',Boolean(petRoom));
-    if (petRoom) {
-      perchEl.style.setProperty('--pet-panel-x',Math.round(right-74)+'px');
-      perchEl.style.setProperty('--pet-panel-y',Math.round(top+panelHeight-84)+'px');
-    }
-    popoverEl.classList.remove('is-below-pet');
-    popoverEl.style.setProperty('--wpet-safe-max-w',panelWidth+'px');
-    popoverEl.style.setProperty('--wpet-safe-max-h',panelHeight+'px');
-    popoverEl.style.left=x+'px';
-    popoverEl.style.right='auto';
-    popoverEl.style.top=(stacked?top:Math.max(top,bottom-(short?0:94)-panelHeight))+'px';
-    popoverEl.style.bottom='auto';
-    popoverEl.style.setProperty('--wpet-arrow-left',clampNumber(petRect.left+petRect.width/2-x,20,panelWidth-20)+'px');
-    return true;
-  }
-
+  // A consultation floats over the conversation. Never reserve a column,
+  // move the transcript's scroll anchor or take over the active dock tab.
   function updateArrowPosition() {
     if (destroyed || !popoverOpen || popoverEl.hidden || advisorSlot) return;
-    const vw = window.innerWidth || 1280;
-    const vh = window.innerHeight || 720;
-    const petRect = petBtn.getBoundingClientRect();
-    if (!petRect.width) return;
-
-    const hostRect = hostEl.getBoundingClientRect();
+    const pet = petBtn.getBoundingClientRect();
+    if (!pet.width) return;
+    const host = hostEl.getBoundingClientRect();
     const bounds = getSafeWorkspaceBounds(0, 0);
-    if (fitBesideThread(bounds,petRect)) return;
-    reserveThreadSpace();
-    const dockRect = advisorSlot?.closest('#workDock')?.getBoundingClientRect();
-    const constrainToDock = dockRect && dockRect.width >= 200;
-    const safeLeft = constrainToDock ? Math.max(8, dockRect.left + 10) : bounds.left;
-    const safeRight = constrainToDock ? Math.min(vw - 8, dockRect.right - 10) : bounds.right;
-    const safeTop = constrainToDock ? Math.max(8, dockRect.top + 10) : bounds.top;
-    const safeBottom = constrainToDock ? Math.min(vh - 8, dockRect.bottom - 10) : bounds.bottom;
-
-    // 推算展开完整全身后的真实视觉包络，避免展开动画中途跳动
-    const petCenterX = petRect.left + petRect.width / 2;
-    let petVisualTop = petRect.top;
-    let petVisualBottom = petRect.bottom;
-    if (!advisorSlot && dockState.mode === 'edge' && hostRect.width > 0) {
-      petVisualBottom = hostRect.top + 1;
-      petVisualTop = petVisualBottom - PET_FULL_H;
-    } else {
-      petVisualTop = clampNumber(petRect.top, safeTop, safeBottom);
-      petVisualBottom = clampNumber(petRect.bottom, safeTop, safeBottom);
+    const rail = document.querySelector('#workspace.has-work-dock:not(.work-dock-compact) .wb-bookmarks')?.getBoundingClientRect();
+    const left = bounds.left;
+    const right = rail?.width ? Math.min(bounds.right, rail.left - 4) : bounds.right;
+    const top = Math.max(bounds.top, 41);
+    const bottom = bounds.bottom;
+    const width = Math.max(1, Math.floor(right - left));
+    const mid = pet.left + pet.width / 2;
+    const atEdge = dockState.mode === 'edge' && host.width > 0;
+    const petBottom = atEdge ? host.top + 1 : pet.bottom;
+    const petTop = atEdge ? petBottom - PET_FULL_H : pet.top;
+    const above = Math.floor(petTop - top - 12);
+    const below = Math.floor(bottom - petBottom - 12);
+    const under = above < 260 && below > above;
+    // On a very short display the original above-sprite gap can be less
+    // than one line. Float beside the sprite, keeping a usable input and
+    // close button even if part of the underlying message is covered.
+    const tight = Math.max(above, below) < 182;
+    let xMin = left, xMax = right;
+    const composer = hostEl.closest('#composer')?.getBoundingClientRect();
+    let yMax = bottom;
+    if (tight) {
+      const beside = mid - 46 - left;
+      const other = right - mid - 46;
+      if (Math.max(beside,other) >= 228) {
+        if (beside >= other) xMax=mid-46;
+        else xMin=mid+46;
+      }
+      if (composer && composer.top-top >= 142) yMax = Math.min(yMax,composer.top-4);
     }
-
-    const gap = 14;
-    const spaceAbove = Math.floor(petVisualTop - gap - safeTop);
-    const spaceBelow = Math.floor(safeBottom - (petVisualBottom + gap));
-    const placeBelow = spaceAbove < 270 && spaceBelow > spaceAbove;
-
-    const availW = Math.max(1, Math.floor(safeRight - safeLeft));
-    const availH = Math.max(1, placeBelow ? spaceBelow : spaceAbove);
-    popoverEl.style.setProperty('--wpet-safe-max-w', `${availW}px`);
-    popoverEl.style.setProperty('--wpet-safe-max-h', `${availH}px`);
-    popoverEl.classList.toggle('is-below-pet', placeBelow);
-
-    const popWidth = Math.min(408, availW, popoverEl.offsetWidth || 408);
-    const shellMidX = (safeLeft + safeRight) / 2;
-    const idealLeft = petCenterX >= shellMidX
-      ? (petCenterX - popWidth + 48)
-      : (petCenterX - 48);
-    const popLeft = clampNumber(idealLeft, safeLeft, Math.max(safeLeft, safeRight - popWidth));
-
-    popoverEl.style.left = `${Math.round(popLeft)}px`;
+    const maxWidth = Math.max(1,Math.min(408,width,Math.floor(xMax-xMin)));
+    const maxHeight = Math.max(1, Math.floor(tight ? yMax-top : under ? below : above));
+    setInputHint(maxWidth < 326 || maxHeight < 238);
+    popoverEl.classList.toggle('is-low', maxHeight < 285 || maxWidth < 270);
+    popoverEl.classList.toggle('is-floating-tight', tight);
+    popoverEl.classList.toggle('is-below-pet', !tight && under);
+    popoverEl.style.setProperty('--wpet-safe-max-w', maxWidth+'px');
+    popoverEl.style.setProperty('--wpet-safe-max-h', maxHeight+'px');
+    const actualWidth = Math.min(maxWidth, popoverEl.offsetWidth || maxWidth);
+    const ideal = mid >= (left+right)/2 ? mid-actualWidth+48 : mid-48;
+    const x = clampNumber(ideal,xMin,Math.max(xMin,xMax-actualWidth));
+    const actualHeight = Math.min(maxHeight,popoverEl.offsetHeight || maxHeight);
+    const y = tight ? yMax-actualHeight : under ? petBottom+12 : petTop-12-actualHeight;
+    popoverEl.style.left = Math.round(x)+'px';
     popoverEl.style.right = 'auto';
-    if (placeBelow) {
-      popoverEl.style.top = `${Math.round(petVisualBottom + gap)}px`;
-      popoverEl.style.bottom = 'auto';
-    } else {
-      popoverEl.style.bottom = `${Math.round(vh - (petVisualTop - gap))}px`;
-      popoverEl.style.top = 'auto';
-    }
-
-    const arrowLeft = clampNumber(petCenterX - popLeft, 20, Math.max(20, popWidth - 20));
-    popoverEl.style.setProperty('--wpet-arrow-left', `${Math.round(arrowLeft)}px`);
+    popoverEl.style.top = Math.round(clampNumber(y,top,Math.max(top,bottom-actualHeight)))+'px';
+    popoverEl.style.bottom = 'auto';
+    popoverEl.style.setProperty('--wpet-arrow-left',clampNumber(mid-x,18,Math.max(18,actualWidth-18))+'px');
   }
 
   function scheduleArrowUpdate() {
@@ -2008,7 +1973,8 @@ export function createWorkPetCompanion({
   function syncInputControls() {
     const isBusy = isCurrentRunBusy();
     const hasText = inputEl.value.trim().length > 0;
-    sendBtn.disabled = isBusy || !hasText;
+    const awaitingRole=partners && resolveRunId() && historyReads.has(resolveRunId()) && !advisorChoices.has(resolveRunId());
+    sendBtn.disabled = !!(isBusy || awaitingRole || !hasText);
   }
 
   function autoResizeInput() {
@@ -2019,7 +1985,24 @@ export function createWorkPetCompanion({
 
   function selectNote(runId) {
     const owner = String(getWorkBot?.() || '');
-    const next = JSON.stringify([owner, runId || cacheKeyFor(runId)]);
+    const ch=shared(runId);
+    const next=ch?.key || JSON.stringify([owner, runId || cacheKeyFor(runId)]);
+    if(ch) {
+      if(noteScope===next)return;
+      noteScope=next;
+      noteRun=runId;
+      inputEl.value=ch.draft;
+      autoResizeInput();syncInputControls();
+      // Only the original advisor owns the pre-existing task draft slot.
+      const ctx=runId && owner===ch.botId ? {mode:'work',botId:owner,runId,channel:'advisor'} : null;
+      void advisorDrafts.activate(ctx,{apply:text=>{
+        if(noteScope!==next || ch.sending || ch.draft || !text)return;
+        ch.draft=text;
+        inputEl.value=text;
+        autoResizeInput();syncInputControls();
+      }});
+      return;
+    }
     if (noteScope === next) return;
     if (noteScope && !noteRun) {
       if (inputEl.value) newThreadNotes.set(noteScope,inputEl.value);
@@ -2160,6 +2143,10 @@ export function createWorkPetCompanion({
     knownBotEntries = resolveBotEntries(botsOverride);
     const activeId = ensureSelectedBotId();
     const botObj = findBotObject(activeId);
+    if(partners && popoverOpen && noteScope!==cacheKeyFor(resolveRunId())){
+      selectNote(resolveRunId());renderMessages({scrollToBottom:true});
+      void partners.load(shared(resolveRunId()));
+    }
 
     applyPetVisual(botObj, { animateSwap: false });
     syncPetStates();
@@ -2185,6 +2172,10 @@ export function createWorkPetCompanion({
     syncPetStates();
     review.select();
 
+    if(changed && partners) {
+      selectNote(resolveRunId());
+      if(popoverOpen){renderMessages({scrollToBottom:true});void partners.load(shared(resolveRunId()));}
+    }
     if (notify) {
       notifyBotChange(cleanId);
       lastSeenActiveBotId = String(getActiveBotId?.() || '').trim();
@@ -2640,7 +2631,7 @@ export function createWorkPetCompanion({
     syncTaskState();
     const rawList = getCachedMessages(rid);
     const list = normalizeDisplayMessages(rawList);
-    const isBusy = pendingQuestions.has(key);
+    const isBusy = isCurrentRunBusy();
 
     const hasValidAssistant = list.some(
       m => m.role === 'assistant' && !isTransientErrorMessage(m) && Boolean(serializeDisplayMessageForPrompt(m))
@@ -2748,6 +2739,15 @@ export function createWorkPetCompanion({
         }
       }
 
+      if(partners && (msg.lookups?.length || msg.webSources?.some(s=>s.url))) {
+        const links=document.createElement('div'),expand=document.createElement('button');
+        links.className='wpet-check-links';
+        expand.type='button';
+        expand.textContent=msg.lookups?.some(r=>r.kind==='shopping')?'查看商品和购买入口':'查看来源';
+        const owner=msg.botId||ensureSelectedBotId();
+        expand.onclick=()=>partners.enter({botId:owner,runId:rid||'',messageId:msg.id});
+        links.append(expand);group.append(links);
+      }
       const refs = msg.checkRefs;
       if (rid && onCheckReceipt && refs?.runId === rid && Array.isArray(refs.checks) &&
           /测试|用例|复测|重测|复核|回归|修好|同一命令|相同命令|没真正测|retest|验证|验收|检查|跳过|回执|实时输出|静默|输入输出|空输入|断言|\b(?:assertions?|tests?|pytest|unittest|stdio|seq)\b/i.test(list[idx-1]?.text || '')) {
@@ -2854,8 +2854,8 @@ export function createWorkPetCompanion({
         button.className='wpet-intervene-pill wpet-recheck-files';
         button.disabled=!!state;
         button.textContent=state==='pending'?'正在核对…':state==='inserted'?'已填入输入框':
-          state==='parked'?'已放入草稿区':'拟重验指令';
-        button.title='重新核对交接文件，只生成草稿，不发送';
+          state==='parked'?'已放入草稿区':'起草复查要求';
+        button.title='核对交接文件，准备一份由你确认发送的复查草稿';
         button.onclick=event=>{
           event.stopPropagation();
           if (!button.isConnected || rid!==resolveRunId() || button.disabled) return;
@@ -3017,11 +3017,12 @@ export function createWorkPetCompanion({
     const rid = String(targetRunId || '').trim();
     if (destroyed || removedRuns.has(rid)) return;
     if (!rid) {
+      if(partners){selectNote('');await partners.load(shared(''),true);}
       renderMessages({ scrollToBottom: !silent });
       return;
     }
 
-    const seq = ++fetchSeq, cacheAtRead = runCache.get(rid), choiceAtRead = choiceVersion;
+    const seq = ++fetchSeq, cacheAtRead = partners ? shared(rid).rows : runCache.get(rid), choiceAtRead = choiceVersion;
     const savingAtRead = advisorWrites.get(rid);
     let read = historyReads.get(rid);
     if (!read || read.cache !== cacheAtRead || read.choice !== choiceAtRead || read.saving !== savingAtRead) {
@@ -3030,6 +3031,7 @@ export function createWorkPetCompanion({
       const promise = requestJson(`/api/dimension/work/runs/${encodeURIComponent(rid)}/side-chat`, { signal: controller.signal });
       read = { controller, promise, cache: cacheAtRead, choice: choiceAtRead, saving: savingAtRead };
       historyReads.set(rid, read);
+      if(partners && popoverOpen)syncInputControls();
     }
     try {
       const data = await read.promise;
@@ -3046,6 +3048,16 @@ export function createWorkPetCompanion({
         }
       }
 
+      if(partners) {
+        selectNote(rid);
+        if(popoverOpen) {
+          renderMessages({scrollToBottom:!silent});
+          // The advisor GET has settled. The role-scoped transcript owns its
+          // own in-flight request and must not keep that older GET alive.
+          void partners.load(shared(rid),true);
+        }
+        return;
+      }
       if (pendingQuestions.has(rid) || runCache.get(rid) !== cacheAtRead) return;
       setCachedMessages(rid,Array.isArray(data?.messages) ? data.messages : [],backendBotId);
       if (popoverOpen && resolveRunId() === rid) {
@@ -3059,6 +3071,7 @@ export function createWorkPetCompanion({
       }
     } finally {
       if (historyReads.get(rid) === read) historyReads.delete(rid);
+      if(!destroyed && partners && popoverOpen)syncInputControls();
     }
   }
 
@@ -3071,7 +3084,41 @@ export function createWorkPetCompanion({
 
     const rid = resolveRunId();
     const key = cacheKeyFor(rid);
-    if (pendingQuestions.has(key)) return;
+    if (isCurrentRunBusy()) return;
+    if(partners && rid && historyReads.has(rid) && !advisorChoices.has(rid))return;
+    if (partners) {
+      const ch=shared(rid);
+      if(!fromOverride && partners.routeRequest?.(ch.botId,cleanText))return;
+      const options={mode:'chat',requirements:review.requirements(),adaptModel:review.adapted(),workBotId:getWorkBot?.()};
+      const noteText=inputEl.value;
+      const receipt=!fromOverride && rid && ch.botId===options.workBotId ?
+        advisorDrafts.beginAdvisorSend({mode:'work',botId:options.workBotId,runId:rid,channel:'advisor'},inputEl.value):null;
+      if(!fromOverride){ch.draft=inputEl.value;inputEl.value='';autoResizeInput();}
+      pendingQuestions.add(key);
+      applyMood('ponder',{iconOverride:'ellipsis',showBadge:true,persistentBadge:true});
+      syncInputControls();
+      try {
+        if(receipt) {
+          let timeout;
+          try{await Promise.race([receipt.ready,new Promise(resolve=>{timeout=setTimeout(resolve,1500);})]);}
+          finally{clearTimeout(timeout);}
+        }
+        if(ch.dead || destroyed)return;
+        const ok=await partners.send(ch,cleanText,options,{preserveDraft:fromOverride,original:noteText});
+        if(ok && receipt)void receipt.acknowledge();
+        if(destroyed || ch.dead || shared(resolveRunId())!==ch)return;
+        if(!ok && !inputEl.value){inputEl.value=ch.draft;autoResizeInput();}
+        const reaction=ok?pickRandom(REPLY_MOODS):{mood:'shy',icon:'question'};
+        applyMood(reaction.mood,{iconOverride:reaction.icon,showBadge:true,persistentBadge:false});
+        scheduleNextIdleMood();
+      }finally{
+        pendingQuestions.delete(key);
+        if(!destroyed && !ch.dead && shared(resolveRunId())===ch){
+          renderMessages({scrollToBottom:true});syncInputControls();
+        }
+      }
+      return;
+    }
 
     const note = fromOverride ? null : {scope:noteScope, owner:getWorkBot?.(), text:inputEl.value};
     if (note) {
@@ -3220,6 +3267,7 @@ export function createWorkPetCompanion({
     }
 
     const prevBotId = selectedBotId;
+    if (!targetBotId && partners)targetBotId=advisorChoices.get(targetRunId||resolveRunId())||'';
     if (targetBotId) {
       selectedBotId = targetBotId;
       if (targetBotId !== prevBotId) {
@@ -3264,7 +3312,7 @@ export function createWorkPetCompanion({
 
     const rid = resolveRunId();
     renderMessages({ scrollToBottom: true });
-    if (rid) {
+    if (rid || partners) {
       void loadHistory(rid, { silent: wasOpen && getCachedMessages(rid).length > 0 });
     }
 
@@ -3283,7 +3331,6 @@ export function createWorkPetCompanion({
       cancelAnimationFrame(openRaf);
       openRaf = 0;
     }
-    reserveThreadSpace();
     popoverEl.classList.remove('is-open');
     popoverEl.hidden = true;
     syncPetStates();
@@ -3318,6 +3365,10 @@ export function createWorkPetCompanion({
     const prev = explicitRunId;
     const changed = clean !== prev;
     explicitRunId = clean;
+    if(changed && clean && partners && advisorChoices.has(clean)){
+      const saved=advisorChoices.get(clean);
+      if(saved!==selectedBotId)setBotId(saved,{persist:false,notify:true});
+    }
     selectNote(clean);
     review.select();
     void recoverInbox();
@@ -3327,7 +3378,7 @@ export function createWorkPetCompanion({
     }
     if (popoverOpen) {
       renderMessages({ scrollToBottom: true });
-      if (clean) {
+      if (clean || partners) {
         void loadHistory(clean);
       }
     } else {
@@ -3564,6 +3615,7 @@ export function createWorkPetCompanion({
 
   const onInputChange = () => {
     pendingNotes.delete(cacheKeyFor(resolveRunId()));
+    if(partners)shared(resolveRunId()).draft=inputEl.value;
     advisorDrafts.capture(inputEl.value);
     autoResizeInput();
     syncInputControls();
@@ -3604,7 +3656,6 @@ export function createWorkPetCompanion({
   const onDocumentPointerDown = event => {
     if (destroyed || !popoverOpen || advisorSlot) return;
     if (event.target?.closest?.('.draft-comparison')) return;
-    if (splitKey && thread.contains(event.target)) return;
     if (event.target?.closest?.('#workPlusBtn, [data-wplus="ratkin"], [data-shell-tab="subagents"], [data-pet-transfer], .wb-hive-skin-dot, #chatHeaderSwitchBtn, #identityPill, #workPersonaMenu')) return;
     const path = typeof event.composedPath === 'function' ? event.composedPath() : null;
     if (path) {
@@ -3627,8 +3678,6 @@ export function createWorkPetCompanion({
   };
 
   const onAdvisorScroll = event => {
-    if (splitKey && event.target===thread)
-      followThreadEnd=thread.scrollHeight-thread.clientHeight-thread.scrollTop<6;
     if (popoverOpen && advisorSlot && event.target?.contains?.(advisorSlot)) scheduleArrowUpdate();
   };
 
@@ -3669,7 +3718,6 @@ export function createWorkPetCompanion({
         if (popoverOpen) scheduleArrowUpdate();
       });
       layoutObserver.observe(hostEl);
-      if (thread) layoutObserver.observe(thread);
       const shellEl = hostEl.closest?.('.main-shell');
       if (shellEl && shellEl !== hostEl) {
         layoutObserver.observe(shellEl);
@@ -3685,7 +3733,6 @@ export function createWorkPetCompanion({
 
   function destroy() {
     if (destroyed) return;
-    reserveThreadSpace();
     destroyed = true;
     popoverOpen = false;
     taskObserver.disconnect();
@@ -3743,6 +3790,16 @@ export function createWorkPetCompanion({
     renderPets,
     setBotId,
     getSelectedBotId,
+    refreshPartner(ch) {
+      if(destroyed || !partners || ch!==shared(resolveRunId()))return;
+      selectNote(ch.runId);
+      if(!popoverOpen && !ch.busy && !ch.sending && !ch.loading && ch.ready){
+        inputEl.value=ch.draft;
+        advisorDrafts.capture(ch.draft);
+      }
+      if(popoverOpen)renderMessages({scrollToBottom:true});
+      syncInputControls();
+    },
     // Keep a display-only request behind the last explicit advisor selection.
     whenAdvisorSaved: async id => {
       while (advisorWrites.has(id)) await advisorWrites.get(id);

@@ -140,6 +140,21 @@ function messagesFixture(body, scenario, count, res) {
   assert.equal(body.stream,true);
   assert.equal(body.max_tokens,4096);
   assert.deepEqual(body.thinking,{type:'enabled'});
+  if(scenario==='messages-catalog'){
+    assert.equal(body.model,'deepseek-flash');
+    assert.deepEqual(body.tools.map(t=>t.name),[1,9].includes(count)?
+      ['search','work_more_tools']:['search','update_plan','work_more_tools']);
+    const refs=body.messages.flatMap(m=>m.content).filter(b=>b.type==='tool_result')
+      .flatMap(b=>b.content.filter(c=>c.type==='tool_reference').map(c=>[b.tool_use_id,c.tool_name]));
+    const loaded=count===2||count===10;
+    assert.deepEqual(refs,loaded?[['catalog-id','update_plan']]:[]);
+    assert.deepEqual(body.tools.filter(t=>t.defer_loading).map(t=>t.name),loaded?['update_plan']:[]);
+    if(count===3)assert(!JSON.stringify(body.messages).includes('mock-signed'));
+    const content=count===1?[{type:'thinking',thinking:'fixture',signature:'mock-signed'},
+      {type:'tool_use',id:'catalog-id',name:'work_more_tools',input:{names:['update_plan']}}]:[{type:'text',text:'done'}];
+    res.writeHead(200,{'Content-Type':'application/json'});
+    return res.end(JSON.stringify({type:'message',role:'assistant',content,usage:{input_tokens:60,output_tokens:17},stop_reason:count===1?'tool_use':'end_turn'}));
+  }
   assert.deepEqual(body.tools.map(t=>[t.name,t.input_schema.type]),[['search','object']]);
   const [user,first,result,update,assistant,tools]=body.messages;
   assert.equal(user.content[0].text,'你好');
@@ -162,6 +177,15 @@ function messagesFixture(body, scenario, count, res) {
   assert.equal(body.model,'deepseek-flash');
   assert.equal(body.system,'Test fixture only');
   assert.equal(body.output_config.effort,'max');
+  if(scenario==='messages-retry-replay'){
+    assert.deepEqual(body.messages.map(m=>m.role),['user','assistant','user','assistant','user','assistant','user']);
+    assert.equal(update.content[0].text,'earlier plain reply');
+    assert.match(assistant.content[0].text,/Runtime continuation/);
+    assert.deepEqual(tools.content.map(b=>b.type),['thinking','tool_use']);
+    assert.equal(tools.content[1].id,'second-check');
+    assert.equal(body.messages.at(-1).content[0].tool_use_id,'second-check');
+    return done();
+  }
   if(scenario==='messages-repair'){
     assert.equal(update.role,'assistant');
     assert.equal(update.content[0].text,'original response');
@@ -481,6 +505,46 @@ const server = http.createServer(async (req, res) => {
         sseHeaders(res);
         res.end(data(delta({ content: 'ok' }, 'stop')));
         return;
+      case 'chat-repeated-tools':
+      case 'chat-one-no-index':
+      case 'chat-ambiguous-index':
+      case 'chat-repeated-id-conflict': {
+        sseHeaders(res);
+        const one=scenario==='chat-one-no-index';
+        const chunk=(index,id,args,name='search')=>({index,id,type:'function',function:{name,arguments:args}});
+        const send=calls=>res.write(data(delta({tool_calls:calls})));
+        send(one?[chunk(undefined,'alpha','{"q":"')]:[chunk(1,'beta','{"q":"'),chunk(0,'alpha','{"q":"')]);
+        if(scenario==='chat-ambiguous-index')send([{function:{arguments:'ambiguous'}}]);
+        if(scenario==='chat-repeated-id-conflict')send([chunk(0,'alpha','conflict','other')]);
+        for(let i=0;i<60;i++)send(one?[chunk(undefined,'alpha','猫')]:[chunk(0,'alpha','猫'),chunk(1,'beta','b')]);
+        send(one?[{function:{arguments:'"}'}}]:[chunk(1,'beta','"}'),chunk(0,'alpha','"}')]);
+        res.end(data(delta({},'tool_calls'))+'data: [DONE]\n\n');
+        return;
+      }
+      case 'chat-usage-footer':
+        sseHeaders(res);
+        res.end(data(delta({content:'complete'},'stop'))+
+          data({usage:{prompt_tokens:1200,prompt_cache_hit_tokens:1152,completion_tokens:17}})+'data: [DONE]\n\n');
+        return;
+      case 'responses-omitted-tool':
+      case 'responses-swapped-id':
+      case 'responses-swapped-name':
+      case 'responses-swapped-item':
+      case 'responses-swapped-args':
+      case 'responses-unpaired-delta': {
+        sseHeaders(res);
+        const item=responsesReply.output[2],last={...item};
+        if(scenario==='responses-swapped-id')last.call_id='different';
+        if(scenario==='responses-swapped-name')last.name='other';
+        if(scenario==='responses-swapped-item')last.id='different';
+        if(scenario==='responses-swapped-args')last.arguments='{"q":"changed"}';
+        const output=scenario==='responses-omitted-tool'?[]:[last];
+        res.end(data({type:'response.output_item.added',output_index:0,item:{...item,arguments:''}})+
+          data({type:'response.function_call_arguments.delta',output_index:0,
+            item_id:scenario==='responses-unpaired-delta'?'unrelated':item.id,delta:item.arguments})+
+          data({type:'response.completed',response:{status:'completed',output}}));
+        return;
+      }
       case 'responses-sse': {
         sseHeaders(res);
         const events = [
@@ -622,6 +686,15 @@ const server = http.createServer(async (req, res) => {
         sseHeaders(res);
         res.write(': waiting\n\n');
         return;
+      case 'work-continuous-progress': {
+        sseHeaders(res);
+        for (let i = 0; i < 9 && !res.destroyed; ++i) {
+          res.write(data(delta({ content: 'a' })));
+          await pause(55);
+        }
+        if (!res.destroyed) res.end(data(delta({}, 'stop')) + 'data: [DONE]\n\n');
+        return;
+      }
       case 'trickle': {
         sseHeaders(res);
         const timer = setInterval(() => { if (!res.destroyed) res.write(': ping\n\n'); }, 20);

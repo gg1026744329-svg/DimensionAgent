@@ -98,7 +98,7 @@ function recentFirst(groups) {
   return result;
 }
 
-export function arrangeModels(container, {search = false} = {}) {
+export function arrangeModels(container, {search = false, onEdit} = {}) {
   const groups = new Map();
   const candidates = Array.from(container.querySelectorAll('[data-model-choice]'),
     element => ({element, row:metadata.get(element)})).filter(item => item.row?.id);
@@ -159,12 +159,14 @@ export function arrangeModels(container, {search = false} = {}) {
         let level = encoded ? current.tier : (levels.includes(current.effort) ? current.effort : levels[0]);
         if (levels.length > 1) editor.append(effortSlider(levels, level, next => { level = next; }));
         else editor.append('思考等级 · ' + LABELS[LEVELS.indexOf(level)]);
-        editor.append(button('应用', () => {
+        const apply = button('应用', () => {
           const item = encoded ? group.entries.find(entry => entry.tier === level) : current;
           item.apply(encoded ? '' : level);
           editor?.remove();
-        }));
+        });
+        editor.append(apply);
         el.after(editor);
+        onEdit?.(el, editor, apply);
       }, true);
     }
     const toggle = button('', () => {

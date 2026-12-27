@@ -25,7 +25,7 @@ const fixture = await startFixture({models:['deepseek-flash'],chatReply: async (
 let app, socket;
 try {
   app = await startNative({label:'chat-input', output, data:path.join(output,'data'),
-    executable:path.join(release,'native/DImensionagent-native.exe'), ui:path.join(release,'ui')});
+    executable:process.argv[4] || path.join(release,'native/DImensionagent-native.exe'), ui:path.join(release,'ui')});
   const botId = 'input-fixture';
   await app.api('/api/dimension/bots', {id:botId,name:'Input fixture',persona:'Test'});
   await app.api('/api/providers/fixture/save', {name:'fixture',entry:{kind:'openai-chat-compat',baseUrl:fixture.baseUrl,
@@ -63,6 +63,39 @@ try {
   const recent=await app.api('/api/dimension/bots/'+botId+'/history?limit=20');
   assert.equal(recent.messages.filter(m=>m.messageId===replies[0].messageId && m.text===fullReply).length,1);
   console.log('PASS single private bubble preserves paragraphs and code in live events and history');
+  const idle=await submit('APPTEST:casual_voice 楼下的小猫今天学会了拉抽屉。','ordinary-turn');
+  assert.equal(idle.at(-1).role,'user');
+  assert.equal(idle.at(-1).content,'APPTEST:casual_voice 楼下的小猫今天学会了拉抽屉。');
+  assert.equal(idle.at(-2).role,'system');
+  assert(!idle.at(-2).content.includes('抽屉') && !idle.at(-2).content.includes('第一句'));
+  assert(idle.some(m=>m.role==='assistant' && m.content===fullReply));
+  const exact=await submit('逐字照抄“门外是雨——门里是风。”','exact-turn');
+  assert.equal(exact.at(-1).role,'user');
+  assert.equal(exact.at(-1).content,'逐字照抄“门外是雨——门里是风。”');
+  assert(!exact.some(m=>m.role==='system' && m.content===idle.at(-2).content));
+  const tail=await app.api('/api/dimension/bots/'+botId+'/history?limit=30');
+  assert(tail.messages.every(m=>!m.text.includes(idle.at(-2).content)));
+  console.log('PASS chat guidance is request-only, does not copy prior speech or leak into an exact quote');
+  const noReply=[];
+  for(let i=0;i<5;i++){
+    const requestId='note-boundary-'+i,text='纸页编号'+i+'，不用回复。';
+    noReply.push(text);
+    socket.send(JSON.stringify({type:'msg',text,botId,requestId,canAckSilent:true}));
+    await until(()=>frames.some(f=>f.silent&&f.requestId===requestId),'silent note');
+  }
+  const freshText='今天骑车遇到了一路绿灯。';
+  await submit(freshText,'fresh-topic');
+  const followup=await submit('现在可以问我一个问题。','fresh-topic-followup');
+  const boundary=followup.findIndex(m=>m.role==='system'&&m.content.includes('免回复记录到此结束'));
+  assert(boundary>=1 && followup[boundary-1].role==='user');
+  assert(noReply.every(text=>followup[boundary-1].content.includes(text)));
+  assert.equal(followup[boundary+1].content,freshText);
+  assert.equal(followup[boundary+1].role,'user');
+  assert(!followup[boundary].content.includes('纸页') && !followup[boundary].content.includes('绿灯'));
+  const rawHistory=await app.api('/api/dimension/bots/'+botId+'/history?limit=40');
+  assert(noReply.every(text=>rawHistory.messages.filter(m=>m.text===text).length===1));
+  assert(!rawHistory.messages.some(m=>m.text.includes('免回复记录到此结束')));
+  console.log('PASS note runs remain verbatim and separate from the next topic, without a visible marker');
   await app.api('/api/dimension/chat/thinking',{enabled:true},'PUT');
   const off=fixture.records.findLast(r=>r.tag==='singlebubble').body;
   assert.deepEqual(off.thinking,{type:'disabled'});

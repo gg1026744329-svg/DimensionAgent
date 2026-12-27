@@ -151,6 +151,65 @@ int wmain(int argc, wchar_t** argv) {
               grep_res.at("matches").as_array().front().at("path").as_string() == "real_code.js",
               "grep_files skips node_modules and returns exact match");
 
+        // Single-file lookups must not inherit the recursive file limit.
+        {
+            const auto dir=root/"logs";
+            fs::create_directories(dir);
+            const auto bytes=std::string(2100000,'z')+"极长前缀 HIT 终点\r\n\rHIT two\nhit three";
+            atomic_write_file(dir/"build.log",bytes);
+            GrepOptions g{"HIT","logs/build.log"};
+            const auto full=grep_files(root,g);
+            check(full.at("sha256").as_string()==sha256_hex(bytes) &&
+                full.at("lineCount").as_number()==4 && full.at("count").as_number()==2,"search exact snapshot");
+            const auto& first=full.at("matches").as_array().front();
+            check(first.at("text").as_string().find("HIT 终点")!=std::string::npos &&
+                  first.at("offset").as_number()>2099000,"long line preview includes match");
+            check(full.at("matches").as_array().back().at("line").as_number()==3,"CR and CRLF");
+            g.max_matches=2;
+            check(!grep_files(root,g).at("truncated").as_bool(),"exact search limit");
+            g.case_sensitive=false;
+            const auto page=grep_files(root,g);
+            check(page.at("truncated").as_bool() && page.at("nextLine").as_number()==4,"first unreported hit");
+            g.start_line=4;
+            g.expected_sha256=page.at("sha256").as_string();
+            check(grep_files(root,g).at("count").as_number()==1,"version locked search");
+            const auto folder=grep_files(root,{"HIT","logs"});
+            check(!folder.at("complete").as_bool() && folder.at("skippedLarge").as_number()==1,
+                  "directory makes omitted large files explicit");
+            const auto fails=[&](const GrepOptions& opts,std::stop_token token={}){
+                try{grep_files(root,opts,token);return false;}catch(const std::runtime_error&){return true;}
+            };
+            atomic_write_file(dir/"build.log","HIT\n");
+            check(fails(g),"reject stale cursor");
+            GrepOptions rx{"(?i)hit","logs/build.log"};rx.use_regex=true;
+            check(grep_files(root,rx).at("count").as_number()==1,"inline case-insensitive flag");
+            rx.use_regex=false;
+            check(grep_files(root,rx).at("count").as_number()==0,"literal inline flag");
+            rx.use_regex=true;rx.pattern="(?i)";
+            check(fails(rx),"bare inline flag rejected");
+            check(fails({"HIT","logs/absent.log"}),"missing path not a clean zero");
+            check(fails({"HIT","logs/build.log","excluded"}),"filter cannot silently hide a named file");
+            check(fails({"HIT","../outside"}),"search restricted to workspace");
+            atomic_write_file(dir/"bad.log",std::string(20000,'a')+std::string(1,0)+"HIT");
+            check(fails({"HIT","logs/bad.log"}),"detect binary after probe");
+            atomic_write_file(dir/"bad.log",std::string("HIT\xff"));
+            check(fails({"HIT","logs/bad.log"}),"invalid UTF-8 rejected");
+            atomic_write_file(dir/"empty.log","");
+            const auto empty=grep_files(root,{"HIT","logs/empty.log"});
+            check(empty.at("complete").as_bool() && empty.at("count").as_number()==0 &&
+                  empty.at("filesScanned").as_number()==1,"empty file was actually scanned");
+            std::stop_source cancelled;
+            cancelled.request_stop();
+            check(fails({"HIT","logs"},cancelled.get_token()),"cancelled search not an empty search");
+            std::string escaped;
+            for (int i=0;i<200;++i) escaped+="HIT"+std::string(260,'\t')+"\n";
+            atomic_write_file(dir/"many.log",escaped);
+            g=GrepOptions{"HIT","logs/many.log"};g.max_matches=200;
+            const auto bounded=grep_files(root,g);
+            check(bounded.at("truncated").as_bool() && bounded.at("nextLine").as_number()==bounded.at("count").as_number()+1 &&
+                  Json(bounded.dump()).dump().size()<120000,"receipt remains parseable with escaped text");
+        }
+
         // 5. Host command classifier & JobObject execution
         const auto safe_risk = classify_host_command("cmake --version", root, true);
         check(!safe_risk.requires_approval && safe_risk.risk_level == "safe_in_project",

@@ -641,6 +641,11 @@ void HostCommandSession::request_stop() noexcept {
     impl_->worker.request_stop();
     impl_->state.ready.notify_all();
 }
+bool HostCommandSession::finished() const {
+    auto& s=impl_->state;
+    std::lock_guard guard(s.mutex);
+    return s.closed;
+}
 Json HostCommandSession::final_log() const {
     auto& s=impl_->state;
     std::lock_guard guard(s.mutex);

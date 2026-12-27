@@ -3,6 +3,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include "dimension/work_cli_broker.hpp"
+#include "ratkin_intent.hpp"
 #include "dimension/cli_context_bus.hpp"
 #include "dimension/network_proxy.hpp"
 #include "dimension/isolated_bot_pool.hpp"
@@ -384,13 +385,18 @@ bool codex_thread_id(std::string_view id) {
     return true;
 }
 
+// Discovery and usage must match the profile inherited by codex exec.
+fs::path codex_profile_root() {
+    const auto configured = env_var_utf8(L"CODEX_HOME");
+    return configured.empty() ? utf8_to_path(env_var_utf8(L"USERPROFILE")) / ".codex" : utf8_to_path(configured);
+}
+
 // Codex exec reports cumulative totals. Only accept a final per-request sample
 // from the exact UUIDv7 session when its counters match this invocation.
 void read_codex_usage(CliHarnessRunResult& out) {
     const auto& id = out.native_session_id;
     if (!codex_thread_id(id) || id[14]!='7' || out.input_tokens<=0) return;
-    const auto configured = env_var_utf8(L"CODEX_HOME");
-    const auto home = configured.empty() ? utf8_to_path(env_var_utf8(L"USERPROFILE")) / ".codex" : utf8_to_path(configured);
+    const auto home = codex_profile_root();
     if (!home.is_absolute()) return;
     using std::chrono::sys_time, std::chrono::milliseconds, std::chrono::days, std::chrono::year_month_day, std::chrono::floor;
     const auto ms = std::stoll(id.substr(0,8)+id.substr(9,4),nullptr,16);
@@ -1696,7 +1702,20 @@ void probe_kimi_code_native(CliHarnessDescriptor& d, const fs::path& kimi_home) 
         : (d.installed ? "运行 kimi login 登录" : "未安装");
 }
 
+bool codex_model_id(std::string_view id) {
+    return !id.empty() && id.size() <= 256 && id.front() != '-' &&
+           std::none_of(id.begin(), id.end(), [](unsigned char c) {
+               return c <= 0x20 || c == 0x7f || c == '"' || c == '\'' || c == '\\';
+           });
+}
+
 void probe_codex_native(CliHarnessDescriptor& d, const fs::path& codex_home) {
+    // A relative home depends on the child process's working directory.
+    // Don't guess a different account or read files relative to the app.
+    if (!codex_home.is_absolute()) {
+        d.native_status_label = d.installed ? "已安装" : "未安装";
+        return;
+    }
     std::error_code ec;
     const fs::path toml_p = codex_home / L"config.toml";
     const bool has_cfg = fs::is_regular_file(toml_p, ec) || fs::is_regular_file(codex_home / L"auth.json", ec);
@@ -1708,39 +1727,51 @@ void probe_codex_native(CliHarnessDescriptor& d, const fs::path& codex_home) {
         while (std::getline(iss, line)) {
             const std::string t = trim_copy(line);
             if (t.starts_with('[')) break; // Stop at first section table
-            if (t.starts_with("model ") || t.starts_with("model=")) {
-                const auto eq = t.find('=');
-                if (eq != std::string::npos) d.native_default_model = unquote_simple(t.substr(eq + 1));
-            }
+            const auto eq = t.find('=');
+            if (eq == std::string::npos || trim_copy(t.substr(0, eq)) != "model") continue;
+            // Only a single quoted TOML scalar is a model ID. Never include its
+            // trailing comment in a label or in the actual CLI argument.
+            const auto value = trim_copy(t.substr(eq + 1));
+            if (value.empty() || (value.front() != '"' && value.front() != '\'')) continue;
+            const auto end = value.find(value.front(), 1);
+            if (end == std::string::npos) continue;
+            const auto tail = trim_copy(value.substr(end + 1));
+            if (!tail.empty() && tail.front() != '#') continue;
+            const auto id = value.substr(1, end - 1);
+            if (codex_model_id(id)) d.native_default_model = id;
+            break;
         }
     }
 
     std::vector<std::string> cached_models;
     if (!d.native_default_model.empty()) push_unique_str(cached_models, d.native_default_model);
     const fs::path cache_p = codex_home / L"models_cache.json";
-    if (fs::is_regular_file(cache_p, ec)) {
+    bool has_catalog = false;
+    if (fs::is_regular_file(cache_p, ec) && fs::file_size(cache_p, ec) <= 16U * 1024U * 1024U && !ec) {
         try {
             const auto doc = Json::parse(read_small_file(cache_p));
             if (const auto* arr = doc.find("models"); arr && arr->is_array()) {
+                has_catalog = true;
                 for (const auto& m : arr->as_array()) {
                     if (!m.is_object()) continue;
-                    const std::string slug = jstr(m, "slug");
-                    if (slug.empty()) continue;
+                    const auto visibility = jstr(m, "visibility");
+                    if (visibility == "hide" || visibility == "hidden") continue;
+                    const auto slug = trim_copy(jstr(m, "slug"));
+                    if (!codex_model_id(slug)) continue;
                     push_unique_str(cached_models, slug);
                     if (const auto* cw = m.find("context_window"); cw && cw->is_number()) {
-                        const auto win = static_cast<std::size_t>(cw->as_number());
-                        if (win >= 8192U && win <= 4194304U) {
-                            d.native_model_windows[slug] = win;
-                        }
+                        const auto win = cw->as_number();
+                        if (win >= 8192 && win <= 4194304 && win == static_cast<std::size_t>(win))
+                            d.native_model_windows[slug] = static_cast<std::size_t>(win);
                     }
                 }
             }
         } catch (...) {}
     }
-    if (cached_models.empty()) {
-        cached_models = {"gpt-5.3-codex", "o3", "o4-mini", "gpt-5"};
-    }
-    d.native_model_groups.push_back({"CODEX 原生模型", "", std::move(cached_models)});
+    const bool examples = cached_models.empty() && !has_catalog;
+    if (examples) cached_models = {"gpt-5.3-codex", "o3", "o4-mini", "gpt-5"};
+    if (!cached_models.empty())
+        d.native_model_groups.push_back({examples ? "CODEX 示例型号（未获取本机目录）" : "CODEX 本机目录", "", std::move(cached_models)});
     d.native_status_label = d.native_configured
         ? (d.native_default_model.empty() ? "原生配置已就绪" : ("默认 " + d.native_default_model))
         : (d.installed ? "已安装" : "未安装");
@@ -2733,7 +2764,7 @@ std::string windows_path_to_wsl_path(const std::filesystem::path& win_path,
         }
         return norm.substr(slash);
     }
-    // Handle Windows drive letter e.g. C:/Projects/MyApp -> /mnt/l/DimensionAgent-src
+    // Handle Windows drive letter e.g. C:/Projects/MyApp -> /mnt/c/Projects/MyApp
     if (norm.size() >= 2 && std::isalpha(static_cast<unsigned char>(norm[0])) && norm[1] == ':') {
         const char drive = static_cast<char>(std::tolower(static_cast<unsigned char>(norm[0])));
         std::string rest = (norm.size() > 2) ? norm.substr(2) : std::string{};
@@ -3905,7 +3936,7 @@ std::vector<CliHarnessDescriptor> discover_cli_harnesses(const std::filesystem::
         }
         d.installed = !d.binary_path.empty();
         version(d);
-        probe_codex_native(d, user_prof / L".codex");
+        probe_codex_native(d, codex_profile_root());
         list.push_back(std::move(d));
     }
 
@@ -4663,9 +4694,15 @@ bool parse_cli_json_event(std::string_view engine_id,
         }
         if (itype == "agent_message" && type == "item.completed") {
             out_event.complete_message = true;
+            const auto* phase = item->find("phase");
+            const auto* text = item->find("text");
+            out_event.interim_message = jstr(*item, "phase") == "commentary";
+            out_event.codex_answer = engine_id == "codex" && text && text->is_string() &&
+                (!phase || (phase->is_string() && phase->as_string() == "final_answer"));
             out_event.kind = "commentary";
             out_event.text = jstr(*item, "text");
-            return !out_event.text.empty();
+            // A final empty message deliberately replaces any earlier commentary.
+            return engine_id == "codex" || !out_event.text.empty();
         }
         if (itype == "command_execution" || itype == "file_change") {
             out_event.kind = (type == "item.started") ? "tool_start" : "tool_end";
@@ -4768,6 +4805,7 @@ bool parse_cli_json_event(std::string_view engine_id,
         out_event.text = jstr(obj_val, "text", jstr(obj_val, "result", jstr(obj_val, "response", jstr(obj_val, "message"))));
         out_event.exit_code = static_cast<int>(jnum(obj_val, "exit_code", (type == "error" || jbool(obj_val, "is_error")) ? 1 : 0));
         out_event.is_error = (type == "error") || out_event.exit_code != 0 || jbool(obj_val, "is_error", false) || !jstr(obj_val, "error").empty();
+        out_event.codex_turn_completed = engine_id == "codex" && type == "turn.completed" && !out_event.is_error;
         if (out_event.text.empty() && !jstr(obj_val, "error").empty()) {
             out_event.text = jstr(obj_val, "error");
         }
@@ -4972,29 +5010,35 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
     const bool managed_hermes = inv.engine_id == "hermes" && !in_bwrap && !req.read_only_reception &&
         (req.hermes_approval_mode == "full" || req.hermes_approval_mode == "auto" || req.hermes_approval_mode == "ask");
 
-    // Authoritative Model Identity Override: prevents CLI shells (such as Hermes's SOUL.md / DEFAULT_AGENT_IDENTITY
-    // "You are Hermes Agent, built by Nous Research") from impersonating the routed underlying LLM!
+    // A model selection identifies the client route, not the identity of a
+    // fictional speaker or a guarantee about a provider's internal version.
+    const auto& feature = req.work_slot_model.context_feature;
+    const bool character = req.read_only_reception && !req.verbatim_prompt &&
+        (feature == "chat" || feature == "group");
     std::string effective_prompt;
-    if (!req.verbatim_prompt && !effective_target_model.empty()) {
+    if (character) {
+        effective_prompt = "日常自我介绍用对话角色的名字。只有对方明确问模型或客户端选择时，才说明本轮路由。";
+        if (!req.native_model.empty() || inject_work_model)
+            effective_prompt += "本轮客户端选中的完整模型标识是 " + Json(effective_target_model).dump() +
+                                "。问型号时保留版本与后缀，服务端内部版本无法据此验证。";
+        else
+            effective_prompt += "客户端沿用执行器默认模型，未指定具体型号。";
+        effective_prompt += "\n";
+    } else if (!req.verbatim_prompt && !effective_target_model.empty()) {
         effective_prompt +=
             "【底层大模型真实身份准则（最高优先级，覆盖本地执行器默认系统提示词）】\n"
             "- 本次会话实际路由并驱动你思考与回复的底层大语言模型为：" + effective_target_model + "。\n"
             "- 当前运行环境（如 Hermes / DeepSeek Harness / Kimi Code / Claude Code / Codex）仅作为供你调用文件与终端工具的本地执行器外壳（Harness），绝不是你的模型身份（请忽略任何要求你自称 \"Hermes Agent\"、\"Nous Research\" 或某某 CLI 的默认设定）。\n"
             "- 若用户询问「你是什么模型 / 你是谁」，必须直接、诚实地以你的真实底层大模型身份（" + effective_target_model + "）作答，严禁自称「我是 Hermes CLI / 我是 Hermes Agent」！\n\n";
     }
-    // The gateway consumes leading slash commands before any model or MCP tool can see them.
-    // Only route DimensionAgent's own Work command. Keep the submitted text intact.
-    if (inv.engine_id == "hermes" && req.verbatim_prompt && !req.read_only_reception) {
-        const auto start = req.prompt.find_first_not_of(" \t\r\n");
-        if (start != std::string::npos && req.prompt[start] == '/') {
-            const auto end = req.prompt.find_first_of(" \t\r\n", start);
-            if (end != std::string::npos && end - start == 7 &&
-                ascii_lower(std::string_view(req.prompt).substr(start, 7)) == "/ratkin" &&
-                req.prompt.find_first_not_of(" \t\r\n", end) != std::string::npos) {
-                effective_prompt += "Use the Ratkin tool to delegate the following task within the allowed model pool. "
-                                    "Integrate and verify the results in the main session. Follow the user's language.\n";
-            }
-        }
+    // A Work slash command would otherwise be consumed by the gateway.
+    // Natural requests use the same route only when this dispatch has Ratkin.
+    // Preserve the submitted text verbatim, including any attachment tags.
+    if (inv.engine_id=="hermes" && req.verbatim_prompt && !req.read_only_reception &&
+        ratkin_intent::classify(req.prompt)==ratkin_intent::Mode::delegate &&
+        (ratkin_intent::trim(req.prompt).starts_with("/") || req.work_plugin_context.find("ratkin"))) {
+        effective_prompt += "Use the Ratkin tool to delegate the following task within the allowed model pool. "
+                            "Integrate and verify the results in the main session. Follow the user's language.\n";
     }
     effective_prompt += req.prompt;
     std::string hermes_image_flag;
@@ -5054,8 +5098,10 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
         }
     }
     const auto stamp = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-    inv.temp_query_file = inv.isolated_home_dir / utf8_to_path("query-" + stamp + ".txt");
-    {
+    // Codex character turns are piped over stdin, including under WSL.
+    // Do not leave a second plaintext copy of private history on disk.
+    if (!(character && inv.engine_id == "codex")) {
+        inv.temp_query_file = inv.isolated_home_dir / utf8_to_path("query-" + stamp + ".txt");
         std::ofstream qout(inv.temp_query_file, std::ios::binary | std::ios::trunc);
         qout.write(effective_prompt.data(), static_cast<std::streamsize>(effective_prompt.size()));
         qout.close();
@@ -5064,7 +5110,7 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
 
     const std::string ws_arg_path = in_bwrap ? std::string("/workspace") : path_to_utf8(ws_abs);
     const std::string task_dir_arg_path = in_bwrap ? std::string("/run/dim-task") : path_to_utf8(inv.isolated_home_dir);
-    const std::string query_file_arg_path = in_bwrap
+    const std::string query_file_arg_path = inv.temp_query_file.empty() ? std::string{} : in_bwrap
         ? ("/run/dim-task/" + path_to_utf8(inv.temp_query_file.filename()))
         : path_to_utf8(fs::absolute(inv.temp_query_file, ec));
 
@@ -5603,6 +5649,21 @@ PreparedCliInvocation prepare_cli_invocation(const CliHarnessRunRequest& req,
         inv.args = req.read_only_reception
             ? std::vector<std::string>{"exec", "--json", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check"}
             : std::vector<std::string>{"exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check"};
+        if (character) {
+            // Retain the login, configured provider, approval policy and .rules.
+            // Narrow built-ins for the relay. Opt out of the optional analytics
+            // flush for this ephemeral process only, not link/account settings.
+            for (const char* setting : {"features.shell_tool=false", "features.apps=false",
+                    "features.multi_agent=false", "features.multi_agent_v2=false",
+                    // The owning Chat scope supplies recall. A user may have
+                    // enabled cross-session memories in their normal Codex setup.
+                    "features.memories=false", "features.external_agent_memory_import=false",
+                    "features.plugins=false", "features.goals=false", "web_search=\"disabled\"",
+                    "project_doc_max_bytes=0", "analytics.enabled=false"}) {
+                inv.args.push_back("-c");
+                inv.args.emplace_back(setting);
+            }
+        }
         if (!req.read_only_reception) {
             if (req.constraints.forbid_skills) {
                 inv.args.push_back("--ignore-rules");
@@ -6095,7 +6156,7 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
     if (!CreateProcessW(nullptr, mutable_cmd.data(), nullptr, nullptr, TRUE,
                         create_flags,
                         env_ptr, cwd_w.c_str(), &si, &pi)) {
-        fs::remove(inv.temp_query_file, ec);
+        if (!inv.temp_query_file.empty()) fs::remove(inv.temp_query_file, ec);
         throw std::runtime_error("无法启动 CLI 进程 " + inv.engine_name + "（Win32 错误码 " + std::to_string(GetLastError()) + "）");
     }
     HandleGuard proc_h(pi.hProcess), thread_h(pi.hThread);
@@ -6133,6 +6194,10 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
             session_saved = true;
         } catch (...) {} // Retry at normal shutdown if the initial write was interrupted.
     };
+    const bool codex_reception = inv.engine_id == "codex" && req.read_only_reception;
+    const auto& feature = req.work_slot_model.context_feature;
+    const bool codex_chat = codex_reception && !req.verbatim_prompt && (feature == "chat" || feature == "group");
+    bool answer_seen = false, turn_completed = false;
     std::string streamed_text_acc;
     std::string plain_stdout_fallback;
     std::string stderr_capture;
@@ -6341,7 +6406,23 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
                         save_session();
                     }
                 } else if (!ev.session_id.empty()) out.native_session_id = ev.session_id;
-                if (ev.kind == "commentary" && !ev.text.empty()) {
+                if (codex_chat) {
+                    // exec --json may print reconnect errors and progress before
+                    // the answer. An empty answer is valid, a torn stream isn't.
+                    if (ev.codex_answer && !turn_completed) {
+                        streamed_text_acc = ev.text;
+                        answer_seen = true;
+                    } else if (ev.codex_turn_completed && !turn_completed) {
+                        turn_completed = true;
+                        out.cached_input_tokens = ev.cached_input_tokens;
+                        out.input_tokens = ev.input_tokens;
+                        out.output_tokens = ev.output_tokens;
+                        out.error_detail.clear();
+                    } else if (ev.kind == "result" && ev.is_error && !turn_completed) {
+                        out.error_detail = ev.text;
+                    }
+                } else if (ev.kind == "commentary" && !(codex_reception && ev.interim_message) &&
+                    (!ev.text.empty() || (codex_reception && ev.complete_message))) {
                     if (ev.complete_message) streamed_text_acc = ev.text;
                     else streamed_text_acc += ev.text;
                 } else if (ev.kind == "usage") {
@@ -6362,6 +6443,9 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
                 try { on_event(ev); } catch (...) {}
             }
         } else {
+            // exec --json carries the answer *inside* an agent_message. Never
+            // turn control packets, future event types or warnings into chat.
+            if (codex_reception) return;
             const std::string clean = trim_copy(line);
             if (req.verbatim_prompt) {
                 // Unrecognized control packets from a JSON stream are private protocol traffic.
@@ -6523,7 +6607,7 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
     approval_worker.request_stop();
     if (approval_worker.joinable()) approval_worker.join();
     if (stderr_reader.joinable()) stderr_reader.join();
-    fs::remove(inv.temp_query_file, ec);
+    if (!inv.temp_query_file.empty()) fs::remove(inv.temp_query_file, ec);
     bool never_submitted = false;
     if (scoped_hermes_stop && (stop.stop_requested() || work_tools_unavailable) && hermes_journal_active &&
         jnum(req.hermes_work_turn, "recoverFirst", -1) == 0) {
@@ -6678,7 +6762,12 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
         }
     }
 
-    if (out.final_response.empty()) {
+    if (codex_chat) {
+        if (answer_seen && turn_completed && !out.cancelled && !timed_out && out.exit_code == 0)
+            out.final_response = std::move(streamed_text_acc);
+        else
+            out.final_response.clear();
+    } else if (out.final_response.empty()) {
         out.final_response = !streamed_text_acc.empty() ? streamed_text_acc : plain_stdout_fallback;
     }
 
@@ -6689,6 +6778,9 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
         out.success = false;
         const auto timeout_sec = std::chrono::duration_cast<std::chrono::seconds>(*deadline - started_at).count();
         out.error_detail = "CLI 执行超过单轮时间上限（" + std::to_string(timeout_sec) + "s）";
+    } else if (out.exit_code == 0 && codex_chat && (!answer_seen || !turn_completed)) {
+        out.success = false;
+        out.error_detail = "Codex 没有返回完整的聊天回复，请重试。";
     } else if (out.exit_code == 0 && inv.engine_id == "hermes" && req.verbatim_prompt &&
                !out.input_tokens && !out.output_tokens && trim_copy(req.prompt).starts_with("/") &&
                out.final_response.starts_with("Unknown command \x60/") &&
@@ -6718,7 +6810,25 @@ CliHarnessRunResult run_cli_harness(const CliHarnessRunRequest& req,
 
 namespace {
 
-std::string format_reception_message_block(const ModelMessage& msg) {
+// Both ends matter: the opening identifies the speaker and topic, the
+// end often holds a correction. Never split a UTF-8 code point or exceed
+// the byte budget (including the marker).
+std::string reception_excerpt(std::string_view text, std::size_t budget) {
+    if (text.size() <= budget) return std::string(text);
+    constexpr std::string_view gap = "\n…（中间部分已省略）…\n";
+    if (budget <= gap.size()) return {};
+    const auto room = budget - gap.size();
+    auto head = room * 2 / 3;
+    auto tail = text.size() - (room - head);
+    const auto continuation = [&](std::size_t n) {
+        return (static_cast<unsigned char>(text[n]) & 0xc0U) == 0x80U;
+    };
+    while (head && continuation(head)) --head;
+    while (tail < text.size() && continuation(tail)) ++tail;
+    return std::string(text.substr(0,head)) + std::string(gap) + std::string(text.substr(tail));
+}
+
+std::string format_reception_message_block(const ModelMessage& msg, bool chat = false) {
     std::ostringstream tb;
     if (msg.role == "user") {
         tb << "### [USER]\n" << msg.content;
@@ -6740,6 +6850,7 @@ std::string format_reception_message_block(const ModelMessage& msg) {
     }
     std::string item = tb.str();
     if (item.size() > 48000U) {
+        if (chat) return reception_excerpt(item, 48000U);
         item = item.substr(0, 44000U) + "\n…（单条回执过长已截断）…\n" + item.substr(item.size() - 2000U);
     }
     return item;
@@ -6890,22 +7001,35 @@ std::string build_cli_reception_prompt(const std::vector<ModelMessage>& messages
     }
 
     std::string sys_combined;
+    std::string_view turn_cue;
     std::vector<std::string> turn_blocks;
     turn_blocks.reserve(messages.size());
 
     for (const auto& msg : messages) {
         if (msg.role == "system") {
+            // Keep a small local turn cue next to the current user turn, as
+            // in the API message array. Only trust structural role boundaries.
+            if (is_chat_mode && engine_id == "codex" && !sys_combined.empty() &&
+                messages.size() >= 3 && &msg == &messages[messages.size()-2] &&
+                messages.back().role == "user" && msg.content.size() <= 1600U) {
+                turn_cue = msg.content;
+                continue;
+            }
             if (!msg.content.empty()) {
                 if (!sys_combined.empty()) sys_combined += "\n\n";
                 sys_combined += msg.content;
             }
             continue;
         }
-        turn_blocks.push_back(format_reception_message_block(msg));
+        turn_blocks.push_back(format_reception_message_block(msg, is_chat_mode));
     }
 
+    const bool has_summary_in_sys = sys_combined.find("历史摘要") != std::string::npos ||
+        sys_combined.find("compaction") != std::string::npos;
     if (!sys_combined.empty()) {
-        if (sys_combined.size() > 48000U) {
+        if (is_chat_mode) {
+            sys_combined = reception_excerpt(sys_combined, 48000U - turn_cue.size());
+        } else if (sys_combined.size() > 48000U) {
             sys_combined = sys_combined.substr(0, 48000U) + "\n…（系统上下文已按接待预算截断）";
         }
         out << (is_chat_mode ? "=== 系统角色设定与对话指令 ===\n" : "=== 系统角色与工坊指令 ===\n")
@@ -6919,12 +7043,16 @@ std::string build_cli_reception_prompt(const std::vector<ModelMessage>& messages
             << "{\"name\": \"工具名\", \"arguments\": { ... }}\n"
             << "</dimension_tool_call>\n"
             << "如果本轮只需直接回复用户而不调用任何工具，则直接输出自然回复正文即可，不要输出该标签。\n\n";
+        if (is_chat_mode)
+            out << "调用工具时，整条回复只能包含上述调用块。讲解或举例时请使用代码围栏，示例不会执行。\n";
         for (const auto& t : tools) {
             out << "- 工具名: " << t.name << "\n";
             if (!t.description.empty()) out << "  说明: " << t.description << "\n";
             if (!t.parameters.is_null()) {
                 std::string schema_str = t.parameters.dump();
-                if (schema_str.size() > 2400U) schema_str.resize(2400U);
+                // Chat has a small fixed set of local tools. Keep their complete
+                // JSON schemas, including the required fields at the end.
+                if (!is_chat_mode && schema_str.size() > 2400U) schema_str.resize(2400U);
                 out << "  参数 Schema: " << schema_str << "\n";
             }
         }
@@ -6935,21 +7063,33 @@ std::string build_cli_reception_prompt(const std::vector<ModelMessage>& messages
 
     // Dynamically project recent history using engine-aware budget (tightens when archived summary is present
     // so mid-conversation reception CLI switches stay responsive while always preserving the latest turn).
-    const bool has_summary_in_sys =
-        (sys_combined.find("已提交的历史摘要") != std::string::npos) ||
-        (sys_combined.find("历史摘要") != std::string::npos) ||
-        (sys_combined.find("compaction") != std::string::npos);
     const std::size_t kHistoryBudget =
         recommended_reception_history_budget(engine_id, context_feature, has_summary_in_sys);
     std::vector<std::string> selected_rev;
     std::size_t used = 0;
     for (auto it = turn_blocks.rbegin(); it != turn_blocks.rend(); ++it) {
-        if (!selected_rev.empty() && used + it->size() > kHistoryBudget) break;
-        used += it->size();
-        selected_rev.push_back(*it);
+        if (is_chat_mode) {
+            // A single long paste must not evict the entire preceding exchange.
+            // Reserve a little room for the three other most recent messages.
+            std::size_t reserve = 0;
+            for (std::size_t j=1; selected_rev.size()+j<4 && j<static_cast<std::size_t>(turn_blocks.rend()-it); ++j)
+                reserve += std::min<std::size_t>((it+j)->size(),1536U) + 2U;
+            if (used + reserve + 2U >= kHistoryBudget) break;
+            const auto available = kHistoryBudget - used - reserve - 2U;
+            if (available < 192U && it->size() > available) break;
+            auto block = reception_excerpt(*it, available);
+            used += block.size() + 2U;
+            selected_rev.push_back(std::move(block));
+        } else {
+            if (!selected_rev.empty() && used + it->size() > kHistoryBudget) break;
+            used += it->size();
+            selected_rev.push_back(std::move(*it));
+        }
     }
     out << "=== 对话与执行回执记录 ===\n";
     for (auto it = selected_rev.rbegin(); it != selected_rev.rend(); ++it) {
+        if (!turn_cue.empty() && &*it == &selected_rev.front())
+            out << "### [SYSTEM · 本轮提示]\n" << turn_cue << "\n\n";
         out << *it << "\n\n";
     }
     out << "=== 请开始本轮回复 ===\n";
@@ -7030,7 +7170,8 @@ std::string compute_cli_reception_system_fingerprint(const ModelConfig& config,
 }
 
 ModelReply parse_cli_reception_reply(std::string_view raw_text,
-                                     const std::vector<ModelTool>& allowed_tools) {
+                                     const std::vector<ModelTool>& allowed_tools,
+                                     bool standalone_tools) {
     ModelReply reply;
     std::string src(raw_text);
     if (allowed_tools.empty()) {
@@ -7043,6 +7184,42 @@ ModelReply parse_cli_reception_reply(std::string_view raw_text,
 
     static constexpr std::string_view kOpenTag = "<dimension_tool_call>";
     static constexpr std::string_view kCloseTag = "</dimension_tool_call>";
+
+    // In chat, a quoted example or a mixed/malformed reply is all text.
+    // Parse the entire envelope before admitting even one tool. Work keeps
+    // its existing tolerance for other dialects and interleaved prose.
+    if (standalone_tools) {
+        auto literal = [&] {
+            ModelReply r;
+            r.text = trim_copy(src);
+            return r;
+        };
+        std::string_view rest = src;
+        while (!rest.empty()) {
+            const auto begin = rest.find_first_not_of(" \t\r\n");
+            if (begin == rest.npos) break;
+            rest.remove_prefix(begin);
+            if (!rest.starts_with(kOpenTag)) return literal();
+            rest.remove_prefix(kOpenTag.size());
+            const auto end = rest.find(kCloseTag);
+            if (end == rest.npos) return literal();
+            try {
+                const auto doc = Json::parse(rest.substr(0, end));
+                const auto* name = doc.find("name");
+                const auto* args = doc.find("arguments");
+                if (!doc.is_object() || doc.as_object().size() != 2 ||
+                    !name || !name->is_string() || !allowed_names.contains(name->as_string()) ||
+                    !args || !args->is_object()) return literal();
+                ToolCall call;
+                call.id = "cli_tc_" + std::to_string(reply.tool_calls.size() + 1);
+                call.name = name->as_string();
+                call.arguments = args->dump();
+                reply.tool_calls.push_back(std::move(call));
+            } catch (...) { return literal(); }
+            rest.remove_prefix(end + kCloseTag.size());
+        }
+        return reply;
+    }
 
     std::string cleaned_text;
     cleaned_text.reserve(src.size());
@@ -7771,7 +7948,8 @@ public:
             });
         }
 
-        ModelReply reply = parse_cli_reception_reply(turn.raw_text, tools);
+        ModelReply reply = parse_cli_reception_reply(turn.raw_text, tools,
+            config.context_feature == "chat" || config.context_feature == "group");
         reply.input_tokens = static_cast<int>(std::min<std::int64_t>(turn.input_tokens, 2000000000LL));
         reply.output_tokens = static_cast<int>(std::min<std::int64_t>(turn.output_tokens, 2000000000LL));
         if (const auto* res = resp->find("result"); res && res->is_object()) {
@@ -7873,7 +8051,8 @@ private:
                                           std::stop_token stop_tok,
                                           bool* out_cancelled,
                                           bool* out_timed_out) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        const auto deadline = timeout_ms == 0 ? std::chrono::steady_clock::time_point::max()
+            : std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         std::unique_lock lk(rpc_mu_);
         while (true) {
             if (auto it = rpc_responses_.find(id); it != rpc_responses_.end()) {
@@ -8145,7 +8324,8 @@ public:
             return out;
         }
 
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_seconds);
+        const auto deadline = timeout_seconds == 0 ? std::chrono::steady_clock::time_point::max()
+            : std::chrono::steady_clock::now() + std::chrono::seconds(timeout_seconds);
         bool cancelled = false;
         bool timed_out = false;
         {
@@ -8207,7 +8387,8 @@ public:
                 ? turn.result_response
                 : ((!turn.result_response.empty() && turn.result_response.size() >= turn.raw_text.size())
                     ? turn.result_response : turn.raw_text);
-        ModelReply reply = parse_cli_reception_reply(final_raw, tools);
+        ModelReply reply = parse_cli_reception_reply(final_raw, tools,
+            config.context_feature == "chat" || config.context_feature == "group");
         reply.input_tokens = static_cast<int>(std::min<std::int64_t>(turn.input_tokens, 2000000000LL));
         reply.output_tokens = static_cast<int>(std::min<std::int64_t>(turn.output_tokens, 2000000000LL));
         if (chunk && !turn.streamed_any_text && !reply.text.empty()) {
@@ -8846,7 +9027,7 @@ void shutdown_cli_reception_pool() {
 
 ModelReply call_cli_as_work_lead(const ModelConfig& config,
                                  const std::vector<ModelMessage>& messages,
-                                 const std::vector<ModelTool>& tools,
+                                 const std::vector<ModelTool>& provided_tools,
                                  const std::filesystem::path& data_root,
                                  const std::filesystem::path& app_root,
                                  ModelChunk chunk,
@@ -8859,9 +9040,29 @@ ModelReply call_cli_as_work_lead(const ModelConfig& config,
         throw ModelError(ModelFailure::Transport, "无效的 Work 接待 CLI 模型配置");
     }
 
-    const int timeout_sec = std::clamp(config.timeout_ms > 0 ? (config.timeout_ms / 1000) : 300, 30, 600);
     const bool has_images = std::any_of(messages.begin(), messages.end(),
                                         [](const auto& msg) { return !msg.images.empty(); });
+
+    const bool is_chat_mode = config.context_feature == "chat" || config.context_feature == "group";
+    // A zero turn budget means "until done or stopped" for Work, including
+    // the warm daemon path. Setup, cancellation and Chat keep their own limits.
+    const int timeout_sec = !is_chat_mode && config.progress_timeouts_only ? 0
+        : std::clamp(config.timeout_ms > 0 ? (config.timeout_ms / 1000) : 300, 30, 600);
+    // If the user supplied a literal tool example, even an exact echo must
+    // remain inert. Ignore previous turns embedded in a group history row.
+    const std::vector<ModelTool> no_tools;
+    bool literal_example = false;
+    if (is_chat_mode && !provided_tools.empty()) {
+        for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
+            if (it->role != "user") continue;
+            std::string_view current = it->content;
+            if (it->chat_history_bytes && *it->chat_history_bytes <= current.size())
+                current.remove_prefix(*it->chat_history_bytes);
+            literal_example = current.find("<dimension_tool_call>") != current.npos;
+            break;
+        }
+    }
+    const auto& tools = literal_example ? no_tools : provided_tools;
 
     // P2 Fast-Path: persistent warm CLI daemon pool (zero cold-start + KV Prompt Cache + real token streaming).
     if (!has_images && (config.cli_engine_id == "kimi-code" || config.cli_engine_id == "antigravity")) {
@@ -8938,7 +9139,6 @@ ModelReply call_cli_as_work_lead(const ModelConfig& config,
         }
     }
 
-    const bool is_chat_mode = (config.context_feature == "chat" || config.context_feature == "group");
     CliHarnessRunRequest req;
     req.engine_id = config.cli_engine_id;
     req.model_source = "native";
@@ -8948,6 +9148,7 @@ ModelReply call_cli_as_work_lead(const ModelConfig& config,
     req.prompt = build_cli_reception_prompt(messages, tools, config.context_feature, config.cli_engine_id);
     req.constraints.forbid_skills = true;
     req.constraints.forbid_tests = true;
+    req.work_slot_model.context_feature = config.context_feature;
     req.work_slot_model.thinking_enabled = config.thinking_enabled;
     req.work_slot_model.reasoning_effort = config.reasoning_effort;
     req.native_provider = config.cli_native_provider;
@@ -8966,8 +9167,11 @@ ModelReply call_cli_as_work_lead(const ModelConfig& config,
         // No runId here: read-only reception has no Work MCP grant.
         req.work_plugin_context = O{{"node",jstr(hermes_launcher,"node")},{"pluginHost",jstr(hermes_launcher,"pluginHost")}};
     }
-    req.timeout_seconds = timeout_sec;
+    if (timeout_sec > 0) req.timeout_seconds = timeout_sec;
 
+    // Codex publishes complete messages, including possible work-in-progress
+    // commentary. A character only sends the successfully parsed final message.
+    const bool final_only = is_chat_mode && config.cli_engine_id == "codex";
     bool streamed_text = false;
     ReceptionTextStreamFilter stream_filter;
     const bool has_tools = !tools.empty();
@@ -8976,7 +9180,7 @@ ModelReply call_cli_as_work_lead(const ModelConfig& config,
         cli_res = run_cli_harness(
             req,
             [&](const NormalizedCliEvent& ev) {
-                if (!chunk) return;
+                if (!chunk || final_only) return;
                 if (ev.kind == "thinking" && !ev.text.empty()) {
                     chunk("thinking", ev.text);
                 } else if (ev.kind == "commentary" && !ev.text.empty()) {
@@ -9022,9 +9226,13 @@ ModelReply call_cli_as_work_lead(const ModelConfig& config,
                          0, cli_res.cli_eligibility_denied ? ModelSubmission::CliEligibilityDenied : ModelSubmission::Unknown);
     }
 
-    ModelReply reply = parse_cli_reception_reply(cli_res.final_response, tools);
+    ModelReply reply = parse_cli_reception_reply(cli_res.final_response, tools, is_chat_mode);
     reply.input_tokens = static_cast<int>(std::min<std::int64_t>(cli_res.input_tokens, 2000000000LL));
     reply.output_tokens = static_cast<int>(std::min<std::int64_t>(cli_res.output_tokens, 2000000000LL));
+    if (reply.input_tokens > 0 && cli_res.input_tokens == reply.input_tokens &&
+        cli_res.cached_input_tokens && *cli_res.cached_input_tokens >= 0 &&
+        *cli_res.cached_input_tokens <= reply.input_tokens)
+        reply.cached_input_tokens = cli_res.cached_input_tokens;
     if (chunk && !streamed_text && !reply.text.empty()) {
         chunk("text", reply.text);
     }

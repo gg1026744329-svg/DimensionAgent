@@ -5,6 +5,7 @@ struct WorkCommand {
     unsigned attempt;
     fs::path project, cwd;
     std::shared_ptr<HostCommandSession> session;
+    bool test_summary=false;
 };
 std::mutex command_mutex;
 std::map<std::string,std::shared_ptr<WorkCommand>> commands;
@@ -13,7 +14,7 @@ static void append_command_specs(std::vector<ModelTool>& v) {
     const Json text=O{{"type","string"}}, yesno=O{{"type","boolean"}};
     const Json wait=O{{"type","integer"},{"minimum",0},{"maximum",30000}};
     v.push_back({"exec_command",
-        "Windows 项目内静默运行较长或需要输入的命令。cmd 为脚本正文，workdir 为项目相对目录。默认 PowerShell。默认等 1 秒，running=true 时用 write_stdin 读取后续。需要输入时启动时设 interactive=true（管道，无终端模拟）。常规可重复验收用 host_exec 或 work_project_checks。",
+        "Windows 项目内静默运行较长或需要输入的命令。cmd 为脚本正文，workdir 为项目相对目录。默认 PowerShell。默认等 1 秒，单次轮询最多 30 秒。running=true 时用 write_stdin 读取后续，勿重复启动。需要输入时启动时设 interactive=true（管道，无终端模拟）。常规可重复验收用 host_exec 或 work_project_checks。",
         schema({{"cmd",text},{"workdir",text},{"instructionRevision",text},{"interactive",yesno},
                 {"shell",O{{"type","string"},{"enum",A{"powershell","cmd"}}}},{"yield_time_ms",wait},
                 {"timeoutSeconds",O{{"type","integer"},{"minimum",1},{"maximum",600}}}},{"cmd"})});
@@ -43,7 +44,7 @@ static ToolExecution command_refused(std::string why) {
     return {std::move(why),true,O{{"no_side_effects",true}}};
 }
 ToolExecution work_command(const RunExecutionContext& ctx,const ToolCall& call,const Json& args,
-                           const fs::path& project,std::stop_token stop,HostExecRequest* initial=nullptr) {
+                           const fs::path& project,std::stop_token stop,HostExecRequest* initial=nullptr,bool test_summary=false) {
     const auto ms=num(args,"yield_time_ms",1000);
     const auto chars=str(args,"chars");
     const bool eof=flag(args,"eof"), terminate=flag(args,"terminate");
@@ -55,20 +56,37 @@ ToolExecution work_command(const RunExecutionContext& ctx,const ToolCall& call,c
     {
         std::lock_guard lock(command_mutex);
         if(stopping.load()||stop.stop_requested())return command_refused("命令会话已取消。");
+        // An unread result still occupies a slot. Never drain a process,
+        // write input, or disclose another attempt's IDs to recover a slot.
+        const auto owned=[&](const WorkCommand& item) {
+            return item.run==ctx.run_id && item.bot==ctx.bot_id &&
+                   item.attempt==ctx.attempt && item.project==project;
+        };
+        const auto unavailable=[&](std::string reason) {
+            A pending;
+            for(const auto& [id,item]:commands) {
+                if(!owned(*item))continue;
+                pending.emplace_back(O{{"session_id",id},{"logCallId",item->call},
+                    {"state",item->session->finished()?"ready":"running"}});
+            }
+            if(!pending.empty())reason+=" 见 pendingCommands。逐个用 write_stdin 只传 session_id，优先取 ready 项，核对退出状态。";
+            else if(initial)reason+=" 本任务没有可回收的会话，请稍后重试。";
+            return ToolExecution{std::move(reason),true,O{{"no_side_effects",true},
+                {initial?"commandNotStarted":"commandSessionUnavailable",true},{"pendingCommands",std::move(pending)}}};
+        };
         if(initial){
             const auto count=std::count_if(commands.begin(),commands.end(),[&](const auto& x){return x.second->run==ctx.run_id;});
             if(count>=4||commands.size()>=16)
-                return command_refused("命令会话已满。请先用 write_stdin 取回结果或终止不再需要的会话。");
+                return unavailable("命令会话已满。本次命令未启动。");
             const auto id="cmd-"+digest(Json(A{ctx.run_id,static_cast<double>(ctx.attempt),call.id}).dump()).substr(0,24);
-            if(commands.contains(id))return command_refused("这个调用已经启动，请按 session_id 查询。");
+            if(commands.contains(id))return unavailable("这个调用已经启动，未重复启动。");
             current=std::make_shared<WorkCommand>(WorkCommand{id,ctx.run_id,ctx.bot_id,call.id,ctx.attempt,
-                project,initial->cwd,std::make_shared<HostCommandSession>(std::move(*initial),flag(args,"interactive"))});
+                project,initial->cwd,std::make_shared<HostCommandSession>(std::move(*initial),flag(args,"interactive")),test_summary});
             commands.emplace(id,current);
         } else {
             const auto it=commands.find(str(args,"session_id"));
-            if(it==commands.end()||it->second->run!=ctx.run_id||it->second->bot!=ctx.bot_id||
-               it->second->attempt!=ctx.attempt||it->second->project!=project)
-                return command_refused("当前项目和本轮任务中没有该命令会话，可能已结束。请先检查原调用回执。");
+            if(it==commands.end()||!owned(*it->second))
+                return unavailable("当前项目和本轮任务中没有该命令会话。未写入任何输入，请核对原调用回执。");
             current=it->second;
         }
     }
@@ -84,6 +102,8 @@ ToolExecution work_command(const RunExecutionContext& ctx,const ToolCall& call,c
     }
     if(stop.stop_requested())current->session->request_stop();
     const bool running=flag(page,"running");
+    if(running && ms==30000)
+        page["next"]="单次等待上限为 30 秒，命令仍在运行。仅用 session_id 继续 write_stdin，不要重发命令或输入。";
     page["session_id"]=current->id;
     page["logCallId"]=current->call;
     ToolExecution result;
@@ -92,13 +112,15 @@ ToolExecution work_command(const RunExecutionContext& ctx,const ToolCall& call,c
             std::lock_guard lock(command_mutex);
             commands.erase(current->id);
         }
+        const auto transcript=current->session->final_log();
         try {
             const auto log=confined(workspaces.task(ctx.run_id),"host-exec/"+digest(current->call)+".json");
-            atomic_write(log,current->session->final_log().dump());
+            atomic_write(log,transcript.dump());
         }catch(...) {
             page["logUnavailable"]=true;
         }
         result.error=!flag(page,"ok");
+        if (!result.error && current->test_summary)result.error=TestRunSummary(transcript).reject(page.as_object());
         if(!result.error)result.verification="Windows 命令会话已退出，退出码 0，调用 "+current->call;
     }
     result.result=page.dump();

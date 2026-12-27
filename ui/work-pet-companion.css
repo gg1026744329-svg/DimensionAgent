@@ -1867,38 +1867,32 @@ html:is([data-theme="nightink"], [data-theme="codex"]) .wpet-toaster .ts-lever-h
   image-rendering: auto;
 }
 
-/* The conversation stays independently scrollable alongside the advisor. */
-.app.is-work-shell #transcript.with-pet-chat {
-  margin-left: var(--pet-space-left);
-  margin-right: var(--pet-space-right);
-  margin-top: calc(66px + var(--pet-space-above)) !important;
-}
-.wpet-popover.is-thread-companion {
-  width: var(--wpet-safe-max-w);
-  height: var(--wpet-safe-max-h);
+/* The same floating bubble is used before and during an active task. */
+#workPetHost .wpet-popover {
+  height: min(clamp(288px, 60vh, 620px), var(--wpet-safe-max-h, 60vh));
+  max-height: var(--wpet-safe-max-h, 60vh);
   min-height: 0;
-  max-height: var(--wpet-safe-max-h);
 }
-.wpet-popover.is-thread-companion::after { display: none; }
-.wpet-popover.is-thread-companion .wpet-dock-chat-head {
-  display: flex;
-  flex: none;
-  justify-content: space-between;
-  align-items: center;
-  padding: 4px 10px 0 14px;
-  font-size: 13px;
-  font-weight: 600;
+#workPetHost .wpet-popover.is-floating-tight::after { display: none; }
+#workPetHost .wpet-dock-chat-head {
+  display: flex; gap: 6px; flex: none; align-items: center;
+  padding: 5px 9px 1px 15px; color: var(--color-ink); font-weight: 600; font-size: 13px;
 }
-.wpet-popover.is-thread-companion .wpet-dock-chat-head button {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
+#workPetHost .wpet-task-state { font-weight: 400; color: var(--color-ink-secondary); }
+#workPetHost .wpet-dock-chat-head button {
+  margin-inline-start: auto; width: 28px; height: 28px; flex: none;
+  border-radius: 8px; display: grid; place-items: center;
 }
-.wpet-popover.is-thread-companion .wpet-dock-chat-head button:hover { background: var(--color-edge); }
-.wpet-popover.is-thread-companion .wpet-messages { padding-block: 6px 10px; }
-
-.wpet-perch.is-beside-advisor:not(.is-dragging) {
-  position: fixed;
-  inset: var(--pet-panel-y) auto auto var(--pet-panel-x) !important;
-}
-.wpet-perch.is-beside-advisor .wpet-mood-bubble { visibility: hidden; }
+#workPetHost .wpet-dock-chat-head button:hover { background: var(--color-edge); }
+#workPetHost .wpet-messages { padding-block: 6px 10px; overscroll-behavior: contain; }
+#workPetHost .is-low .wpet-dock-chat-head { padding: 1px 5px 0 10px; font-size: var(--fs-12); }
+#workPetHost .is-low .wpet-input-bar { margin: 0 5px 4px; padding-block: 1px; }
+#workPetHost .is-low .wpet-input { max-height: 38px; }
+#workPetHost .is-low .wpet-messages { padding: 2px 6px 4px; gap: 6px; }
+#workPetHost .is-low .wpet-msg-group { gap: 2px; }
+#workPetHost .is-low .wpet-msg-group.is-assistant { max-width: 100%; }
+#workPetHost .is-low .wpet-bubble { padding: 5px 10px; }
+#workPetHost .is-low .wpet-reply-source { font-size: var(--fs-11); }
+#workPetHost .is-low .wpet-task-state { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#workPetHost .wpet-pin-action { color: var(--color-ink-secondary); text-decoration: none; }
+#workPetHost .wpet-pin-action:hover { text-decoration: underline; }

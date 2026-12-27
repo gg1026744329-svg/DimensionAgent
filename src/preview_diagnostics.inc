@@ -62,7 +62,67 @@ static constexpr std::string_view inspect_script = R"HTML(<script>
     }
     return {...(groups?{duplicateIds:{groups,examples}}:{}),...(nodes.length>limit?{idScanLimited:limit}:{})};
   }
-  function measure(){
+  // Advisory only. Compare visible, axis-aligned text within each SVG,
+  // never against the viewport (a report may legitimately scroll).
+  // Return small ordinal references instead of arbitrary page text.
+  function documentLayout(){
+    const texts=document.querySelectorAll('svg text'),tables=document.querySelectorAll('table');
+    const seen=new Map(),examples=[];
+    const note=(kind,i,j)=>{if(examples.length<4)examples.push(j?[kind,i,j]:[kind,i])};
+    const hidden=s=>s==='hidden'||s==='clip';
+    const visible=e=>e.checkVisibility?.({checkOpacity:true,checkVisibilityCSS:true})??true;
+    let clippedLabels=0,overlappingLabels=0,clippedTables=0;
+    for(let i=0;i<Math.min(256,texts.length);i++){
+      const el=texts[i],svg=el.ownerSVGElement;
+      if(!svg||el.closest('defs,clipPath,mask,symbol,pattern')||!visible(el))continue;
+      const b=el.getBoundingClientRect(),m=el.getScreenCTM?.();
+      if(b.width<2||b.height<2||!m||Math.abs(m.b)>.001||Math.abs(m.c)>.001)continue;
+      if(!seen.has(svg))seen.set(svg,{box:svg.getBoundingClientRect(),style:getComputedStyle(svg),labels:[]});
+      const {box,style,labels}=seen.get(svg);
+      if((hidden(style.overflowX)&&(b.left<box.left-2||b.right>box.right+2))||
+         (hidden(style.overflowY)&&(b.top<box.top-3||b.bottom>box.bottom+3))){
+        clippedLabels++;note('text',i+1);
+      }
+      for(const [n,a] of labels){
+        const dx=Math.min(a.right,b.right)-Math.max(a.left,b.left),dy=Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top);
+        if(dx>3&&dy>3&&dx*dy>.25*Math.min(a.width*a.height,b.width*b.height)){
+          overlappingLabels++;note('pair',n,i+1);break;
+        }
+      }
+      labels.push([i+1,b]);
+    }
+    for(let i=0;i<Math.min(32,tables.length);i++){
+      const table=tables[i],b=table.getBoundingClientRect();
+      if(!visible(table)||!b.width||!b.height)continue;
+      let el=table.parentElement,x=true,y=true;
+      for(let depth=0;depth<12&&el&&el!==document.documentElement;depth++,el=el.parentElement){
+        const box=el.getBoundingClientRect(),s=getComputedStyle(el);
+        if(x&&hidden(s.overflowX)&&(b.left<box.left-2||b.right>box.right+2)||
+           y&&hidden(s.overflowY)&&(b.top<box.top-2||b.bottom>box.bottom+2)){
+          clippedTables++;note('table',i+1);break;
+        }
+        if(s.overflowX==='auto'||s.overflowX==='scroll')x=false;
+        if(s.overflowY==='auto'||s.overflowY==='scroll')y=false;
+        if(!x&&!y)break;
+      }
+    }
+    return examples.length?{documentLayout:{clippedLabels,overlappingLabels,clippedTables,examples}}:{};
+  }
+  // Background images and font URLs can fail without a DOM error or a
+  // broken <img>. A one-file grant cannot serve a sibling. Count only
+  // resource requests actually made by CSS, not ordinary links, inactive
+  // selectors, inline data, or same-document SVG fragments. Do not expose
+  // the grant URL, a filename, or its query to the model.
+  function linkedStyles(){
+    const folder=new URL('.',location.href).href;
+    let count=0;
+    for(const entry of performance.getEntriesByType('resource')){
+      if(entry.initiatorType!=='css'||!entry.name.startsWith(folder))continue;
+      if(new URL(entry.name).pathname!==location.pathname)count++;
+    }
+    return count;
+  }
+  function measure(singleFile=false){
     const w=innerWidth,h=innerHeight,root=document.documentElement;
     const svgs=[...document.querySelectorAll('svg')].slice(0,80);
     const svg=svgs.sort((a,b)=>{const area=s=>{const box=s.getBoundingClientRect();return box.width*box.height};return area(b)-area(a)})[0];
@@ -102,10 +162,11 @@ static constexpr std::string_view inspect_script = R"HTML(<script>
       const target=document.elementFromPoint(b.x+b.width/2,b.y+b.height/2);
       return !target||!el.contains(target)
     }).map(el=>el.id||el.tagName).slice(0,6);
-    return {viewport:[w,h],horizontalOverflow:Math.max(0,root.scrollWidth-w),pageHeight:root.scrollHeight,
+    const linkedStyleAssets=singleFile?linkedStyles():0;
+    return {viewport:[w,h],...(linkedStyleAssets?{linkedStyleAssets}:{}),horizontalOverflow:Math.max(0,root.scrollWidth-w),pageHeight:root.scrollHeight,
       svg:svg?{box:rect(bounds),contentBox:painted,subject,viewBox:svg.getAttribute('viewBox')?.slice(0,150),graphics:previous?.length,
           coverage:round(100*Math.max(0,Math.min(w,bounds.right)-Math.max(0,bounds.left))*Math.max(0,Math.min(h,bounds.bottom)-Math.max(0,bounds.top))/(w*h))}:null,
-      ...checkIds(),...(debugOverlays.length?{debugOverlays}:{}),invalidGeometry:bad,blockedControls:blocked,brokenImages:media.filter(i=>i.complete&&!i.naturalWidth).length,
+      ...checkIds(),...documentLayout(),...(debugOverlays.length?{debugOverlays}:{}),invalidGeometry:bad,blockedControls:blocked,brokenImages:media.filter(i=>i.complete&&!i.naturalWidth).length,
       animations:document.getAnimations().length,errors:issues.slice(),
       motion:{samples,ms:Math.round(last-first),movingIntervals:moving,maxChanged:mostChanged,ids:[...changed]}}
   }

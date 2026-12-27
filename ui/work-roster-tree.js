@@ -3,6 +3,7 @@
 // 默认每条会话只出现一次。按时间查看时平铺所有会话，置顶优先。
 import { openMessageMenu, messageActionNotice } from './message-context-ui.js';
 import { svgIcon } from './ui-icons.js';
+import { isRunWorkspace } from './work-task-groups.js';
 import { workUserText } from './work-attachment-drafts.js';
 
 const VIEW_MODE_KEY = 'dimension-work-sidebar-view';
@@ -14,11 +15,11 @@ const ATTENTION = new Map([
   ['failed', '执行出错'], ['partial', '阶段交付'],
 ]);
 
-function taskStatus(status) {
+function taskStatus(status, needsVerification) {
   const label = document.createElement('span');
   label.className = 'wrt-task-status';
   label.dataset.status = status;
-  label.textContent = ATTENTION.get(status);
+  label.textContent = status === 'failed' && needsVerification ? '尚未核验' : ATTENTION.get(status);
   return label;
 }
 
@@ -61,8 +62,8 @@ function hasWorkProcess(item) {
   return true;
 }
 
-function isRealLocalProjectCwd(cwd, managed) {
-  if (managed) return false;
+function isRealLocalProjectCwd({ projectCwd: cwd, managedWorkspace, id }) {
+  if (managedWorkspace || isRunWorkspace(cwd, id)) return false;
   const raw = String(cwd || '').trim();
   if (!raw) return false;
   if (raw.startsWith('\\\\') || raw.includes('/var/lib/dimension/managed')) return false;
@@ -89,7 +90,7 @@ function formatProjectLabel(cwd) {
 function buildProjectGroups(soloItems) {
   const map = new Map();
   for (const item of soloItems) {
-    if (!isRealLocalProjectCwd(item.projectCwd, item.managedWorkspace)) continue;
+    if (!isRealLocalProjectCwd(item)) continue;
     const rawPath = String(item.projectCwd).trim();
     const key = normalizeProjectKey(rawPath);
     if (!map.has(key)) {
@@ -125,14 +126,6 @@ function buildProjectGroups(soloItems) {
   return groups;
 }
 
-function sortedRosterBots(bots, byBot, isBotPinned) {
-  const ranked = bots.map(bot => {
-    const latest = byBot.get(bot.id)?.[0];
-    return { bot, pinned: Boolean(isBotPinned?.(bot)), time: latest?.updatedAt || latest?.createdAt || '' };
-  });
-  return ranked.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.time.localeCompare(a.time));
-}
-
 function deriveThreadTitle(item) {
   const custom = String(item?.customTitle || '').trim();
   if (custom) return custom;
@@ -153,30 +146,17 @@ export function createWorkRosterTree({
   api,
   host,
   getBots,
-  getGroups,          // 保留参数签名兼容
   getQuery,
-  getActiveState,     // () => ({ botId, groupId, runId, isNewThread })
-  botAvatarOf,        // 保留参数签名兼容
-  groupAvatarOf,      // 保留参数签名兼容
+  getActiveState,
   botDisplayNameOf,
-  isBotPinned,
   onSelectThread,     // ({ kind: 'bot', id, runId, projectCwd })
-  onNewThread,        // ({ kind: 'bot', id, projectCwd })
-  onBotContextMenu,   // 保留参数签名兼容
-  onGroupContextMenu, // 保留参数签名兼容
+  onNewThread,        // ({ projectCwd })
   promptText,         // ({ title, value, placeholder, confirmLabel }) => Promise<string|null>
   confirmDanger,      // ({ title, message, confirmLabel }) => Promise<boolean>
   onViewModeChange,
   onFocusedSnapshot,
   onThreadDeleted,    // (runId, deletedIds) => void
 } = {}) {
-  // 保持未使用回调参数的向后兼容性引用
-  void getGroups;
-  void botAvatarOf;
-  void groupAvatarOf;
-  void onBotContextMenu;
-  void onGroupContextMenu;
-
   if (!host) {
     return {
       refresh: async () => {},
@@ -258,35 +238,8 @@ export function createWorkRosterTree({
   window.addEventListener('pointercancel',endPointer,true);
   window.addEventListener('blur',()=>endPointer());
 
-  function pickDefaultSoloBotId(bots, activeState) {
-    const validIds = new Set(bots.map(b => b.id));
-    if (activeState?.botId && (!validIds.size || validIds.has(activeState.botId))) {
-      return activeState.botId;
-    }
-    const soloSorted = [...catalogItems].sort(compareThreadsDesc);
-    for (const it of soloSorted) {
-      if (it.botId && (!validIds.size || validIds.has(it.botId))) return it.botId;
-    }
-    const byBot = new Map();
-    for (const it of soloSorted) {
-      if (!it.botId) continue;
-      if (!byBot.has(it.botId)) byBot.set(it.botId, []);
-      byBot.get(it.botId).push(it);
-    }
-    const ranked = sortedRosterBots(bots, byBot, isBotPinned);
-    if (ranked[0]?.bot?.id) return ranked[0].bot.id;
-    return bots[0]?.id || activeState?.botId || 'ai-claude';
-  }
-
   function triggerNewSoloThread(projectCwd = '') {
-    const bots = getBots?.() || [];
-    const activeState = getActiveState?.() || {};
-    const targetBotId = pickDefaultSoloBotId(bots, activeState);
-    onNewThread?.({
-      kind: 'bot',
-      id: targetBotId,
-      ...(projectCwd ? { projectCwd } : {}),
-    });
+    return onNewThread?.({ projectCwd });
   }
 
   function setViewMode(mode) {
@@ -318,7 +271,7 @@ export function createWorkRosterTree({
   function paintCatalog() {
     const nextFp = JSON.stringify(catalogItems.map(it => [
       it.id, it.status, it.updatedAt, it.customTitle, it.titleText, it.text, it.createdAt,
-      it.projectCwd, it.managedWorkspace, it.botId, it.pinned,
+      it.projectCwd, it.managedWorkspace, it.botId, it.pinned, !!it.needsVerification,
     ]));
     if (nextFp === catalogFingerprint) return;
     catalogFingerprint = nextFp;
@@ -335,14 +288,16 @@ export function createWorkRosterTree({
       const item = catalogById.get(run.id);
       const known = item || awaitingCatalog.get(run.id);
       if (known && (known.botId !== run.botId || known.lastSeq >= run.lastSeq)) continue;
+      const needsVerification = run.status === 'failed' && run.needsVerification === true;
       if (!item) {
         // The first receipt of a new task can arrive before its directory entry.
-        awaitingCatalog.set(run.id, {botId:run.botId, status:run.status, lastSeq:run.lastSeq});
+        awaitingCatalog.set(run.id, {botId:run.botId, status:run.status, lastSeq:run.lastSeq, needsVerification});
         if (awaitingCatalog.size > 1000) awaitingCatalog.delete(awaitingCatalog.keys().next().value);
         continue;
       }
       item.lastSeq = run.lastSeq;
-      if (item.status === run.status) continue;
+      if (item.status === run.status && !!item.needsVerification === needsVerification) continue;
+      item.needsVerification = needsVerification;
       started ||= !ACTIVE_STATUSES.has(item.status) && ACTIVE_STATUSES.has(run.status);
       item.status = run.status;
       changed = true;
@@ -367,6 +322,7 @@ export function createWorkRosterTree({
           if (known && known.botId === item.botId && known.lastSeq > item.lastSeq) {
             item.lastSeq = known.lastSeq;
             item.status = known.status;
+            item.needsVerification = known.needsVerification;
           }
           awaitingCatalog.delete(item.id);
         }
@@ -483,7 +439,7 @@ export function createWorkRosterTree({
     const isCurrent = !activeState.isNewThread && activeState.runId === item.id;
     const isRunning = ACTIVE_STATUSES.has(item.status) && !ATTENTION.has(item.status);
     const title = deriveThreadTitle(item);
-    const hasCustomProj = isRealLocalProjectCwd(item.projectCwd, item.managedWorkspace);
+    const hasCustomProj = isRealLocalProjectCwd(item);
 
     const row = document.createElement('div');
     row.className = [
@@ -503,7 +459,7 @@ export function createWorkRosterTree({
     mainBtn.title = hasCustomProj ? `${title}\n${item.projectCwd}` : title;
     mainBtn.innerHTML = `<span class="wrt-thread-title">${esc(title)}</span>${isRunning ? `<span class="wrt-spinner" role="status" aria-label="运行中" title="任务进行中">${SPINNER_SVG}</span>` : ''}`;
 
-    if (ATTENTION.has(item.status)) mainBtn.append(taskStatus(item.status));
+    if (ATTENTION.has(item.status)) mainBtn.append(taskStatus(item.status, item.needsVerification));
     mainBtn.onclick = () => {
       onSelectThread?.({
         kind: 'bot',
@@ -603,7 +559,11 @@ export function createWorkRosterTree({
         count.textContent = String(proj.items.length);
         headBtn.append(count);
         const status = [...ATTENTION.keys()].find(key => proj.items.some(it => it.status === key));
-        if (status) headBtn.append(taskStatus(status));
+        if (status) {
+          const pendingOnly = status === 'failed' &&
+            proj.items.every(it => it.status !== 'failed' || it.needsVerification);
+          headBtn.append(taskStatus(status, pendingOnly));
+        }
         if (running) {
           const spinner = document.createElement('span');
           spinner.className = 'wrt-spinner';
@@ -675,7 +635,7 @@ export function createWorkRosterTree({
 
     // Collapsing a folder must not move its children into the flat list.
     if (projectSection) {
-      soloItems = soloItems.filter(it => !isRealLocalProjectCwd(it.projectCwd, it.managedWorkspace));
+      soloItems = soloItems.filter(it => !isRealLocalProjectCwd(it));
       if (!soloItems.length) return frag;
     }
     const heading = attentionOnly ? '需要关注' : projectSection ? '其他会话' : '最近';
@@ -807,7 +767,7 @@ export function createWorkRosterTree({
       const title = document.createElement('span');
       title.className = 'wrt-approval-title';
       const owner = botMap.get(target.botId) || target.botId;
-      const project = isRealLocalProjectCwd(target.projectCwd, target.managedWorkspace)
+      const project = isRealLocalProjectCwd(target)
         ? formatProjectLabel(target.projectCwd) : '';
       const context = document.createElement('span');
       context.className = 'wrt-approval-context';

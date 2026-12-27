@@ -1,6 +1,5 @@
 // DimensionAgent 全 Windows 原生工坊 · WebView2 浏览器 · 单人蓝图 · 旁聊参谋端到端真机验收脚本
 // 用法：
-//   node tests/native-work-browser-blueprint-e2e.mjs
 //   node tests/native-work-browser-blueprint-e2e.mjs --exe build/DImensionagent-native.exe --ui ui --output build/stage-verify-tests/native-e2e
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -1022,7 +1021,7 @@ async function main() {
         pass('支柱⑥ 三套单人蓝图预设 (creator_reviewer / parallel_research / plan_build_verify) 全部生成合法 DAG 且 agent 节点均为 botMode="none"', presetSummary);
 
         // ====================================================================
-        // 支柱 ⑦-B：UI 静态资源与最新确认设计实机校验（原图开屏无扫光 / Chat 原版手账 + Work 7 时段解耦 / Work 底栏新控件 / 16 张透明 PNG 精灵图 / A/B/C/D 选项模板 / 零 is-draft 假新会话）
+        // 支柱 ⑦-B：UI 静态资源与最新确认设计实机校验（原图开屏无扫光 / Chat 常用伙伴与 Work 7 时段问候 / Work 底栏新控件 / 16 张透明 PNG 精灵图 / A/B/C/D 选项模板 / 零 is-draft 假新会话）
         // ====================================================================
         const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
         const assertValidTransparentPng = (buf, label, expectedDims) => {
@@ -1056,7 +1055,9 @@ async function main() {
         assert(!indexHtmlRes.text.includes('你的 Dot'), 'index.html 不得包含「你的 Dot」');
         assert(!indexHtmlRes.text.includes('接待模型'), 'index.html 仍残留「接待模型」文案');
         assert(!/cortico|cotico/i.test(indexHtmlRes.text), 'index.html 仍残留 Cortico/cotico 字样');
-        assert(indexHtmlRes.text.includes('brandModeBtn'), 'index.html 缺少极简产品下拉切换器 #brandModeBtn');
+        assert(indexHtmlRes.text.includes('id="brandModeMenu"') &&
+            indexHtmlRes.text.includes('data-brand-target="chat"') &&
+            indexHtmlRes.text.includes('data-brand-target="work"'), 'Chat 与 Work 须可分别一键切换');
         assert(indexHtmlRes.text.includes('chatHeaderSwitchBtn'), 'index.html 顶部浮动胶囊缺少双箭头角色切换按钮 #chatHeaderSwitchBtn');
         assert(
             indexHtmlRes.text.includes('bootBrandImg') && indexHtmlRes.text.includes('startup-wordmark.png'),
@@ -1084,11 +1085,9 @@ async function main() {
         assert(!appJsRes.text.includes('pixel-theater'), 'ui/app.js 仍残留 pixel-theater 引用');
         assert(!appJsRes.text.includes('接待模型'), 'ui/app.js 仍残留「接待模型」文案');
         assert(!/cortico|cotico/i.test(appJsRes.text), 'ui/app.js 仍残留 Cortico/cotico 字样');
-        assert(appJsRes.text.includes('startup-wordmark.png'), 'ui/app.js 缺少 Chat 原版欢迎页 startup-wordmark.png');
-        assert(
-            appJsRes.text.includes('getWorkTimeSlotGreeting') && appJsRes.text.includes('welcome-solo-greeting'),
-            'ui/app.js 缺少 Work 7 时段独立单句问候 welcome-solo-greeting'
-        );
+        assert(appJsRes.text.includes('chatWelcome(homePeople(), onboarding)') &&
+            appJsRes.text.includes('onHomeShortcut'), 'Chat 首页缺少常用伙伴与操作入口');
+        assert(appJsRes.text.includes('workWelcome(false)'), 'Work 首页缺少新建任务入口');
         assert(appJsRes.text.includes('createWorkPetCompanion'), 'ui/app.js 未挂载 createWorkPetCompanion');
         assert(
             appJsRes.text.includes('workEngineToggleBtn') &&
@@ -1101,8 +1100,10 @@ async function main() {
         const animeFxJsRes = await response('/dimension-ui/anime-fx.js', undefined, 'GET');
         assert.equal(animeFxJsRes.status, 200, `GET /dimension-ui/anime-fx.js 返回非 200: ${animeFxJsRes.status}`);
         assert(
-            animeFxJsRes.text.includes('getAtelierGreeting') && animeFxJsRes.text.includes('灵感羊皮卷'),
-            'ui/anime-fx.js 应保留 Chat 原版欢迎页手账文案 getAtelierGreeting / 灵感羊皮卷'
+            animeFxJsRes.text.includes('chatWelcome(') && animeFxJsRes.text.includes('home-people') &&
+            animeFxJsRes.text.includes("shortcuts('search', 'group')") &&
+            animeFxJsRes.text.includes("shortcuts('attach', 'cwd', 'templates')"),
+            '首页缺少伙伴、群聊、附件、目录或模板快捷入口'
         );
         assert(
             animeFxJsRes.text.includes('getWorkTimeSlotGreeting'),
@@ -1167,6 +1168,7 @@ async function main() {
             !/className\s*=\s*['"][^'"]*claude-thread-bar|classList\.(?:add|toggle)\(\s*['"]claude-thread-bar['"]|class\s*=\s*['"][^'"]*claude-thread-bar/.test(workSessionJsRes.text),
             'ui/work-session-ui.js 仍残留已移除的 .claude-thread-bar 顶部工具横栏渲染'
         );
+        assert(workSessionJsRes.text.includes('workWelcome()'), '新建任务应复用 Work 问候和快捷入口');
         assert(!workSessionJsRes.text.includes('历史群 Work'), 'ui/work-session-ui.js 仍残留已取消的「历史群 Work」横幅或文案');
         assert(!/cortico|cotico/i.test(workSessionJsRes.text), 'ui/work-session-ui.js 仍残留 Cortico/cotico 字样');
 
@@ -1188,7 +1190,7 @@ async function main() {
         assert(!dockJsRes.text.includes('wb-pane-sidechat'), 'ui/work-artifacts-dock.js 仍残留旧右侧旁聊大面板');
         assert(!/cortico|cotico/i.test(dockJsRes.text), 'ui/work-artifacts-dock.js 仍残留 Cortico/cotico 字样');
 
-        pass('支柱⑦-B 实机 UI 静态资源对齐确认设计（原图开屏无扫光、Chat 原版手账 + Work 7 时段解耦、Work 底栏折叠控件、16 张透明 PNG 精灵图、主/旁聊 A/B/C/D 选项模板、零 is-draft 假新会话）', {
+        pass('支柱⑦-B 实机 UI 静态资源对齐确认设计（原图开屏无扫光、Chat 常用伙伴与 Work 7 时段问候、Work 底栏折叠控件、16 张透明 PNG 精灵图、主/旁聊 A/B/C/D 选项模板、零 is-draft 假新会话）', {
             verifiedPetSprites,
         });
 

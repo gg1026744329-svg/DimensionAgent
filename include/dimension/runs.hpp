@@ -33,6 +33,34 @@ struct WorkBlocked : std::runtime_error {
 };
 
 struct FileEditBatch;
+// Public routing identity only. Never pass the provider key to an executor.
+// A read batch gets a fair share of the envelope before decoding, so a few
+// high-entropy photos cannot crowd out the last comparison or flood history.
+struct VisualRequest {
+    std::string provider, model;
+    std::size_t tokens=0, encoded_bytes=0;
+    static bool wants_pixels(const ToolCall& call) {
+        if(call.name!="view_image" && call.name!="read_attachment" && call.name!="read_document")return false;
+        try {
+            const auto args=Json::parse(call.arguments);
+            if(call.name=="read_attachment" || call.name=="read_document") {
+                const auto* action=args.find("action");
+                return action && action->is_string() && action->as_string()=="image";
+            }
+            const auto* info=args.find("infoOnly");
+            return !info || !info->is_bool() || !info->as_bool();
+        }catch(const std::exception&) {return false;}
+    }
+    static VisualRequest share(const ModelConfig& config,std::size_t tokens,std::size_t bytes,std::size_t count) {
+        if(!count)count=1;
+        if(count>model_image_count_limit)count=model_image_count_limit;
+        // Below the cost of a single tile keep the first usable pictures.
+        const auto slots=tokens/2304U;
+        if(slots<count)count=slots ? slots : 1;
+        return {config.provider_id,config.model,tokens/count,bytes/count};
+    }
+};
+
 struct RunExecutionContext {
     std::string run_id;
     std::string bot_id;
@@ -52,6 +80,32 @@ struct RunExecutionContext {
     // Number of inputs at the start of a new text-only follow-up. Only a
     // matching local task may keep the original focused catalog. Never stored.
     std::size_t followup_inputs = 0;
+    // Only a single original instruction followed by authenticated, fixed
+    // Continue controls can reuse the initial local catalog.
+    std::size_t continued_inputs = 0;
+    // Unfinished delivery only. Resuming with a new instruction may change
+    // the catalog, but a whole read must still refresh the same source.
+    using TableSources = std::map<std::string,std::pair<std::string,std::string>>;
+    std::shared_ptr<const TableSources> table_sources{};
+    // Relative project paths observed in this unfinished delivery. The executor
+    // resolves them again after approval, immediately before a test starts.
+    struct CheckPath {
+        std::string name;
+        bool diagnostic_candidate=false;
+        // True only for an observed project text file. It does not grant
+        // larger writes, exports, or unbounded test directory scanning.
+        bool text_snapshot=false;
+    };
+    std::vector<CheckPath> check_paths{};
+    // An explicit request to inspect the whole input, never an access grant.
+    bool require_read_coverage=false;
+    // Explicitly excluded named checks for this invocation's directory.
+    // Also applies when a literal node command matches a package script.
+    std::vector<std::string> skipped_package_checks{};
+    std::optional<VisualRequest> visual{};
+    // Names for displaying compatible plugin routes only. Permission checks
+    // still run for each call. Never accept this catalog from model input.
+    std::shared_ptr<const Json> harness_tools{};
 };
 
 // Evidence comes from the trusted executor, never from model prose. An artifact
@@ -70,6 +124,11 @@ struct ToolExecution {
     std::string pause_reason;
     // Executor-only versions of workspace artifacts, keyed by their durable path.
     Json file_proofs;
+    // Transient executor identity for a whole-file read. Never serialized.
+    struct ReadOrigin { std::string root, path; };
+    std::optional<ReadOrigin> read_origin{};
+    // Private, durable test inputs. Never artifact proofs or model evidence.
+    Json check_inputs{};
 };
 
 using RunModelCaller = std::function<ModelReply(
@@ -150,7 +209,13 @@ struct RunCallbacks {
     std::function<bool(const RunExecutionContext&)> passthrough_cli;
     // Returns a recoverable delivery error when selected file evidence no longer
     // matches the workspace. Runs outside the service lock before acceptance.
-    std::function<std::string(const Json&, std::stop_token)> check_delivery_files;
+    // The optional map is pre-keyed by selected output paths only. Fill those
+    // entries from the same bytes as the successful digest comparison.
+    using VerifiedText = std::map<std::string,std::string>;
+    std::function<std::string(const Json&, std::stop_token, VerifiedText*)> check_delivery_files;
+    // Called outside the run lock. Only turns reported to the coordinator
+    // before its current model response count as available for review.
+    std::function<Json::Array(const RunExecutionContext&, const std::map<std::string,int>&)> pending_member_reviews;
 };
 
 // The model may receive 65 definitions including task_finish. Work reserves
@@ -274,7 +339,8 @@ public:
     void approval_event(const RunExecutionContext&, const std::string& approval_id, bool waiting);
     // Appends a live sub-step event (e.g. native CLI stream step, broker enrichment, or member whisper)
     // to an active run attempt without altering scheduling state.
-    void custom_event(const RunExecutionContext&, const std::string& type, Json data);
+    // A member's host-observed input is kept out of the event and model text.
+    void custom_event(const RunExecutionContext&, const std::string& type, Json data, Json member_input = {});
     enum class ListView { Brief, Catalog, SessionIndex };
     Json list(const std::string& bot_id = {}, const std::string& group_id = {},
               std::size_t limit = 100, ListView view = ListView::Brief) const;

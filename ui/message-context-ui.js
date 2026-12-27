@@ -85,7 +85,7 @@ export function messageActionNotice(text, { level, duration } = {}) {
   const kind = level || (/失败|错误|无法|未能|出错|拒绝|中断/.test(message) ? 'error' : /^(✦\s*)?已|成功/.test(message) ? 'success' : 'info');
   const host = toastHost();
   const dup = [...host.children].find((node) => node.dataset.message === message && !node.classList.contains('is-leaving'));
-  if (dup) { dup.restartTimer?.(); return; }
+  if (dup) { dup.restartTimer?.(); return dup.dismiss; }
   const item = document.createElement('div');
   item.className = `dimension-toast is-${kind}`;
   item.dataset.message = message;
@@ -99,6 +99,7 @@ export function messageActionNotice(text, { level, duration } = {}) {
   item.append(icon, body);
   const leave = () => {
     if (item.classList.contains('is-leaving')) return;
+    clearTimeout(timer);
     item.classList.add('is-leaving');
     setTimeout(() => item.remove(), 220);
   };
@@ -119,6 +120,8 @@ export function messageActionNotice(text, { level, duration } = {}) {
   host.append(item);
   while (host.children.length > 4) host.firstElementChild.remove();
   item.restartTimer();
+  item.dismiss = leave;
+  return leave;
 }
 if (typeof window !== 'undefined') window.__dimensionToast = messageActionNotice;
 

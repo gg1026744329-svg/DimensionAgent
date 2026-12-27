@@ -277,6 +277,10 @@ HttpGetResult winhttp_get(const std::string& url, int timeout_ms, std::stop_toke
         return res;
     }
     std::string buf;
+    // Some catalogues render the search filters before the first result.
+    const auto body_limit = url.starts_with("https://search.suning.com/") ||
+        url.starts_with("https://search.dangdang.com/") || url.starts_with("https://www.ikea.cn/cn/zh/search/?q=")
+        ? 768U * 1024U : kMaxHttpResponseBytes;
     buf.reserve(8192);
     std::array<char, 4096> chunk{};
     for (;;) {
@@ -287,14 +291,14 @@ HttpGetResult winhttp_get(const std::string& url, int timeout_ms, std::stop_toke
         DWORD avail = 0;
         if (!WinHttpQueryDataAvailable(req.h, &avail) || avail == 0) break;
         DWORD to_read = static_cast<DWORD>(std::min<std::size_t>(avail, chunk.size()));
-        if (buf.size() + to_read > kMaxHttpResponseBytes) {
-            to_read = static_cast<DWORD>(kMaxHttpResponseBytes - buf.size());
+        if (buf.size() + to_read > body_limit) {
+            to_read = static_cast<DWORD>(body_limit - buf.size());
         }
         if (to_read == 0) break;
         DWORD got = 0;
         if (!WinHttpReadData(req.h, chunk.data(), to_read, &got) || got == 0) break;
         buf.append(chunk.data(), got);
-        if (buf.size() >= kMaxHttpResponseBytes) break;
+        if (buf.size() >= body_limit) break;
     }
     res.body = std::move(buf);
     return res;
@@ -745,7 +749,7 @@ std::string normalize_source(std::string_view src) {
 bool scope_matches(std::string_view scope, std::string_view bot_id, std::string_view group_id) {
     if (scope.empty() || scope == "global") return true;
     if (scope.starts_with("bot:")) {
-        return !bot_id.empty() && scope.substr(4) == bot_id;
+        return group_id.empty() && !bot_id.empty() && scope.substr(4) == bot_id;
     }
     if (scope.starts_with("group:")) {
         return !group_id.empty() && scope.substr(6) == group_id;
@@ -840,7 +844,7 @@ std::vector<LoreEntry> heuristic_extract_lore(std::string_view user_text,
     if (text.size() < 10 || text.size() > 900) return out;
 
     static constexpr std::string_view kPatterns[] = {
-        "的意思是", "指的是", "是指", "就是指", "其实是指", "其实是", "是个梗，", "是个梗,", "是一个梗，", "是一个梗,", "的缩写是", "外号叫"
+        "的意思是", "指的是", "其实是指", "就是指", "是指", "是个梗，", "是个梗,", "是一个梗，", "是一个梗,", "的缩写是", "外号叫"
     };
     for (auto sep : kPatterns) {
         const auto pos = text.find(sep);
@@ -865,7 +869,15 @@ std::vector<LoreEntry> heuristic_extract_lore(std::string_view user_text,
                 lhs = strip_leading_quote_punct(lhs);
             }
         }
-        if (lhs.size() < 2 || lhs.size() > 48) continue;
+        for (std::string_view prefix:{"我们的暗号","我们说的暗号","这个词","这句黑话"})
+            if (lhs.starts_with(prefix) && lhs.size()>prefix.size()) {
+                lhs=strip_leading_quote_punct(std::string_view(lhs).substr(prefix.size()));
+                break;
+            }
+        if (lhs.size() < 2 || lhs.size() > 48 || lhs=="我" || lhs=="你" || lhs=="大家" ||
+            lhs=="我们" || lhs=="这个" || lhs=="那个" || lhs=="这个梗" || lhs=="这个词" ||
+            lhs=="暗号" || lhs=="我们的暗号" || lhs=="这" || lhs=="那" || lhs=="他" || lhs=="她" ||
+            contains_any(lhs,{"你说的","我说的","我刚才","刚刚","不是","以为","你觉得","什么","为什么"})) continue;
 
         LoreEntry e;
         e.title = clip_utf8(lhs, 64);
@@ -1472,9 +1484,9 @@ std::vector<WebLookupItem> ChatWebLookupEngine::parse_custom_response(std::strin
 
 WebLookupResult ChatWebLookupEngine::lookup(std::string_view raw_query,
                                             std::stop_token stop,
-                                            int timeout_ms) {
+                                            int timeout_ms, bool public_search) {
     WebLookupResult res;
-    const auto query = clip_utf8(collapse_spaces(raw_query), 120);
+    const auto query = clip_utf8(collapse_spaces(raw_query), public_search ? 240 : 120);
     res.query = query;
     if (query.size() < 2) {
         res.error = "查询词过短";
@@ -1487,7 +1499,12 @@ WebLookupResult ChatWebLookupEngine::lookup(std::string_view raw_query,
     {
         std::lock_guard lock(impl_->mutex);
         cfg = impl_->config;
-        if (auto it = impl_->cache.find(cache_key); it != impl_->cache.end()) {
+        // Time-sensitive partner questions use the configured search engines only.
+        // Keep them separate from the entertainment cache and its shortened keywords.
+        if (public_search) {
+            cfg.enable_baike = cfg.enable_bilibili_detail = cfg.enable_cnmeme = cfg.enable_wikipedia = false;
+            cfg.priority_domains.clear();
+        } else if (auto it = impl_->cache.find(cache_key); it != impl_->cache.end()) {
             if (it->second.expires_at_ms > t_now) {
                 auto cached = it->second.result;
                 cached.from_cache = true;
@@ -1498,8 +1515,8 @@ WebLookupResult ChatWebLookupEngine::lookup(std::string_view raw_query,
     }
 
     const int eff_timeout = std::clamp(timeout_ms, 1000, 6000);
-    const std::string direct_bvid = extract_bvid(query);
-    const std::string core_query = extract_core_query(query);
+    const std::string direct_bvid = public_search ? std::string{} : extract_bvid(query);
+    const std::string core_query = public_search ? query : extract_core_query(query);
     const std::string core_low = to_lower_ascii(core_query);
     const std::string encoded_core = url_encode(core_query);
     const std::string encoded_raw = url_encode(query);
@@ -1605,6 +1622,7 @@ WebLookupResult ChatWebLookupEngine::lookup(std::string_view raw_query,
             tr.error = resp.error;
             if (resp.status >= 200 && resp.status < 300 && !resp.body.empty()) {
                 tr.items = parse_custom_response(resp.body, stag, slabel, target_url, sfmt, 3);
+                for(auto& item:tr.items)item.source_url_fallback=item.url==sanitize_http_url(target_url);
             }
             return tr;
         }));
@@ -1649,6 +1667,30 @@ WebLookupResult ChatWebLookupEngine::lookup(std::string_view raw_query,
         }
     }
 
+    // A public search engine may return a successful feed for an unrelated
+    // query. Keep a lexical anchor, including contiguous Chinese text without
+    // spaces. Do not impose this heuristic on user-defined search adapters.
+    if (public_search) {
+        const auto parts = tokenize_query(core_query);
+        std::erase_if(merged,[&](const WebLookupItem& item){
+            if (item.source!="bing" || parts.empty()) return false;
+            const auto hay=to_lower_ascii(item.title+" "+item.snippet);
+            for(const auto& part:parts) {
+                if(hay.find(part)!=hay.npos)return false;
+                if(!contains_non_ascii(part))continue;
+                std::vector<std::size_t> starts;
+                for(std::size_t i=0;i<part.size();++i)
+                    if((static_cast<unsigned char>(part[i])&0xc0)!=0x80)starts.push_back(i);
+                const std::size_t n=starts.size()>4?3:2;
+                starts.push_back(part.size());
+                for(std::size_t i=0;i+n<starts.size();++i) {
+                    auto term=std::string_view(part).substr(starts[i],starts[i+n]-starts[i]);
+                    if(hay.find(term)!=hay.npos)return false;
+                }
+            }
+            return true;
+        });
+    }
     if (merged.empty()) {
         res.ok = false;
         res.error = !first_err.empty() ? first_err : "no_results";
@@ -1691,6 +1733,7 @@ WebLookupResult ChatWebLookupEngine::lookup(std::string_view raw_query,
     res.ok = true;
     res.items = std::move(final_items);
     res.summary = std::move(summary);
+    if (public_search) return res;
 
     {
         std::lock_guard lock(impl_->mutex);
@@ -1737,6 +1780,10 @@ struct LorebookStore::Impl {
             for (const auto& item : arr->as_array()) {
                 if (auto parsed = entry_from_json(item)) {
                     if (parsed->id.empty()) parsed->id = random_short_id("lore_");
+                    if (parsed->source=="auto_learned") {
+                        const auto* source=item.find("sourceMessageId");
+                        if (source && source->is_string()) parsed->source_message_id=source->as_string();
+                    }
                     entries.push_back(std::move(*parsed));
                     if (entries.size() >= kMaxLoreEntries) break;
                 }
@@ -1746,7 +1793,13 @@ struct LorebookStore::Impl {
 
     void save_unlocked() const {
         A rows;
-        for (const auto& e : entries) rows.push_back(entry_to_json(e));
+        for (const auto& e : entries) {
+            auto row=entry_to_json(e);
+            // Provenance is local. Never attach one installation's message
+            // IDs to an exported dictionary or to a user-edited entry.
+            if (!e.source_message_id.empty()) row.as_object()["sourceMessageId"]=e.source_message_id;
+            rows.push_back(std::move(row));
+        }
         const Json doc = O{
             {"format", "dimension-lorebook-v1"},
             {"version", 1},
@@ -1783,7 +1836,6 @@ std::vector<LoreEntry> LorebookStore::match_entries(std::string_view text,
         const auto& e = impl_->entries[i];
         if (!e.enabled) continue;
         if (!scope_matches(e.scope, bot_id, group_id)) continue;
-
         int best_score = 0;
         int match_count = 0;
         for (const auto& trig : e.triggers) {
@@ -1836,17 +1888,44 @@ std::string LorebookStore::match_prompt(std::string_view text,
 }
 
 LoreEntry LorebookStore::upsert_entry(const LoreEntry& draft) {
+    return store_entry(draft,false,{}).value();
+}
+
+std::optional<LoreEntry> LorebookStore::create_entry(const LoreEntry& draft) {
+    return store_entry(draft,false,{},true);
+}
+
+std::optional<LoreEntry> LorebookStore::save_suggestion(const LoreEntry& entry, std::string_view source_id) {
+    return store_entry(entry,true,source_id);
+}
+
+void LorebookStore::forget_source(std::string_view scope, std::string_view source_id) {
+    if (source_id.empty() || scope.empty()) return;
+    std::lock_guard lock(impl_->mutex);
+    const auto count=std::erase_if(impl_->entries,[&](const LoreEntry& e) {
+        return e.scope==scope && e.source=="auto_learned" && e.source_message_id==source_id;
+    });
+    if (count) impl_->save_unlocked();
+}
+
+std::optional<LoreEntry> LorebookStore::store_entry(const LoreEntry& draft, bool automatic,
+                                                     std::string_view source_id, bool create_only) {
     LoreEntry clean;
-    clean.id = trim_copy(draft.id);
+    if (!automatic && !create_only) clean.id = trim_copy(draft.id);
     clean.title = clip_utf8(trim_copy(draft.title), 96);
     clean.meaning = clip_utf8(collapse_spaces(draft.meaning), 420);
     if (clean.title.empty() || clean.meaning.empty()) {
         throw std::runtime_error("词条名称与释义不能为空");
     }
     clean.scope = normalize_scope(draft.scope);
-    clean.source = normalize_source(draft.source);
-    clean.sticker_id = clip_utf8(trim_copy(draft.sticker_id), 64);
-    clean.enabled = draft.enabled;
+    if (!draft.scope.empty() && trim_copy(draft.scope)!=clean.scope)
+        throw std::runtime_error("词条的共享范围无效");
+    clean.source = automatic ? "auto_learned" : normalize_source(draft.source);
+    if (automatic) clean.source_message_id=source_id;
+    else {
+        clean.sticker_id = clip_utf8(trim_copy(draft.sticker_id), 64);
+        clean.enabled = draft.enabled;
+    }
 
     std::set<std::string> seen;
     for (const auto& raw_t : draft.triggers) {
@@ -1866,19 +1945,34 @@ LoreEntry LorebookStore::upsert_entry(const LoreEntry& draft) {
 
     // Update by ID or merge by normalized title within same scope
     const std::string title_key = normalize_trigger_key(clean.title);
+    if (automatic) {
+        // Only an explicit edit may change a curated entry, reactivate a
+        // disabled keyword or take over one of its aliases.
+        for (const auto& old : impl_->entries) {
+            if (old.scope!=clean.scope || (old.source=="auto_learned" && old.enabled)) continue;
+            const auto name=normalize_trigger_key(old.title);
+            if (name==title_key || seen.contains(name)) return std::nullopt;
+            for (const auto& alias:old.triggers) {
+                const auto key=normalize_trigger_key(alias);
+                if (key==title_key || seen.contains(key)) return std::nullopt;
+            }
+        }
+    }
     for (auto& existing : impl_->entries) {
         const bool same_id = !clean.id.empty() && existing.id == clean.id;
         const bool same_title_scope = clean.id.empty() &&
             normalize_trigger_key(existing.title) == title_key && existing.scope == clean.scope;
         if (same_id || same_title_scope) {
+            if (create_only) return std::nullopt;
             existing.title = clean.title;
             existing.meaning = clean.meaning;
             existing.triggers = clean.triggers;
             existing.scope = clean.scope;
             existing.source = clean.source;
+            existing.source_message_id = clean.source_message_id;
             existing.sticker_id = clean.sticker_id;
             existing.enabled = clean.enabled;
-            existing.updated_at_ms = t_now;
+            existing.updated_at_ms = std::max<std::int64_t>(t_now,existing.updated_at_ms+1);
             impl_->save_unlocked();
             return existing;
         }
@@ -1909,7 +2003,7 @@ std::optional<LoreEntry> LorebookStore::toggle_entry(std::string_view id, bool e
     for (auto& e : impl_->entries) {
         if (e.id == id) {
             e.enabled = enabled;
-            e.updated_at_ms = now_ms();
+            e.updated_at_ms = std::max<std::int64_t>(now_ms(),e.updated_at_ms+1);
             impl_->save_unlocked();
             return e;
         }
@@ -1931,12 +2025,19 @@ LorebookStore::ImportSummary LorebookStore::import_json(const Json& payload) {
     for (const auto& item : arr->as_array()) {
         auto parsed = entry_from_json(item);
         if (!parsed) { sum.skipped += 1; continue; }
+        const auto* scope=item.find("scope");
+        if (scope && (!scope->is_string() || (!scope->as_string().empty() && trim_copy(scope->as_string())!=parsed->scope))) {
+            ++sum.skipped;
+            continue;
+        }
         parsed->source = "imported";
         const auto tk = normalize_trigger_key(parsed->title);
         bool merged = false;
         for (auto& existing : impl_->entries) {
             if (normalize_trigger_key(existing.title) == tk && existing.scope == parsed->scope) {
                 existing.meaning = parsed->meaning;
+                existing.source = "imported";
+                existing.source_message_id.clear();
                 std::set<std::string> seen;
                 for (const auto& t : existing.triggers) seen.insert(normalize_trigger_key(t));
                 for (const auto& t : parsed->triggers) {
@@ -1945,7 +2046,7 @@ LorebookStore::ImportSummary LorebookStore::import_json(const Json& payload) {
                     }
                 }
                 if (!parsed->sticker_id.empty()) existing.sticker_id = parsed->sticker_id;
-                existing.updated_at_ms = t_now;
+                existing.updated_at_ms = std::max<std::int64_t>(t_now,existing.updated_at_ms+1);
                 merged = true;
                 sum.updated += 1;
                 break;
@@ -1966,10 +2067,11 @@ LorebookStore::ImportSummary LorebookStore::import_json(const Json& payload) {
     return sum;
 }
 
-Json LorebookStore::export_json() const {
+Json LorebookStore::export_json(std::string_view view) const {
     std::lock_guard lock(impl_->mutex);
     A rows;
-    for (const auto& e : impl_->entries) rows.push_back(entry_to_json(e));
+    for (const auto& e : impl_->entries)
+        if (view.empty() || e.scope=="global" || e.scope==view) rows.push_back(entry_to_json(e));
     return O{
         {"format", "dimension-lorebook-v1"},
         {"version", 1},
@@ -1977,56 +2079,86 @@ Json LorebookStore::export_json() const {
     };
 }
 
-Json LorebookStore::list_json() const {
+Json LorebookStore::list_json(std::string_view view) const {
     std::lock_guard lock(impl_->mutex);
     A rows;
     std::size_t enabled_count = 0;
     std::size_t auto_count = 0;
     for (const auto& e : impl_->entries) {
+        if (!view.empty() && e.scope!="global" && e.scope!=view) continue;
         if (e.enabled) ++enabled_count;
         if (e.source == "auto_learned") ++auto_count;
-        rows.push_back(entry_to_json(e));
+        auto item=entry_to_json(e);
+        if (!e.source_message_id.empty()) item.as_object()["linkedToMessage"]=true;
+        rows.push_back(std::move(item));
     }
+    const auto total=rows.size();
     return O{
         {"entries", std::move(rows)},
-        {"totalCount", static_cast<double>(impl_->entries.size())},
+        {"totalCount", static_cast<double>(total)},
         {"enabledCount", static_cast<double>(enabled_count)},
         {"autoLearnedCount", static_cast<double>(auto_count)},
     };
 }
 
-bool LorebookStore::has_learning_cue(std::string_view user_text, std::string_view prev_bot_text) {
-    if (user_text.size() < 8 || user_text.size() > 1400) return false;
-    const bool user_explains = contains_any(user_text, {
-        "的意思是", "指的是", "就是指", "是指", "是个梗", "是一个梗", "热梗", "网络梗",
-        "出自", "科普一下", "给你科普", "教你们", "教你个梗", "不是那个意思", "理解错了",
-        "黑话", "缩写是", "外号叫", "我们的暗号", "其实就是", "这梗讲的是", "记住这个梗"
-    });
-    if (user_explains) return true;
-    if (!prev_bot_text.empty() && user_text.size() >= 14) {
-        const bool bot_asked = contains_any(prev_bot_text, {
-            "什么梗", "没听过", "没听说过", "求科普", "给我科普", "断网", "漏课", "啥意思", "什么意思", "不懂这个"
-        });
-        if (bot_asked) return true;
+std::string LorebookStore::glossary_statement(std::string_view text) {
+    // Only unbox a short term directly followed by its definition. Leave
+    // reported sentences and any quotes in the explanation masked by the
+    // normal conversation rules. Evaluate privacy exclusions on the full text.
+    using S=std::string_view;
+    static constexpr std::pair<S,S> quotes[]={
+        {"「","」"},{"『","』"},{"“","”"},{"‘","’"},{"\"","\""}
+    };
+    for (const auto& [left,right]:quotes) {
+        const auto at=text.find(left);
+        if (at==S::npos) continue;
+        const auto begin=at+left.size();
+        const auto end=text.find(right,begin);
+        if (end==S::npos || end==begin || end-begin>48) continue;
+        const auto term=text.substr(begin,end-begin);
+        const auto rest=text.substr(end+right.size());
+        if (contains_any(term,{"。","，",",","！","!","？","?","：",":","\t","\r","\n","；",";","…","@","<",">"})) continue;
+        for (S def:{"的意思是","指的是","是指","就是指","的缩写是","是个梗","是一个梗","这个梗","这个词"})
+            if (rest.starts_with(def)) return std::string(text.substr(0,at))+std::string(term)+std::string(rest);
     }
-    return false;
+    return std::string(text);
 }
 
-LoreAutoLearnResult LorebookStore::auto_learn_from_turn(std::string_view user_text,
-                                                        std::string_view prev_bot_text,
-                                                        std::string_view bot_id,
-                                                        std::string_view group_id,
-                                                        const LightModelFn& light_model,
-                                                        bool default_global) {
-    LoreAutoLearnResult res;
-    if (!has_learning_cue(user_text, prev_bot_text)) return res;
-    res.triggered = true;
+bool LorebookStore::may_answer_term_question(std::string_view text) {
+    return text.size()>=14 && text.size()<=1400 &&
+        contains_any(text,{"就是","代表","指代","比喻","形容","简称","缩写","调侃","自嘲","大家会说",
+                           "大家叫","说的是","用来","意思","玩笑","谐音","开玩笑","的说法","暗号","的梗"});
+}
 
-    const std::string target_scope = default_global
-        ? std::string("global")
-        : (!group_id.empty() ? ("group:" + std::string(group_id))
-                             : (!bot_id.empty() ? ("bot:" + std::string(bot_id)) : std::string("global")));
+bool LorebookStore::has_learning_cue(std::string_view user_text, std::string_view prev_bot_text) {
+    if (user_text.size() < 8 || user_text.size() > 1400) return false;
+    const auto text=trim_copy(user_text);
+    // A question about a word is not a definition, and a clarification
+    // of someone's mood/intent should never create a glossary card.
+    if (text.empty() || text.ends_with("?") || text.ends_with("？") ||
+        contains_any(text,{"说，","说：","说:","说过，","说过：","写道","原话是","转述","引用","比如说",
+                           "老师说","同桌说","朋友说","他们说","她说","他说","有人说","我听说","人家说",
+                           "别学","不要学","不用学","别记","不用记","不要记","不许记","不要保存","别保存",
+                           "别入库","不要入库","不用入库","不要存","别存","别收录","不要收录","别当成梗",
+                           "是什么意思","啥意思啊","什么意思呀","我的意思是","你的意思是","他的意思是","她的意思是",
+                           "我是指","你是指","我指的是","你指的是"})) return false;
+    if (contains_any(text,{"的意思是","指的是","就是指","是指","是个梗","是一个梗","的梗出自",
+                          "源自","出自","给你科普","教你们","教你个梗","缩写是","外号叫","我们的暗号",
+                          "这梗讲的是","记住这个梗","我们说的暗号"})) return true;
+    if (contains_any(text,{"黑话","网络梗","热梗","科普一下","这个梗","这个词","的缩写"}) &&
+        contains_any(text,{"就是","其实","代表","表示","用来","叫做","形容","意思","专指","简写","全称","这么用"})) return true;
+    if (prev_bot_text.empty() || user_text.size() < 14) return false;
+    const bool bot_asked=contains_any(prev_bot_text,{"什么梗","求科普","给我科普","啥意思","什么意思","不懂这个",
+                                                  "什么暗号","什么缩写","什么黑话","什么典故","没听过这个词"});
+    return bot_asked && may_answer_term_question(text);
+}
 
+std::vector<LoreEntry> LorebookStore::suggest_entries(std::string_view user_text, std::string_view prev_bot_text,
+                                                         std::string_view bot_id, std::string_view group_id,
+                                                         const LightModelFn& light_model, bool default_global) {
+    if (!has_learning_cue(user_text,prev_bot_text) || (!default_global && bot_id.empty() && group_id.empty())) return {};
+    const auto target_scope=default_global ? std::string("global")
+        : !group_id.empty() ? "group:"+std::string(group_id) : "bot:"+std::string(bot_id);
     std::vector<LoreEntry> candidates;
     if (light_model) {
         const std::string sys =
@@ -2053,26 +2185,61 @@ LoreAutoLearnResult LorebookStore::auto_learn_from_turn(std::string_view user_te
             if (first_br != std::string::npos && last_br != std::string::npos && last_br > first_br) {
                 const auto parsed = Json::parse(raw.substr(first_br, last_br - first_br + 1), 65536);
                 if (parsed.is_array()) {
+                    // An explicit [] is a decision to learn nothing. Fallback
+                    // extraction is reserved for an unavailable or broken reply.
+                    const auto source=to_lower_ascii(user_text);
+                    const auto prior=to_lower_ascii(prev_bot_text);
+                    const bool follows_question=contains_any(prior,{"什么梗","什么暗号","什么意思","啥意思","缩写","科普"});
+                    const auto present=[&](std::string_view keyword) {
+                        const auto key=normalize_trigger_key(keyword);
+                        if (key.size()<2 || key=="我" || key=="你" || key=="他" || key=="她" || key=="我们" ||
+                            key=="大家" || key=="意思" || key=="这个" || key=="那个" || key=="暗号" || key=="黑话" ||
+                            key=="这个梗" || key=="这个词" || key=="这个暗号") return false;
+                        return source.find(key)!=source.npos || (follows_question && prior.find(key)!=prior.npos);
+                    };
                     for (const auto& item : parsed.as_array()) {
-                        if (auto e = entry_from_json(item)) {
-                            e->scope = target_scope;
-                            e->source = "auto_learned";
-                            candidates.push_back(std::move(*e));
-                            if (candidates.size() >= 2) break;
+                        // Only the three descriptive fields can come from a
+                        // model. Identity, scope and visibility are local.
+                        if (!item.is_object()) continue;
+                        O safe;
+                        for (const auto field : {"title","triggers","meaning"})
+                            if (const auto* value=item.find(field)) safe[field]=*value;
+                        auto e=entry_from_json(safe);
+                        if (!e) continue;
+                        std::erase_if(e->triggers,[&](const auto& trigger){return !present(trigger);});
+                        if (e->triggers.empty()) {
+                            if (!present(e->title)) continue;
+                            e->triggers={e->title};
+                        } else if (!present(e->title)) {
+                            const auto& term=e->triggers.front();
+                            if (e->title!=term+"梗" && e->title!=term+"暗号") e->title=term;
                         }
+                        e->scope=target_scope;
+                        e->source="auto_learned";
+                        candidates.push_back(std::move(*e));
+                        if (candidates.size()>=2) break;
                     }
+                    return candidates;
                 }
             }
         } catch (...) {}
     }
 
-    if (candidates.empty()) {
-        candidates = heuristic_extract_lore(user_text, target_scope);
-    }
+    return heuristic_extract_lore(user_text,target_scope);
+}
 
-    for (const auto& cand : candidates) {
+LoreAutoLearnResult LorebookStore::auto_learn_from_turn(std::string_view user_text,
+                                                        std::string_view prev_bot_text,
+                                                        std::string_view bot_id,
+                                                        std::string_view group_id,
+                                                        const LightModelFn& light_model,
+                                                        bool default_global) {
+    LoreAutoLearnResult res;
+    res.triggered=has_learning_cue(user_text,prev_bot_text);
+    if (!res.triggered) return res;
+    for (const auto& cand:suggest_entries(user_text,prev_bot_text,bot_id,group_id,light_model,default_global)) {
         try {
-            res.learned.push_back(upsert_entry(cand));
+            if (auto saved=save_suggestion(cand,{})) res.learned.push_back(std::move(*saved));
         } catch (...) {}
     }
     return res;

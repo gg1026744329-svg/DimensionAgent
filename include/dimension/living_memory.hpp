@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -23,6 +24,19 @@ enum class MemoryVisibility {
 
 // Automatic task summaries are for conversation, never implicit input to another job.
 enum class WorkEpisodeRecall { Conversation, Exclude };
+// Read policy applies to Chat enrichment only. Capture and ordinary chat
+// history have their own independent lifecycles.
+enum class ChatMemoryUse { Topic, ConfirmedFacts, Off };
+
+// Output of one live Chat lookup. The raw history bridge must use the
+// same scope decision as the episode and Work bridges, never re-route.
+struct ChatRecallRoute {
+    bool local_only{};
+    bool asks_group{};
+    bool recent_chat{};
+    std::vector<Group> rooms;
+    [[nodiscard]] const Group* room(std::string_view id, Mode mode) const;
+};
 
 struct WorkBridgeEpisode {
     std::string run_id;
@@ -85,7 +99,44 @@ public:
         const std::set<Id>& muted_ids = {},
         std::optional<std::int64_t> now_ms = {},
         bool chat_affect_softening = false,
-        WorkEpisodeRecall work_episodes = WorkEpisodeRecall::Conversation) const;
+        WorkEpisodeRecall work_episodes = WorkEpisodeRecall::Conversation,
+        Id chat_message_id = 0,
+        ChatMemoryUse use = ChatMemoryUse::Topic,
+        ChatRecallRoute* resolved_route = nullptr) const;
+    [[nodiscard]] static bool skip_chat_recall(std::string_view query);
+    [[nodiscard]] static bool retracts_chat_turn(std::string_view query);
+
+    // Record one persisted, user-authored Chat turn. Capture never calls the
+    // provider. References are scoped to an exact bot and conversation.
+    DistillationResult record_chat_turn(const std::string& bot_id, const Message& message,
+                                        bool skip = false, std::optional<std::int64_t> now_ms = {});
+    // Explicit note from the editor or message menu. A linked source is
+    // for the user to inspect only, never a route around confirmation.
+    [[nodiscard]] Memory propose_chat_note(const std::string& bot_id, const std::string& group_id,
+        const std::string& text, Id source_id, bool& inserted);
+    // A confirmation with a conflicting old fact means "keep both".
+    // Consolidation must respect that decision after a restart as well.
+    void confirm_chat_fact(const Memory& candidate, std::int64_t expected_revision);
+    void skip_history_through(const std::string& bot_id, const std::string& group_id, Id message_id);
+    struct ChatSource {
+        Id message_id{};
+        bool can_revisit{};
+        std::int64_t expires_at_ms{};
+        Id superseded_by{};
+    };
+    [[nodiscard]] std::map<Id, ChatSource> chat_sources(const std::string& bot_id,
+        const std::string& group_id, std::optional<std::int64_t> now_ms = {}, bool mid = false) const;
+    [[nodiscard]] std::map<Id,Memory> candidate_conflicts(const std::string& bot_id,
+        const std::string& group_id, const std::vector<Memory>& page) const;
+    // A fulfilled plan is history, not an invitation. Keep the confirmed
+    // record user-editable, and never revise it to manufacture an outcome.
+    [[nodiscard]] std::set<Id> finished_chat_plans(const std::string& bot_id, const std::string& group_id,
+        const std::vector<Memory>& rows, const std::set<Id>& muted_ids, bool include_cues,
+        std::optional<std::int64_t> now_ms = {}, Id through = 0) const;
+    // Stable UI category of a supported conversational fact. Empty for free text.
+    [[nodiscard]] static std::string chat_fact_context(std::string_view text);
+    [[nodiscard]] static bool facts_conflict(std::string_view a, std::string_view b);
+    [[nodiscard]] static bool exclude_from_learning(std::string_view text);
 
     // Records a completed Work collaboration into the Bot's cross-mode episodic memory bridge.
     void record_work_episode(const WorkBridgeEpisode& episode);

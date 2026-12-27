@@ -9,7 +9,8 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
-import {codexRoots,localCodexConfig,projectSkillRoots,projectSkillVersion,skillPage} from './codex-skills.mjs';
+import {codexCatalog,localCodexConfig,projectSkillRoots,projectSkillVersion,skillPage} from './codex-skills.mjs';
+import {aliases,pluginList,pluginRoute} from './codex-plugins.mjs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -174,6 +175,8 @@ async function scanSkillDirRecursive(rootDir, sourceHarness, outMap, maxDepth = 
   const project=sourceHarness==='project';
   for (const entry of entries.sort((a,b)=>a.name.localeCompare(b.name,'en'))) {
     if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+    if (!curDepth && info.onlyEntry && entry.name!==info.onlyEntry)continue;
+    if (info.referenceOnly && !Object.hasOwn(info.pins,entry.name))continue;
     if (project && entry.name.startsWith('.')) continue;
     if (entry.name === '.git' || entry.name === 'node_modules' || entry.name === '.hub' || entry.name === '.locks') continue;
     const subDir = path.join(rootDir, entry.name);
@@ -183,22 +186,28 @@ async function scanSkillDirRecursive(rootDir, sourceHarness, outMap, maxDepth = 
       const st = await lstat(skillMd);
       if (!st.isSymbolicLink() && st.isFile() && (sourceHarness==='dimension'||st.nlink===1) && st.size <= 512 * 1024) {
         const bytes = await readFile(skillMd);
+        const pin=info.referenceOnly?info.pins[entry.name]:'';
+        if (info.referenceOnly && createHash('sha256').update(bytes).digest('hex')!==pin)continue;
         if (project && (bytes.includes(0) || bytes.length>512*1024)) continue;
         const raw = new TextDecoder('utf-8',{fatal:project,ignoreBOM:true}).decode(bytes);
         const meta = parseSkillFrontmatter(raw, entry.name, project);
         if(!meta.name || meta.name.length>128 || /[\x00-\x1f/\\]/.test(meta.name))continue;
-        const alias=info.plugin?(info.plugin===meta.name.toLowerCase()?info.plugin:info.plugin+'/'+meta.name):meta.name;
+        const stem=info.qualified?info.provider+'/'+info.plugin:info.plugin;
+        if(info.referenceOnly&&entry.name!==meta.name)continue;
+        const alias=info.referenceOnly?'host/'+info.plugin+'/'+entry.name:info.plugin?(info.plugin===meta.name.toLowerCase()?stem:stem+'/'+meta.name):meta.name;
         const version=project?projectSkillVersion(subDir,bytes):'';
         const slug=project && !/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(meta.name)?'skill':alias;
         let id=sourceHarness+':'+slug+(project?'/'+version:'');
-        if(info.plugin && outMap.has(id))id=sourceHarness+':'+info.plugin+'/'+meta.name;
+        if(info.plugin && !info.referenceOnly && outMap.has(id))id=sourceHarness+':'+stem+'/'+meta.name;
+        if(id.toLowerCase().startsWith('codex:host/')&&!info.referenceOnly)continue;
         if (!outMap.has(id)) {
           outMap.set(id, {
             skillId: id,
             shortName: meta.name,
             sourceHarness,
             description: meta.description,
-            ...(info.plugin?{plugin:info.plugin,version:info.version}:{}),
+            ...(info.plugin?{plugin:info.plugin,version:info.version,pluginId:info.pluginId,host:info.host,serverRefs:info.serverRefs}:{}),
+            ...(info.referenceOnly?{referenceOnly:true,pin}:{}),
             ...(project?{version}:{}),
             ...(info.origin?{origin:info.origin}:{}),
             directory: subDir,
@@ -214,11 +223,11 @@ async function scanSkillDirRecursive(rootDir, sourceHarness, outMap, maxDepth = 
   }
 }
 
-async function discoverAllHarnessSkills(extraDshOfficeDir = '', only = '', projectRoot = '') {
+async function discoverAllHarnessSkills(extraDshOfficeDir = '', only = '', projectRoot = '', catalog) {
   const skills = new Map();
   const roots = [];
   if(only==='project')roots.push(...await projectSkillRoots(projectRoot));
-  if(!only || only==='codex')roots.push(...await codexRoots());
+  if(!only || only==='codex')roots.push(...(catalog??await codexCatalog()).roots);
   if(!only || only==='dimension')roots.push({base:fileURLToPath(new URL('./champion-plugin/skills/',import.meta.url)),source:'dimension',depth:1});
   if(!only){
     roots.push({base:path.join(LOCAL_APPDATA,'hermes','skills'),source:'hermes'},
@@ -629,12 +638,15 @@ function matchSkillFromMap(skillsMap, requestedId) {
   if (!q) return null;
   if (skillsMap.has(q)) return skillsMap.get(q);
   const qLow = q.toLowerCase();
-  const names=[];
+  const names=[],links=[];
   for(const [id,item] of skillsMap.entries()){
     if(id.toLowerCase()===qLow)return item;
-    if(item.shortName.toLowerCase()===qLow)names.push(item);
+    const scoped=item.plugin&&(item.plugin+':'+item.shortName).toLowerCase();
+    if(item.shortName.toLowerCase()===qLow||scoped&&(scoped===qLow||'codex:'+scoped===qLow))
+      (item.referenceOnly?links:names).push(item);
   }
   // Never guess a similarly named package or a provider when loading code.
+  if(!names.length&&links.length===1&&qLow.includes(':'))return links[0];
   return names.length===1?names[0]:null;
 }
 
@@ -648,38 +660,44 @@ export async function executeOneshotAction(req) {
   try {
     if (op === 'arsenal.list') {
       const query = String(req.query || '').trim().toLowerCase();
-      const only=['codex','dimension','project'].find(source=>query.startsWith(source+':')) || '';
+      const pluginsOnly=query.startsWith('plugin:');
+      const only=pluginsOnly?'codex':['codex','dimension','project'].find(source=>query.startsWith(source+':')) || '';
+      const withPlugins=only==='codex'&&req.includePlugins===true&&!req.offset;
+      const catalog=only==='codex'?await codexCatalog():null;
+      const needsService=catalog?.bundles.some(p=>p.serverRefs.length||p.plugin==='tripo3d-api');
       const serversOnly=query.startsWith('mcp:');
       const [skillsMap, mcpMap, bins] = await Promise.all([
-        serversOnly ? new Map() : discoverAllHarnessSkills(officeDir,only,req.projectRoot),
-        only ? new Map() : discoverHostMcpServers(),
+        serversOnly ? new Map() : discoverAllHarnessSkills(officeDir,only,req.projectRoot,catalog),
+        only && !needsService ? new Map() : discoverHostMcpServers(),
         only || serversOnly ? null : resolveSiblingHarnesses(),
       ]);
 
       const skills = [];
-      const needle=only==='project'?query.slice('project:'.length).trim():query;
+      const needle=pluginsOnly?query.slice(7).trim():only?query.slice(only.length+1).trim():query;
       for (const s of skillsMap.values()) {
-        if (needle && !`${s.skillId} ${s.shortName} ${s.description}`.toLowerCase().includes(needle)) continue;
-        skills.push({
-          skillId: s.skillId,
-          name: s.shortName,
-          sourceHarness: s.sourceHarness,
-          description: s.description,
-          ...(s.plugin ? {plugin:s.plugin,version:s.version,guideOnly:true} : {}),
-          ...(s.origin ? {origin:s.origin} : {}),
-        });
+        const row={skillId:s.skillId,name:s.shortName,sourceHarness:s.sourceHarness,description:s.description,
+          ...(s.plugin?{plugin:s.plugin,version:s.version,pluginId:s.pluginId}:{}),
+          ...(s.referenceOnly?{referenceOnly:true}:{}),...(s.origin?{origin:s.origin}:{})};
+        const terms=[row.skillId,row.name,row.description,aliases(row)].join(' ').toLowerCase();
+        if(!pluginsOnly&&needle&&!needle.split(/\s+/).every(word=>terms.includes(word)))continue;
+        if(s.plugin){
+          const route=pluginRoute({...s,name:s.shortName},mcpMap,req);
+          row.activation=route.mode;row.guideOnly=!['local','mcp'].includes(route.mode);
+        }
+        skills.push(row);
       }
 
       const mcpServers = [];
       const serverQuery=serversOnly?query.slice(4).trim():query;
-      for (const m of mcpMap.values()) {
+      if(!only)for (const m of mcpMap.values()) {
         if (serverQuery && !`${m.serverName} ${m.source}`.toLowerCase().includes(serverQuery)) continue;
         mcpServers.push(describeServer(m));
       }
 
-      const offset=req.offset??0, limit=req.limit??Math.max(1,skills.length);
+      const offset=req.offset??0, limit=req.limit??(pluginsOnly?20:Math.max(1,skills.length));
       if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||
          (req.limit!=null&&limit>100))throw Error('Use offset >= 0 and limit 1–100.');
+      if(pluginsOnly)return pluginList(catalog.bundles,skills,mcpMap,req,needle,offset,limit);
       return {
         ok: true,
         harnesses: bins && {
@@ -689,6 +707,7 @@ export async function executeOneshotAction(req) {
           kimiCode: Boolean(bins.kimi),
           claudeCode: Boolean(bins.claude),
         },
+        ...(withPlugins?{plugins:pluginList(catalog.bundles,skills,mcpMap,req,'',0,100).plugins}:{}),
         totalSkills: skills.length,
         skills:skills.slice(offset,offset+limit),
         nextOffset:offset+limit<skills.length?offset+limit:null,
@@ -702,11 +721,23 @@ export async function executeOneshotAction(req) {
       const skillsMap = await discoverAllHarnessSkills(officeDir,only,req.projectRoot);
       if(ids.length>8||((req.resource||req.offset)&&ids.length!==1))throw Error('Read one skill resource or up to eight skill entries.');
       const loaded = [];
+      let serviceIndex;
       for (const id of ids) {
         const matched = only==='project'?skillsMap.get(id):matchSkillFromMap(skillsMap, id);
         if (!matched && only==='project') return {ok:false,error:'项目或技能版本已变化。请核对当前项目并重新选择技能，不要改用其他同名技能。'};
         if (!matched) return {ok:false,error:'未找到唯一技能，请先调用 list_harness_arsenal 核对 skillId。'};
         const page = await skillPage(matched,req);
+        if(matched.sourceHarness==='codex'&&page.resource==='SKILL.md'&&!page.offset){
+          const row={...matched,name:matched.shortName};
+          if(matched.serverRefs?.length||/tripo|sketchup/i.test(matched.skillId))serviceIndex??=await discoverHostMcpServers();
+          const route=pluginRoute(row,serviceIndex,req);
+          if(matched.pluginId||route.mode!=='guide'){
+            if(matched.pluginId)page.pluginId=matched.pluginId;
+            if(matched.referenceOnly)page.referenceOnly=true;
+            page.route=route;
+            if(route.mode==='local'||route.mode==='mcp')page.dependency='Local guide. Use route only with current tools and permissions.';
+          }
+        }
         loaded.push({
           skillId: matched.skillId,
           name: matched.shortName,

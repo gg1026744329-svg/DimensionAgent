@@ -7,7 +7,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { parseOptions, setup, startNative, exerciseApi, assertRestart, cleanup, seedBots, keys, titles, emptyValues,
-  valuesOf, assertOverview, saveRelations, memoryRoute, personaRoute, htmlText, bodyPrefix, digest, until } from './relation-notes-api.mjs';
+  personaKeys, valuesOf, assertOverview, saveRelations, memoryRoute, personaRoute, htmlText, bodyPrefix, digest, until } from './relation-notes-api.mjs';
 import { rawImport, excluded } from './archive-export-api.mjs';
 
 const options = parseOptions(), config = await setup(options, 'phase3-relation-browser');
@@ -50,7 +50,20 @@ async function click(selector, button = 'left') {
   const point = await until(async () => {
     const current = await cdp.evaluate(`(() => {const el=document.querySelector(${JSON.stringify(selector)});if(!el||el.hidden||el.disabled)return null;el.scrollIntoView({block:'center',inline:'nearest'});const r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,top=document.elementFromPoint(x,y);return r.width>0&&r.height>0&&top&&(top===el||el.contains(top))?{x,y}:null})()`);
     const stable = current && previous && Math.abs(current.x - previous.x) < 0.5 && Math.abs(current.y - previous.y) < 0.5;
-    previous = current; return stable ? current : null;
+    previous = current;
+    if (!stable) return null;
+    await cdp.call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...current });
+    // A scroll or a hover can move a drawer after the first layout read.
+    // Recheck the actual hit after paint. Never retry a click or a write.
+    const ready = await cdp.evaluate(`(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el || el.hidden || el.disabled) return false;
+      const r = el.getBoundingClientRect(), p = ${JSON.stringify(current)};
+      const hit = document.elementFromPoint(Math.floor(p.x), Math.floor(p.y));
+      return !!hit && el.contains(hit) && Math.abs(r.x+r.width/2-p.x)<1 && Math.abs(r.y+r.height/2-p.y)<1;
+    })()`);
+    return ready ? current : null;
   }, 'clickable ' + selector);
   await cdp.call('Input.dispatchMouseEvent', { type: 'mousePressed', button, clickCount: 1, ...point });
   await cdp.call('Input.dispatchMouseEvent', { type: 'mouseReleased', button, clickCount: 1, ...point });
@@ -86,7 +99,9 @@ async function openEditor(kind = 'memory') {
 async function mode(value) {
   await closeEditor();
   if (await cdp.evaluate('!document.querySelector("#drawer").hidden')) { await escape(); await until(() => cdp.evaluate('document.querySelector("#drawer").hidden'), 'drawer closed'); }
-  if (await cdp.evaluate('document.querySelector("#modeSwitch").textContent.trim().toLowerCase()') !== value) await click('#modeSwitch');
+  if (await cdp.evaluate('document.querySelector("#modeSwitch").textContent.trim().toLowerCase()') !== value) {
+    await click('#brandModeBtn'); await click('[data-brand-target="'+value+'"]');
+  }
   await until(() => cdp.evaluate('document.querySelector("#modeSwitch").textContent.trim().toLowerCase()===' + JSON.stringify(value)), value + ' mode');
 }
 async function visibleBots() {
@@ -174,32 +189,38 @@ try {
   await cdp.call('Page.navigate', { url: app.origin + '/dimension-ui/' });
   await until(() => cdp.evaluate('!!document.querySelector("#botList [data-id=' + ids.alpha + ']")'), 'real native Bot list');
   await expectBots(expectedChat, 'fresh Chat roster from native flags');
-  await mode('work'); await expectBots(expectedWork, 'independent Work roster from native flags');
-  await selectBot(workOnly);
-  await click('#botList [data-id="' + workOnly + '"]', 'right'); await click('#botContextMenu [data-action=recall]');
-  await expectBots(expectedWork.filter(id => id !== workOnly), 'Work Bot recalled through PATCH');
-  await until(() => cdp.evaluate('document.querySelector("#identityBtn").hidden&&!!document.querySelector("#transcript .conversation-welcome")'), 'recalled current Work selection cleared');
-  let workRecord = (await app.api('/api/dimension/bootstrap')).bots.find(bot => bot.id === workOnly);
-  assert.equal(workRecord.work, false); assert.equal(workRecord.chat, false);
-  await click('#newBotBtn'); await click('#createMenuBot'); await click('#botPoolList [data-pool-id="' + workOnly + '"]');
-  await closeEditor(); await expectBots(expectedWork, 'Work Bot restored from real pool through PATCH');
-  workRecord = (await app.api('/api/dimension/bootstrap')).bots.find(bot => bot.id === workOnly);
-  assert.equal(workRecord.work, true); assert.equal(workRecord.chat, false);
-  assert(requests.some(row => row.pathname.endsWith('/' + workOnly + '/roster') && row.method === 'PATCH' && row.mode === 'work' && row.present === false));
-  assert(requests.some(row => row.pathname.endsWith('/' + workOnly + '/roster') && row.method === 'PATCH' && row.mode === 'work' && row.present === true));
-  pass('Fresh Chrome uses native Chat/Work rosters; recalling the current Bot clears selection and real pool restoration persists one mode without revealing the whole library');
+  // Work's sidebar lists tasks. Its persona picker browses the whole library.
+  // Verify the separate Work roster through the same native routes in Chrome.
+  const workRoster = async () => (await app.api('/api/dimension/bootstrap')).bots.filter(bot => bot.work).map(bot => bot.id).sort();
+  const requestFromPage = async (url, method, body) => {
+    const options = { method, headers: { 'content-type': 'application/json' }, body: body && JSON.stringify(body) };
+    const status = await cdp.evaluate('fetch(' + JSON.stringify(url) + ',' + JSON.stringify(options) + ').then(r=>r.status)');
+    assert(status >= 200 && status < 300, url + ' returned ' + status);
+  };
+  await mode('work'); assert.deepEqual(await workRoster(), [...expectedWork].sort());
+  await click('#chatHeaderSwitchBtn');
+  await until(() => cdp.evaluate('!!document.querySelector("#workPersonaMenu [data-persona-bot=' + workOnly + ']")'), 'Work persona in picker');
+  await escape();
+  for (const present of [false, true]) {
+    await requestFromPage('/api/dimension/bots/' + workOnly + '/roster', 'PATCH', { mode:'work', present });
+    assert.deepEqual(await workRoster(), expectedWork.filter(id => present || id !== workOnly).sort());
+    const workRecord = (await app.api('/api/dimension/bootstrap')).bots.find(bot => bot.id === workOnly);
+    assert.equal(workRecord.work, present); assert.equal(workRecord.chat, false);
+    assert(requests.some(row => row.pathname.endsWith('/' + workOnly + '/roster') && row.method === 'PATCH' && row.mode === 'work' && row.present === present));
+  }
+  await mode('chat'); await expectBots(expectedChat, 'Chat unchanged by Work roster actions');
+  pass('Fresh Chrome shows the Work persona picker and native per-mode PATCH operations preserve the Chat roster');
 
-  await click('#botList [data-id="' + workOnly + '"]', 'right'); await click('#botContextMenu [data-action=hide]');
-  await expectBots(expectedWork.filter(id => id !== workOnly), 'local hidden preference');
+  await click('#botList [data-id="' + ids.beta + '"]', 'right'); await click('#botContextMenu [data-action=hide]');
+  await expectBots(expectedChat.filter(id => id !== ids.beta), 'local hidden preference');
   const beforeReload = responses.length; await cdp.call('Page.reload', { ignoreCache: true });
   await until(() => responses.slice(beforeReload).some(row => row.pathname === '/api/dimension/bootstrap' && row.status === 200), 'roster reload');
-  await expectBots(expectedWork.filter(id => id !== workOnly), 'hidden preference survives authoritative roster refresh');
-  assert.equal((await app.api('/api/dimension/bootstrap')).bots.find(bot => bot.id === workOnly).work, true);
-  await click('#searchBotBtn'); await replace('#sidebarSearchInput', workOnly);
-  await click('#botList [data-id="' + workOnly + '"]', 'right'); await click('#botContextMenu [data-action=hide]');
+  await expectBots(expectedChat.filter(id => id !== ids.beta), 'hidden preference survives authoritative roster refresh');
+  assert.equal((await app.api('/api/dimension/bootstrap')).bots.find(bot => bot.id === ids.beta).chat, true);
+  await click('#sidebarSearchToggleBtn'); await replace('#sidebarSearchInput', ids.beta);
+  await click('#botList [data-id="' + ids.beta + '"]', 'right'); await click('#botContextMenu [data-action=hide]');
   await click('#sidebarSearchClear'); await escape();
-  await expectBots(expectedWork, 'explicit unhide keeps native roster');
-  await mode('chat'); await expectBots(expectedChat, 'Chat unchanged by Work roster actions');
+  await expectBots(expectedChat, 'explicit unhide keeps native roster');
   pass('Native roster refresh preserves local hide preferences, supports explicit unhide and keeps modes isolated');
 
   await selectBot(ids.alpha); await openEditor();
@@ -263,18 +284,36 @@ try {
   pass('Switching Bots invalidates the old editor; a detached old save handler cannot write into the new Bot');
 
   await selectBot(ids.alpha); await openEditor('persona');
-  assert.deepEqual(await cdp.evaluate('Array.from(document.querySelectorAll("#modal textarea[data-key]")).map(el=>el.dataset.key)'), ['persona']);
-  const personaText = bodyPrefix + '浏览器明确修改的人设'; await replace('#persona-persona', personaText);
-  await click('#savePersona'); await until(() => cdp.evaluate('document.querySelector("#personaMsg").textContent.includes("已保存")'), 'persona saved');
-  const personaWrite = personaWrites().at(-1); assert.equal(personaWrite.queryBotId, ids.alpha); assert.deepEqual(personaWrite.valueKeys, ['persona']);
+  assert.deepEqual(await cdp.evaluate('Array.from(document.querySelectorAll("#modal textarea[data-key]")).map(el=>el.dataset.key)'), personaKeys);
+  const personaText = bodyPrefix + '浏览器明确修改的人设'; await replace('#persona-who_am_i', personaText);
+  const priorPersonaWrites = personaWrites().length;
+  await cdp.evaluate(`(() => {
+    window.__personaClicks = [];
+    for (const id of ['savePersona', 'confirmPersonaSave']) {
+      document.getElementById(id).addEventListener('click', e => {
+        if (e.isTrusted) window.__personaClicks.push(id);
+      }, true);
+    }
+  })()`);
+  await click('#savePersona');
+  assert.deepEqual(await cdp.evaluate('window.__personaClicks'), ['savePersona']);
+  await until(() => cdp.evaluate('!document.querySelector("#confirmPersonaSave").hidden && document.querySelectorAll("[data-diff-key]").length===1'), 'preview for just the edited field');
+  assert.equal(personaWrites().length, priorPersonaWrites);
+  await click('#confirmPersonaSave');
+  assert.deepEqual(await cdp.evaluate('window.__personaClicks'), ['savePersona', 'confirmPersonaSave']);
+  await until(() => cdp.evaluate('document.querySelector("#personaMsg").textContent.includes("已保存")'), 'persona saved');
+  assert.equal(personaWrites().length, priorPersonaWrites + 1);
+  pass('Trusted preview click writes nothing and the confirmation click commits exactly once');
+  const personaWrite = personaWrites().at(-1); assert.equal(personaWrite.queryBotId, ids.alpha); assert.deepEqual(personaWrite.valueKeys, personaKeys);
   assert.equal((await app.api(personaRoute(ids.alpha))).fields[0].content, personaText); assertOverview(await app.api(memoryRoute(ids.alpha)), concurrent);
-  await mode('work'); await expectBots(expectedWork, 'Work roster before scoped deletion');
-  await click('#botList [data-id="' + ids.alpha + '"]', 'right'); await click('#botContextMenu [data-action=delete]');
-  await until(() => cdp.evaluate('document.querySelector("#paperPromptTitle")?.textContent.includes("Work")'), 'Work deletion confirmation');
-  await click('#paperPromptOk'); await expectBots(expectedWork.filter(id => id !== ids.alpha), 'Work-only deletion result');
+  const serializedPersona=(await app.api('/api/dimension/bootstrap')).bots.find(bot=>bot.id===ids.alpha).persona;
+  assert(serializedPersona.includes(personaText));
+  await mode('work'); assert.deepEqual(await workRoster(), [...expectedWork].sort());
+  await requestFromPage('/api/dimension/bots/' + ids.alpha + '?mode=work', 'DELETE');
+  assert.deepEqual(await workRoster(), expectedWork.filter(id => id !== ids.alpha).sort());
   assert(requests.some(row => row.pathname === '/api/dimension/bots/' + ids.alpha && row.method === 'DELETE' && row.queryMode === 'work'));
   const afterDelete = (await app.api('/api/dimension/bootstrap')).bots.find(bot => bot.id === ids.alpha);
-  assert.equal(afterDelete.work, false); assert.equal(afterDelete.chat, true); assert.equal(afterDelete.persona, personaText);
+  assert.equal(afterDelete.work, false); assert.equal(afterDelete.chat, true); assert.equal(afterDelete.persona, serializedPersona);
   assert(!JSON.stringify(await app.api('/api/dimension/bots/' + ids.alpha + '/history?mode=work')).includes(workHistory));
   assert(JSON.stringify(await app.api('/api/dimension/bots/' + ids.alpha + '/history?mode=chat')).includes(chatHistory));
   assertOverview(await app.api(memoryRoute(ids.alpha)), concurrent);

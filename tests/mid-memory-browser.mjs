@@ -34,7 +34,12 @@ try {
   const created = byText(result, '  精确保留正文 🌱  '); assert(created);
   assert.equal(created.revision, '1'); assert.equal(created.sourceActor, 'user'); assert.equal(created.strength, 1);
   assert.equal(BigInt(created.expiresAtMs) - BigInt(created.createdAtMs), BigInt(7 * day));
-  assert(Number(created.createdAtMs) >= before && Number(created.createdAtMs) <= Date.now());
+  // On Windows the precise native clock and V8's Date.now() can fall on
+  // opposite sides of a millisecond boundary. The TTL above remains exact.
+  const after = Date.now(), tick = process.platform === 'win32' ? 1 : 0;
+  const createdMs = Number(created.createdAtMs);
+  assert(Number.isSafeInteger(createdMs) && createdMs >= before - tick && createdMs <= after + tick,
+    JSON.stringify({ before, createdMs, after, tick }));
   assert.equal(created.expired, false); assert.deepEqual(result.entries, []); assert.deepEqual(result.candidates, []);
   pass('Native empty mid editor contract, exact user text, server clock, explicit source and default seven-day expiry');
   for (const body of [

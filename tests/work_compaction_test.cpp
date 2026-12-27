@@ -96,6 +96,43 @@ void pruning() {
         CHECK(h.at("receipts").as_array().front().at("target").as_string() == "共享.txt");
         CHECK(source.back().content == wrapper.dump());
     }
+    {
+        const O meta{{"path","audit.log"},{"scope","project"},{"sha256",std::string(64,'f')},
+            {"wholeFile",true},{"lineCount",1},{"fileRange",O{{"wholeFile",true},{"startByte",0}}},
+            {"nextOffset",16000}};
+        const Json wrapper=O{{"error",false},{"result","head\n"+unicode+"tail"},{"metadata",meta}};
+        source.back().content=wrapper.dump();
+        auto trimmed=work_compacted_messages(source,restored);
+        const auto page=Json::parse(trimmed.back().content);
+        CHECK(page.at("metadata").at("pruned").as_bool());
+        CHECK(!page.at("metadata").at("wholeFile").as_bool());
+        CHECK(!page.at("metadata").at("fileRange").at("wholeFile").as_bool());
+        CHECK(page.at("metadata").at("nextOffset").as_number()==16000);
+        CHECK(page.at("result").as_string().starts_with("head\n🙂"));
+        CHECK(page.at("result").as_string().ends_with("🙂tail"));
+        CHECK(page.at("result").as_string().find("middle tool-result text omitted")!=std::string::npos);
+        CHECK(source.back().content==wrapper.dump());
+        auto table=wrapper;table["result"]="complete source";
+        table["metadata"]["rowIndexIfHeader"]=unicode;
+        source.back().content=table.dump();
+        const auto indexed=Json::parse(work_compacted_messages(source,restored).back().content);
+        CHECK(indexed.at("metadata").at("wholeFile").as_bool());
+        CHECK(indexed.at("metadata").at("indexOmitted").as_bool());
+        CHECK(indexed.at("result").as_string()=="complete source");
+        A hits;
+        for (int n=1;n<=60;++n) hits.emplace_back(O{{"text",std::string(180,'x')},{"line",n*3},{"nearby",A{"context"}}});
+        Json search=O{{"sha256",std::string(64,'a')},{"matches",hits},{"filesScanned",1},{"complete",true},{"count",60}};
+        auto search_wrapper=wrapper;search_wrapper["result"]=search.dump();search_wrapper["metadata"].as_object().erase("lineCount");
+        source.back().content=search_wrapper.dump();
+        const auto first=Json::parse(work_compacted_messages(source,restored).back().content);
+        const auto results=Json::parse(first.at("result").as_string());
+        const auto& rows=results.at("matches").as_array();
+        CHECK(!rows.empty() && rows.size()<60 && results.at("truncated").as_bool());
+        CHECK(!results.at("complete").as_bool() && results.at("contextOmitted").as_bool());
+        CHECK(results.at("count").as_number()==rows.size());
+        CHECK(results.at("nextLine").as_number()==(rows.size()+1)*3);
+        CHECK(!rows.front().find("nearby") && source.back().content==search_wrapper.dump());
+    }
     source.back().content = std::string(8192, 'x');
     auto forced = compact_work_context(source, {}, budget, configuration(), {}, {}, WorkCompactionMode::ContextOverflow);
     CHECK(forced.pruned_results == 0 && forced.messages.back().content == source.back().content);
@@ -233,6 +270,74 @@ void passes_and_overflow() {
     try { (void)work_compaction_state_from_json(Json::Object{{"version", 1}}); } catch (...) { corrupt_rejected = true; }
     CHECK(corrupt_rejected);
 }
+void delivery_requirements() {
+    std::vector<ModelMessage> source{
+        {"system","Rules",{},{}},
+        {"user","Finished task A.",{},{}},
+        {"user","Obsolete instructions for A.",{},{}},
+        {"assistant","A finished.",{},{}},
+        {"system","Start B.",{},{}},
+        {"user","Use ledger B.",{},{}},
+        {"user","Exclude South.",{},{}},
+        {"user","请继续完成刚才的任务",{},{}},
+        {"user","Deduct pending.",{},{}},
+        {"user","整数分。",{},{}},
+    };
+    for (int i=0;i<15;++i) round(source,i,1400);
+    auto policy=limits();
+    policy.current_inputs=5; policy.control_inputs={2};
+    auto note=[](const auto&,const auto&,const auto&,auto,auto){return ModelReply{"Unfinished check.",{}};};
+    auto projected=compact_work_context(source,{},policy,configuration(),note,{},WorkCompactionMode::ContextOverflow);
+    CHECK(projected.changed && projected.within_budget && projected.state.summarized_through>10);
+    const auto active=[](const auto& rows) {
+        std::vector<std::string> messages;
+        for (const auto& m:rows)
+            if (m.role=="user" && !m.content.starts_with("<work-history-reference>")) messages.push_back(m.content);
+        return messages;
+    };
+    const std::vector<std::string> expected={"Use ledger B.","Exclude South.","Deduct pending.","整数分。"};
+    CHECK(active(projected.messages)==expected);
+    CHECK(projected.after_tokens==work_context_tokens(projected.messages));
+    const auto state=work_compaction_state_from_json(Json::parse(work_compaction_state_json(projected.state).dump()));
+    CHECK(contents(work_compacted_messages(source,state,policy))==contents(projected.messages));
+    auto manual=policy;
+    manual.control_inputs.clear();
+    CHECK(active(work_compacted_messages(source,state,manual)).at(2)=="请继续完成刚才的任务");
+    auto narrow=policy;
+    narrow.context_chars=1;
+    const auto minimum=work_compacted_messages(source,state,narrow);
+    CHECK(active(minimum)==std::vector<std::string>({expected.front(),expected.back()}));
+    narrow.context_chars=0;
+    narrow.context_tokens=work_context_tokens(minimum)+narrow.output_tokens;
+    CHECK(active(work_compacted_messages(source,state,narrow))==active(minimum));
+    source.push_back({"system","Recover B.",{},{}});
+    source.push_back({"user","请继续完成刚才的任务",{},{}});
+    policy.control_inputs.push_back(policy.current_inputs++);
+    auto resumed=expected; resumed.push_back(source.back().content);
+    CHECK(active(work_compacted_messages(source,state,policy))==resumed);
+    for (int i=15;i<30;++i) round(source,i,1400);
+    bool called=false;
+    auto incremental=[&](const auto&,const auto& msgs,const auto&,auto,auto){
+        called=true;
+        const auto body=Json::parse(msgs.back().content);
+        const auto& refs=body.at("previousUserRequirements").as_array();
+        CHECK(refs.size()==expected.size());
+        CHECK(refs[1].at("text").as_string()=="Exclude South.");
+        CHECK(refs[2].at("text").as_string()=="Deduct pending.");
+        CHECK(refs.front().at("text").as_string()==expected.front());
+        CHECK(refs.back().at("text").as_string()==expected.back());
+        CHECK(msgs.back().content.find("Finished task A.")==std::string::npos);
+        return ModelReply{"Again no user details.",{}};
+    };
+    const auto second=compact_work_context(source,state,policy,configuration(),incremental,{},WorkCompactionMode::ContextOverflow);
+    CHECK(called && second.changed && second.within_budget);
+    CHECK(active(second.messages)==expected);
+    source.push_back({"user","New C.",{},{}});
+    policy.current_inputs=1; policy.control_inputs.clear();
+    CHECK(active(work_compacted_messages(source,second.state,policy))==std::vector<std::string>{"New C."});
+    source[6].content="Changed, invalidate digest.";
+    CHECK(contents(work_compacted_messages(source,second.state,policy))==contents(source));
+}
 void image_history() {
     std::vector<ModelMessage> source{
         {"system", "Original system rules.", {}, {}},
@@ -295,7 +400,7 @@ void image_history() {
 
 int main() {
     try {
-        meter(); pruning(); summary_and_reuse(); failures_and_cancellation(); passes_and_overflow(); image_history();
+        meter(); pruning(); summary_and_reuse(); failures_and_cancellation(); passes_and_overflow(); delivery_requirements(); image_history();
         std::cout << "Work compaction: " << checks << " synthetic checks passed\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

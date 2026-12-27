@@ -93,7 +93,30 @@ void validation() {
         const auto one=image_preview(*bytes,0,1);
         CHECK(inspect_image(one.png).width==1); CHECK(one.height==1);
         rejected([&] { (void)image_preview(*bytes,info.frames); },400);
-        rejected([&] { (void)image_preview(*bytes,0,1025); },400);
+        CHECK(image_preview(*bytes,0,4096).width==2);
+        rejected([&] { (void)image_preview(*bytes,0,4097); },400);
+        ImageView area{ImageRegion{1,0,1,2}};
+        const auto strip=image_preview(*bytes,info.frames-1,4096,{},area);
+        CHECK(strip.frame_width==2 && strip.frame_height==2);
+        CHECK(strip.width==1 && strip.height==2 && inspect_image(strip.png).width==1);
+        area.zoom=2;
+        const auto magnified=image_preview(*bytes,0,4096,{},area);
+        CHECK(magnified.width==2 && magnified.height==4 && inspect_image(magnified.png).height==4);
+        CHECK(magnified.frame_width==2 && magnified.frame_height==2);
+        area.zoom=4;
+        CHECK(image_preview(*bytes,0,5,{},area).height==5);
+        area.zoom=5;
+        rejected([&] { (void)image_preview(*bytes,0,4096,{},area); },400);
+        area.zoom=0;
+        rejected([&] { (void)image_preview(*bytes,0,4096,{},area); },400);
+        area.zoom=1;
+        area.metadata_only=true;
+        CHECK(image_preview(*bytes,0,4096,{},area).png.empty());
+        for(const auto invalid:{ImageRegion{1,0,2,2},ImageRegion{0,2,1,1},
+                ImageRegion{0,0,1,0},ImageRegion{1,0,~0U,1}}) {
+            area.region=invalid;
+            rejected([&] { (void)image_preview(*bytes,0,4096,{},area); },400);
+        }
         for (std::size_t length = 0; length < bytes->size(); ++length)
             rejected([&] { (void)inspect_image(std::string_view(*bytes).substr(0, length)); });
         rejected([&] { (void)inspect_image(*bytes + "trailing data"); });

@@ -112,6 +112,13 @@ ToolExecution run_native_check(const Json& request, const RunExecutionContext& c
         if (project_probes.size()>=128) project_probes.erase(project_probes.begin());
         project_probes.push_back({ctx.run_id,ref,ctx.attempt,obj(response,"saved")});
     }
+    // Prefer the worker's aggregate across the entire stream over an
+    // excerpt that may contain only the final, skipped group.
+    if (id=="test" && flag(receipt,"passed") && !receipt.find("summaryCount") &&
+        TestRunSummary(receipt).reject(receipt.as_object())) {
+        receipt["passed"]=false;
+        receipt["status"]="failed";
+    }
     const auto status=str(receipt,"status");
     const bool executed=!id.empty() && status!="not_started";
     const bool passed=executed && flag(receipt,"passed") && status=="passed" && str(receipt,"id")==id;

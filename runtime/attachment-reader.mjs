@@ -215,6 +215,7 @@ async function readSheet(zip, sheet, args) {
 async function readOffice(zip, ext, args) {
     await zip.collect(name => /^(word|xl|ppt)\//.test(name));
     if (ext.startsWith('doc')) {
+        if (!zip.has('word/document.xml')) throw new Error('没有找到 Word 正文，文件内容与扩展名不符');
         const part = args.entry || 'word/document.xml';
         if (!/^word\/(document|footnotes|endnotes|comments|header\d+|footer\d+)\.xml$/.test(part)) throw new Error('指定的 Word 文档部分不可读');
         if (args.action === 'info') return { layout: '按段落读取（含表格段落）；版式页码取决于排版软件' };

@@ -14,7 +14,11 @@ export async function downloadWorkArtifact(endpoint, filename, selection) {
   if (encodedName) {
     try { filename = decodeURIComponent(encodedName); } catch { /* Use the fallback filename. */ }
   }
-  const url = URL.createObjectURL(await response.blob());
+  saveArtifactBlob(await response.blob(), filename);
+}
+
+export function saveArtifactBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;

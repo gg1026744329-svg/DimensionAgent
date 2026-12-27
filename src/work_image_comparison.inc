@@ -4,7 +4,7 @@
 // frames in that same order after all results. None of the pixels enter a log.
 struct WorkImageComparison {
     static bool static_image(std::string_view name) {
-        return name=="view_image" || name=="read_attachment";
+        return name=="view_image" || name=="read_attachment" || name=="read_document";
     }
 
     // Only the final, uninterrupted group of local observations is current.
@@ -13,6 +13,10 @@ struct WorkImageComparison {
     std::size_t image_group_start;
     ModelMessage frame;
     std::size_t bytes_left=0,tokens_left=0;
+    std::optional<VisualRequest> share;
+    void prepare(RunExecutionContext& ctx,const ToolCall& call)const {
+        if(static_image(call.name))ctx.visual=share;
+    }
 
     WorkImageComparison(const ModelConfig& config,std::size_t chars,std::size_t window,
                         const std::vector<ModelTool>& tools,const std::vector<ToolCall>& calls,
@@ -35,15 +39,16 @@ struct WorkImageComparison {
             has_image|=static_image(name);
             --start;
         }
-        if (!has_image || (calls.size()-start<2 && calls.back().name!="read_attachment")) return;
-        image_group_start=start;
+        if(has_image)image_group_start=start;
         const auto& limits=config.payload_limits;
-        // Reserve room for a full text request and at least half of the
+        // Reserve room for a full text request and at least a third of the
         // context for the prompt, history, tools and reply.
         bytes_left=limits.image_request_bytes-std::min(limits.image_request_bytes,limits.text_request_bytes);
         if (!window) window=config.context_window_tokens;
         tokens_left=chars/4-std::min(chars/4,work_tool_tokens(tools)+512);
-        if (window) tokens_left=std::min(tokens_left,window/2);
+        if(window)tokens_left=std::min(tokens_left,window<=32768 ? window/2 : window*2/3);
+        const auto count=std::count_if(calls.begin()+start,calls.end(),VisualRequest::wants_pixels);
+        share=VisualRequest::share(config,tokens_left,bytes_left,count);
         frame.role="user";
     }
 
@@ -60,6 +65,8 @@ struct WorkImageComparison {
             auto info=Json::parse(execution.result);
             if (!info.is_object()) info=Json::Object{};
             info["imageAttached"]=false;
+            for(const auto* field:{"previewWidth","previewHeight","downsampled","limitedBy","magnified","actualZoom","requestedZoom"})
+                info.as_object().erase(field);
             info["note"]=note;
             execution.result=info.dump();
         } catch (const std::runtime_error&) { execution.result=note; }

@@ -9,8 +9,13 @@ import shutil
 import subprocess
 import tempfile
 
-SOURCE = Path(__file__).resolve().parents[1]
-RUNTIME = "gameqa.mjs gameqa-domain.mjs gameqa-export.mjs builtin-project-checks.mjs codex-skills.mjs hermes-mixed-jest.cjs hermes-work-gateway.py attachment-reader.mjs coplay-protocol.mjs cross-harness-mcp.mjs hermes-work.mjs hermes-project-checks.mjs hermes-work-session.py local-dsh-discovery.mjs plugin-host-guard.mjs plugin-host.mjs".split()
+SOURCE = Path(__file__).absolute().parents[1]
+RUNTIME = "gameqa.mjs gameqa-domain.mjs gameqa-export.mjs builtin-project-checks.mjs codex-skills.mjs codex-guide-links.mjs codex-plugins.mjs hermes-mixed-jest.cjs hermes-work-gateway.py attachment-reader.mjs coplay-protocol.mjs cross-harness-mcp.mjs hermes-work.mjs hermes-project-checks.mjs hermes-work-session.py local-dsh-discovery.mjs plugin-host-guard.mjs plugin-host.mjs".split()
+BUILTIN_SKILLS = (
+    "work-file-verification", "work-local-tools", "work-visual-review", "work-computer", "work-office", "ratkin-routing",
+    "plan-day", "check-budget", "check-dates", "verify-sources", "compare-files",
+    "build-checklist", "prepare-brief", "plan-trip", "draft-reply",
+)
 OPTIONAL_RUNTIME = "website-egress.mjs website-guide.mjs website-sandbox-proxy.mjs website-sandbox.mjs".split()
 LINUX = "dimension-desktop-helper dimension-exec-helper dimension-sandbox-root.sh dimension-software-helper dimension-userns.py dimension-workspace-root.py".split()
 
@@ -35,7 +40,9 @@ def copy_public_ui(release_ui, dest_ui):
             raise ValueError(f"Unexpected Ratkin resource: {rel}")
         if resource or (SOURCE / "ui" / rel).is_file():
             copy(asset, dest_ui/rel)
-    for required in ["index.html", "ratkin-avatar-engine.js", "ratkin-assets/manifest.json"]:
+    for required in ["index.html", "ratkin-avatar-engine.js", "ratkin-assets/manifest.json",
+                     "partner-skills.js", "partner-spaces.js", "work-partners.js", "work-partners.css",
+                     "portable-web.js", "esm-lexer.js"]:
         if not (dest_ui/required).is_file():
             raise ValueError(f"Missing client component: {required}")
 
@@ -44,11 +51,12 @@ def package():
     for arg in ("install", "work", "compiler", "webview", "output"):
         parser.add_argument("--" + arg, required=True, type=Path)
     a = parser.parse_args()
-    work = a.work.resolve()
+    # Preserve short drive aliases for NSIS when packaging on Windows.
+    work = a.work.absolute()
     work.mkdir(parents=True, exist_ok=True)
     build = Path(tempfile.mkdtemp(prefix="package-", dir=work))
     payload = build/"payload"
-    prefix = Path("app/native-release/public-0.7.37")
+    prefix = Path("app/native-release/public-0.7.38")
     dest = payload/prefix
     config = json.loads((a.install/"native-client.json").read_text(encoding="utf-8-sig"))
     release = (a.install/config["ui"]).resolve().parent
@@ -61,7 +69,7 @@ def package():
     if computer.is_file():
         copy(computer, dest/"native/DimensionAgent-computer.exe")
     copy(release/"native/Dimension-gameqa.exe", dest/"native/Dimension-gameqa.exe")
-    for skill in ("work-local-tools", "work-visual-review", "ratkin-routing", "work-file-verification"):
+    for skill in BUILTIN_SKILLS:
         rel = Path("runtime/champion-plugin/skills") / skill / "SKILL.md"
         copy(release/rel, dest/rel)
     for data in ("categories_2026_06_25.json", "table_2026_06_25.csv"):
@@ -129,8 +137,8 @@ def package():
         commands.append('RMDir "$INSTDIR'+chr(92)+str(addon/rel).replace('$','$$')+'"')
     uninstall.write_text("\n".join(commands),encoding="utf-8-sig")
     a.output.parent.mkdir(parents=True,exist_ok=True)
-    subprocess.run([a.compiler,"/V2","/INPUTCHARSET","UTF8",f"/DPAYLOAD={payload}",f"/DWEBVIEW={a.webview.resolve()}",
-                    f"/DDIST_EXE={a.output.resolve()}",f"/DREMOVE_LIST={uninstall}",SOURCE/"tools/windows-client.nsi"],check=True)
+    subprocess.run([a.compiler,"/V2","/INPUTCHARSET","UTF8",f"/DPAYLOAD={payload}",f"/DWEBVIEW={a.webview.absolute()}",
+                    f"/DDIST_EXE={a.output.absolute()}",f"/DREMOVE_LIST={uninstall}",SOURCE/"tools/windows-client.nsi"],check=True)
     print(f"Packaged {len(files)} approved files; manifest: {build/'manifest.json'}",flush=True)
 if __name__=="__main__":
     package()

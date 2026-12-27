@@ -23,6 +23,16 @@ Json::Object deepseek_request(const ModelConfig& config, const std::vector<Model
     std::string system;
     Arr messages, updates;
     std::set<std::string> pending;
+    // Keep the original prompt prefix when Work discovers more tools. Only
+    // currently offered definitions can be activated. Do not infer activation
+    // from generated text, incomplete history or another provider's signature.
+    std::map<std::string,std::set<std::string>> additions;
+    std::set<std::string> anchors,deferred;
+    if(config.deepseek_deferred_tools && deepseek_flash_model(config.model) &&
+       std::any_of(tools.begin(),tools.end(),[](const auto& t){return t.name=="work_more_tools" && t.activate_after.empty();})) {
+        for(const auto& t:tools)
+            if(t.defer_for_first_turn && !t.activate_after.empty())additions[t.activate_after].insert(t.name);
+    }
     auto flush_updates=[&] {
         if (updates.empty()) return;
         // A repair can follow an assistant text reply without tool results.
@@ -68,6 +78,8 @@ Json::Object deepseek_request(const ModelConfig& config, const std::vector<Model
             };
             if (layout && layout->is_array() && match("model",config.model) && match("provider",config.provider_id) &&
                 match("origin",origin)) {
+                if(!additions.empty())for(const auto& c:m.tool_calls)
+                    if(c.name=="work_more_tools" && additions.contains(c.id))anchors.insert(c.id);
                 // Lengths keep the persistent record small even for very long
                 // reasoning streams. Never send a signature to a different route.
                 std::size_t pos=0,thought=0;
@@ -104,7 +116,15 @@ Json::Object deepseek_request(const ModelConfig& config, const std::vector<Model
             if (!m.content.empty() && m.content.front()=='{') {
                 try {
                     const auto receipt=Json::parse(m.content);
-                    if (const auto* error=receipt.find("error");error && error->is_bool()) item.emplace("is_error",error->as_bool());
+                    if (const auto* error=receipt.find("error");error && error->is_bool()) {
+                        item.emplace("is_error",error->as_bool());
+                        if(!error->as_bool() && anchors.erase(m.tool_call_id)) {
+                            for(const auto& name:additions.at(m.tool_call_id)) {
+                                if(deferred.insert(name).second)
+                                    item.at("content").as_array().emplace_back(Obj{{"type","tool_reference"},{"tool_name",name}});
+                            }
+                        }
+                    }
                 } catch (const std::runtime_error&) { /* Plain-text tool output. */ }
             }
             blocks.emplace_back(std::move(item));
@@ -115,6 +135,13 @@ Json::Object deepseek_request(const ModelConfig& config, const std::vector<Model
                     {"media_type",image.mime_type},{"data",image.base64_data}}}});
         }
         if (blocks.empty()) continue;
+        // A text-only turn followed by a recovery call may no longer have
+        // its transient runtime hint on replay. Merging the two assistants
+        // would put the second turn's thinking after the first turn's text.
+        // Keep signed blocks intact and keep this boundary out of storage.
+        if (assistant && !messages.empty() && messages.back().at("role").as_string()=="assistant")
+            messages.emplace_back(Obj{{"role","user"},{"content",Arr{text(
+                "[Runtime continuation of the same task. No new user instruction or authorization.]")}}});
         if (messages.empty() || messages.back().at("role").as_string()!=role)
             messages.emplace_back(Obj{{"role",role},{"content",Arr{}}});
         auto& parts=messages.back().at("content").as_array();
@@ -134,7 +161,11 @@ Json::Object deepseek_request(const ModelConfig& config, const std::vector<Model
     if (!system.empty()) body.emplace("system",std::move(system));
     if (!tools.empty()) {
         Arr defs;
-        for (const auto& t:tools) defs.emplace_back(Obj{{"name",t.name},{"description",t.description},{"input_schema",t.parameters}});
+        for(const auto& t:tools) {
+            Obj def{{"name",t.name},{"description",t.description},{"input_schema",t.parameters}};
+            if(deferred.contains(t.name))def.emplace("defer_loading",true);
+            defs.emplace_back(std::move(def));
+        }
         std::stable_sort(defs.begin(),defs.end(),[](const Json& a,const Json& b){
             return a.at("name").as_string()<b.at("name").as_string();
         });

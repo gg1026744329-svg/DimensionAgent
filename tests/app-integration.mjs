@@ -132,8 +132,9 @@ export async function startFixture(options = {}) {
       assert.ok((options.models ?? ['fixture-flash']).includes(body.model), 'Unexpected synthetic model route');
       assert.equal(body.stream, true);
       const userMessages = body.messages.filter((message) => message.role === 'user');
-      const tag = userMessages.map((message) => /APPTEST:([A-Za-z0-9_-]+)/.exec(message.content)?.[1]).filter(Boolean).at(-1) ?? 'browser';
       const work = body.tools?.some((tool) => tool.function?.name === 'write_file') ?? false;
+      const tag = (work && options.workTurnTag ? options.workTurnTag() : null) ??
+        userMessages.map((message) => /APPTEST:([A-Za-z0-9_-]+)/.exec(message.content)?.[1]).filter(Boolean).at(-1) ?? 'browser';
       const record = { tag, work, body, started: Date.now(), ended: null, aborted: false, waiting: false };
       records.push(record);
       res.once('close', () => { record.ended = Date.now(); record.aborted = !res.writableEnded; });
@@ -148,7 +149,8 @@ export async function startFixture(options = {}) {
         if (custom && Object.hasOwn(custom, 'text')) {
           headers(res);
           res.write(sse(delta({ reasoning_content: `THINKING_ONLY_${tag}` })));
-          res.end(sse(delta({ content: custom.text }, 'stop')) + 'data: [DONE]\n\n');
+          const usage = custom.usage ? sse({ choices: [], usage: custom.usage }) : '';
+          res.end(sse(delta({ content: custom.text }, 'stop')) + usage + 'data: [DONE]\n\n');
           return;
         }
       }

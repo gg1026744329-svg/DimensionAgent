@@ -18,6 +18,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <semaphore>
 #include <utility>
 
 namespace dimension {
@@ -312,17 +313,21 @@ struct Apartment {
     Apartment() { if (FAILED(result) && result != RPC_E_CHANGED_MODE) io_error(); }
     ~Apartment() { if (SUCCEEDED(result)) CoUninitialize(); }
 };
-static void encode_frame(IWICImagingFactory* factory,IWICBitmapSource* rgba,UINT w,UINT h,
-                         unsigned edge,ImagePreview& preview){
+// An oversized trial returns just its size. A retry always samples the
+// original selection, never a previous (already downsampled) PNG.
+static std::size_t encode_trial(IWICImagingFactory* factory,IWICBitmapSource* rgba,UINT w,UINT h,
+                                unsigned edge,std::size_t byte_limit,ImagePreview& preview){
     const auto valid=[](HRESULT hr){if(FAILED(hr))invalid();};
     ComRef<IWICBitmapScaler> scaler;
     IWICBitmapSource* source=rgba;
     const UINT longest=std::max(w,h);
-    if(longest>edge){
+    if(longest!=edge){
         w=std::max(1U,static_cast<UINT>((static_cast<std::uint64_t>(w)*edge+longest/2)/longest));
         h=std::max(1U,static_cast<UINT>((static_cast<std::uint64_t>(h)*edge+longest/2)/longest));
         valid(factory->CreateBitmapScaler(scaler.out()));
-        valid(scaler->Initialize(source,w,h,WICBitmapInterpolationModeFant));
+        // Cubic magnification improves thin type without changing the
+        // source coordinate system. A native-size read always skips scaling.
+        valid(scaler->Initialize(source,w,h,edge>longest?WICBitmapInterpolationModeCubic:WICBitmapInterpolationModeFant));
         source=scaler.value;
     }
     ComRef<IWICFormatConverter> bgra;
@@ -345,16 +350,94 @@ static void encode_frame(IWICImagingFactory* factory,IWICBitmapSource* rgba,UINT
     valid(writer->Commit());
     STATSTG size{};
     valid(mem->Stat(&size,STATFLAG_NONAME));
-    if(!size.cbSize.QuadPart||size.cbSize.QuadPart>5U*1024U*1024U)reject(413,"image_preview_size","缩略图过大，请降低预览尺寸。");
+    if(!size.cbSize.QuadPart || size.cbSize.HighPart)invalid();
+    if(size.cbSize.QuadPart>byte_limit)return size.cbSize.LowPart;
     const auto length=size.cbSize.LowPart;
     valid(mem->Seek(LARGE_INTEGER{},STREAM_SEEK_SET,nullptr));
     preview.png.resize(length);
     ULONG n=0;valid(mem->Read(preview.png.data(),length,&n));
     if(n!=length)invalid();
     preview.width=w;preview.height=h;
+    return length;
 }
+
+static WICBitmapTransformOptions photo_orientation(IWICBitmapFrameDecode* frame) {
+    ComRef<IWICMetadataQueryReader> reader;
+    if(FAILED(frame->GetMetadataQueryReader(reader.out())))return WICBitmapTransformRotate0;
+    PROPVARIANT value{};
+    const auto read=reader->GetMetadataByName(L"/app1/ifd/{ushort=274}",&value);
+    const auto tag=SUCCEEDED(read) && value.vt==VT_UI2 ? value.uiVal : 1;
+    PropVariantClear(&value);
+    switch(tag) {
+        case 2:return WICBitmapTransformFlipHorizontal;
+        case 3:return WICBitmapTransformRotate180;
+        case 4:return WICBitmapTransformFlipVertical;
+        case 5:return static_cast<WICBitmapTransformOptions>(WICBitmapTransformRotate90 | WICBitmapTransformFlipHorizontal);
+        case 6:return WICBitmapTransformRotate90;
+        case 7:return static_cast<WICBitmapTransformOptions>(WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal);
+        case 8:return WICBitmapTransformRotate270;
+        default:return WICBitmapTransformRotate0;
+    }
+}
+
+static void encode_frame(IWICImagingFactory* factory,IWICBitmapSource* source,UINT w,UINT h,
+                         WICBitmapTransformOptions transform,unsigned edge,const ImageView& view,ImagePreview& preview) {
+    const auto valid=[](HRESULT hr){if(FAILED(hr))invalid();};
+    ComRef<IWICBitmapFlipRotator> oriented;
+    if(transform!=WICBitmapTransformRotate0) {
+        valid(factory->CreateBitmapFlipRotator(oriented.out()));
+        valid(oriented->Initialize(source,transform));
+        source=oriented.value;
+        valid(source->GetSize(&w,&h));
+    }
+    preview.frame_width=w;
+    preview.frame_height=h;
+    ComRef<IWICBitmapClipper> clip;
+    if(view.region) {
+        const auto& r=*view.region;
+        if(!r.width || !r.height || r.x>=w || r.y>=h || r.width>w-r.x || r.height>h-r.y)
+            reject(400,"image_region","region 超出所选帧的原始像素范围，请按 frameWidth 和 frameHeight 核对。");
+        WICRect rect{INT(r.x),INT(r.y),INT(r.width),INT(r.height)};
+        valid(factory->CreateBitmapClipper(clip.out()));
+        valid(clip->Initialize(source,&rect));
+        source=clip.value;
+        w=r.width;h=r.height;
+    }
+    if(view.metadata_only)return;
+    const auto longest=std::max(w,h);
+    edge=std::min(edge,longest*view.zoom);
+    const auto tiles=[&](unsigned trial){
+        const auto axis=[&](UINT n){
+            const auto scaled=(std::uint64_t(n)*trial+longest/2)/longest;
+            return (std::max<std::uint64_t>(1,scaled)+31)/32;
+        };
+        return axis(w)*axis(h);
+    };
+    if(tiles(edge)>view.max_tiles) {
+        if(!view.max_tiles)reject(413,"image_context","图片上下文不足，请分批查看。");
+        unsigned lo=1,hi=edge;
+        while(lo<hi) {
+            const auto mid=(lo+hi+1)/2;
+            if(tiles(mid)<=view.max_tiles)lo=mid;
+            else hi=mid-1;
+        }
+        edge=lo;
+        preview.context_limited=true;
+    }
+    const auto budget=std::min(view.max_png_bytes,ImageView{}.max_png_bytes);
+    for(unsigned attempt=0;attempt<5 && edge && budget;++attempt) {
+        const auto length=encode_trial(factory,source,w,h,edge,budget,preview);
+        if(length<=budget)return;
+        preview.byte_limited=true;
+        const auto scale=0.97*std::sqrt(double(budget)/double(length));
+        edge=std::min(edge-1,static_cast<unsigned>(edge*scale));
+        if(attempt==3)edge=std::min(edge,static_cast<unsigned>(std::sqrt(double(budget)/5.0)));
+    }
+    reject(413,"image_preview_size","图片像素预算不足，请缩小选区或分批查看。");
+}
+
 void pixels(std::string_view input, const Parsed& parsed, const ImageLimits& limits,
-            ImagePreview* preview, unsigned index, unsigned edge) {
+            ImagePreview* preview, unsigned index, unsigned edge,const ImageView& view) {
     Apartment apartment;
     ComRef<IWICImagingFactory> factory;
     ComRef<IWICStream> stream;
@@ -385,7 +468,10 @@ void pixels(std::string_view input, const Parsed& parsed, const ImageLimits& lim
         if (decoded > limits.max_decoded_pixels) reject(413, "image_frames", "图片总解码尺寸超过限制");
         valid(factory->CreateFormatConverter(rgba.out()));
         valid(rgba->Initialize(frame.value, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom));
-        if(preview&&i==index)encode_frame(factory.value,rgba.value,width,height,edge,*preview);
+        if(preview&&i==index) {
+            const auto orientation=parsed.info.mime=="image/jpeg" ? photo_orientation(frame.value) : WICBitmapTransformRotate0;
+            encode_frame(factory.value,rgba.value,width,height,orientation,edge,view,*preview);
+        }
         const UINT stride = width * 4U;
         std::vector<BYTE> strip(static_cast<std::size_t>(stride) * std::min(height, 64U));
         for (UINT y = 0; y < height; y += 64U) {
@@ -403,7 +489,7 @@ void image_limits(const ImageLimits& limits) {
 } // namespace
 
 static ImageInfo inspect_frames(std::string_view bytes, ImageLimits limits, ImagePreview* preview,
-                                unsigned index, unsigned edge) {
+                                unsigned index, unsigned edge,const ImageView& view={}) {
     image_limits(limits);
     if (bytes.empty()) invalid();
     if (bytes.size() > limits.max_bytes) reject(413, "image_size", "图片文件超过大小限制");
@@ -414,16 +500,23 @@ static ImageInfo inspect_frames(std::string_view bytes, ImageLimits limits, Imag
     else if (bytes.size() >= 12 && bytes.starts_with("RIFF") && bytes.substr(8, 4) == "WEBP") parsed = webp(bytes, limits);
     else reject(415, "image_type", "只支持 PNG、JPEG、WebP 和 GIF 图片");
     if(preview&&index>=parsed.info.frames)reject(400,"image_frame","图片帧编号超出范围，请从 0 开始选择。");
-    pixels(bytes, parsed, limits,preview,index,edge);
+    pixels(bytes, parsed, limits,preview,index,edge,view);
     return parsed.info;
 }
 ImageInfo inspect_image(std::string_view bytes, ImageLimits limits) {
     return inspect_frames(bytes,limits,nullptr,0,0);
 }
-ImagePreview image_preview(std::string_view bytes, unsigned index, unsigned edge, ImageLimits limits) {
-    if(edge<1||edge>1024)reject(400,"image_edge","图片预览长边须在 1 至 1024 之间。");
+ImagePreview image_preview(std::string_view bytes,unsigned index,unsigned edge,ImageLimits limits,ImageView view) {
+    if(view.zoom<1 || view.zoom>4 || (view.zoom!=1 && !view.region))
+        reject(400,"image_zoom","局部放大须提供 region，zoom 为 1 至 4 的整数。");
+    if(edge<1||edge>visual_max_edge)reject(400,"image_edge","图片预览长边须在 1 至 4096 之间。");
+    // Parallel tool batches can request many 4K frames at once. Keep only
+    // two WIC decode/encode pipelines alive, including oversized PNG trials.
+    static std::counting_semaphore<2> slots(2);
+    slots.acquire();
+    struct Release {std::counting_semaphore<2>& sem; ~Release(){sem.release();}} guard{slots};
     ImagePreview result;
-    result.source=inspect_frames(bytes,limits,&result,index,edge);
+    result.source=inspect_frames(bytes,limits,&result,index,edge,view);
     return result;
 }
 

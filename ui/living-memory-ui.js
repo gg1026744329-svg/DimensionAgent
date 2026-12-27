@@ -35,6 +35,9 @@ export async function mountLivingMemorySection({
   botId,
   groupId = '',
   onNeedReload,
+  hasPendingEdits = () => false,
+  onVisibilityChange,
+  isPaused = () => false,
 }) {
   if (!host || !botId) return;
   let state = null;
@@ -51,21 +54,31 @@ export async function mountLivingMemorySection({
     if (!entriesHost || groupId) return;
     for (const card of entriesHost.querySelectorAll('.memory-card[data-id]')) {
       const mid = card.dataset.id;
-      if (!mid) continue;
+      if (!mid || (card.dataset.memoryType && card.dataset.memoryType !== 'fact')) continue;
       let pill = card.querySelector('.lm-vis-pill');
       if (!pill) {
         pill = mk('button', 'lm-vis-pill');
         pill.type = 'button';
         card.insertBefore(pill, card.firstChild);
       }
-      const cur = visMap[mid] === 'private_secret' ? 'private_secret' : 'public_self';
+      const category = card.dataset.chatContext || '';
+      if (category === 'style') {
+        pill.textContent = '仅本会话';
+        pill.classList.add('is-secret');
+        pill.title = '聊天偏好只在当前会话生效，群聊可以另设。';
+        pill.disabled = true;
+        continue;
+      }
+      const fromPair = category && category !== 'userAlias';
+      const cur = (card.dataset.visibility || visMap[mid]) === 'public_self' ? 'public_self' : 'private_secret';
       const applyVisual = v => {
         pill.dataset.vis = v;
         pill.classList.toggle('is-secret', v === 'private_secret');
-        pill.textContent = v === 'private_secret' ? '私密心事 · 结界封存' : '公开习性 · 茶会可携';
+        pill.textContent = v === 'private_secret' ? '仅私聊' : fromPair ? '群里问及私聊时可提' : '可在群聊提及';
+        pill.setAttribute('aria-pressed', String(v === 'public_self'));
         pill.title = v === 'private_secret'
-          ? '已封入双人私密结界，绝不带入任何群聊茶会；点击可切换为公开习性'
-          : '这位伙伴在群聊茶会中也记得这项偏好；点击可封存为私密心事';
+          ? fromPair ? '点此允许在群里明确问起你们私聊的这件事时提及。' : '当前不会提供给群聊。点击允许该角色在群聊中按话题回忆。'
+          : '点击改成仅私聊，之后不再向群聊提供这条记忆。';
       };
       applyVisual(cur);
       pill.onclick = async () => {
@@ -74,9 +87,12 @@ export async function mountLivingMemorySection({
         try {
           const updated = await api('/api/dimension/living-memory', {
             method: 'POST',
-            body: JSON.stringify({ action: 'set-visibility', botId, groupId: '', memoryId: mid, visibility: next }),
+            body: JSON.stringify({ action: 'set-visibility', botId, groupId: '', memoryId: mid, visibility: next,
+              ...(card.dataset.revision ? { revision: card.dataset.revision } : {}) }),
           });
           visMap[mid] = next;
+          card.dataset.visibility = next;
+          onVisibilityChange?.(mid, next);
           applyVisual(next);
           if (updated?.visibility) state.visibility = updated.visibility;
         } catch (err) {
@@ -95,26 +111,34 @@ export async function mountLivingMemorySection({
     const metaBar = mk('div', 'lm-metabolism-bar');
     const metaInfo = mk('div', 'lm-metabolism-info');
     const metaTitle = mk('strong', 'lm-bar-title');
-    metaTitle.innerHTML = `${svgIcon('sparkles', 14)} <span>活体记忆回廊 · 梦境新陈代谢</span>`;
+    metaTitle.innerHTML = `${svgIcon('sparkles', 14)} <span>记忆回廊</span>`;
     const metaSub = mk('span', 'lm-bar-sub',
       groupId
-        ? '已开启跨词语义联想、自然时序锚点与公开习性携带（私密心事自动结界隔离）'
-        : '已开启 L0 羁绊底牌常驻、混合语义联想、自然时序感知与茶会往事回溯'
+        ? '只管理这个角色在本群的记忆。私聊里明确允许共享的偏好也能在相关话题中使用。'
+        : '新提取的私聊记忆默认不带进群。你可以在长期记忆里逐条修改。'
     );
     metaInfo.append(metaTitle, metaSub);
 
     const sleepBtn = mk('button', 'deliverable-btn is-primary lm-sleep-btn');
     sleepBtn.type = 'button';
-    sleepBtn.innerHTML = `${svgIcon('sync', 13)}<span>一键入梦整理${MODEL_HINT}</span>`;
-    sleepBtn.title = '在梦境中将高频动态凝结为永恒记忆、归并重影、抚平前后矛盾并拂去过期星屑（会调用模型，可能消耗额度）';
+    sleepBtn.innerHTML = `${svgIcon('sync', 13)}<span>整理记忆${MODEL_HINT}</span>`;
+    sleepBtn.title = '整理重复项、清理过期动态，把手动强化的有效动态转为长期记忆。可能消耗模型额度。';
 
+    sleepBtn.disabled = isPaused();
     const statusLine = mk('p', 'lm-status-note');
+    statusLine.setAttribute('role', 'status');
     statusLine.hidden = true;
 
     sleepBtn.onclick = async () => {
+      if (isPaused()) return;
+      if (hasPendingEdits()) {
+        statusLine.hidden = false;
+        statusLine.textContent = '有未保存的内容，请先保存或撤销修改，再整理记忆。';
+        return;
+      }
       sleepBtn.disabled = true;
       statusLine.hidden = false;
-      statusLine.textContent = '正在潜入梦境整理记忆星屑与抚平矛盾…';
+      statusLine.textContent = '正在整理近期动态和长期记忆…';
       try {
         const res = await api('/api/dimension/living-memory', {
           method: 'POST',
@@ -125,17 +149,18 @@ export async function mountLivingMemorySection({
         const m = res?.mergedDuplicateCount || 0;
         const c = res?.conflictsResolved || 0;
         const e = res?.expiredMidCleaned || 0;
-        statusLine.textContent = `梦境整理完毕：凝结近期动态 ${p} 枚 · 归并重影 ${m} 处 · 抚平矛盾 ${c} 处 · 拂去过期星屑 ${e} 枚。`;
-        if ((p + m + c + e) > 0 && onNeedReload) {
-          await onNeedReload();
-          return;
+        statusLine.textContent = `已转为长期 ${p} 条 · 合并 ${m} 条 · 处理冲突 ${c} 条 · 清理过期 ${e} 条。`;
+        // A slow model request may finish after the user starts writing.
+        // Preserve that draft and avoid refreshing a different character.
+        if ((p + m + c + e) > 0 && onNeedReload && host.isConnected) {
+          if (hasPendingEdits()) statusLine.textContent += ' 已保留你的编辑，保存后重新打开查看整理结果。';
+          else await onNeedReload(statusLine.textContent);
         }
-        render();
       } catch (err) {
         statusLine.textContent = `整理未竟：${err.message}`;
         notifyError(`入梦整理失败：${err?.message || '请稍后重试'}`);
       } finally {
-        sleepBtn.disabled = false;
+        sleepBtn.disabled = isPaused();
       }
     };
 
@@ -149,33 +174,33 @@ export async function mountLivingMemorySection({
       const affHead = mk('div', 'lm-affect-head');
       const stage = aff.stage || 'calm';
       affHead.append(
-        mk('strong', '', '当下心绪切片与双人默契手札（防 OOC 灵韵镀层）'),
+        mk('strong', '', '私聊里的相处习惯'),
         mk('span', `lm-stage-pill is-${stage}`, `${STAGE_LABELS[stage] || '澄明'}${aff.relativeTime ? ` · ${aff.relativeTime}` : ''}`)
       );
 
       const grid = mk('div', 'lm-affect-grid');
       const moodField = mk('label', 'lm-field');
-      moodField.append(mk('span', '', '近期心绪余温（随昼夜自然平复，绝不污染原初人设）'));
+      moodField.append(mk('span', '', '最近的心情 · 最多参考 3 天'));
       const moodInput = mk('input', '');
       moodInput.type = 'text';
       moodInput.maxLength = 140;
       moodInput.placeholder = '例如：刚与你联手摆平了棘手难题，眉眼舒展、语调轻快';
-      moodInput.value = aff.moodWarmth || '';
+      moodInput.defaultValue = aff.moodWarmth || '';
       moodField.append(moodInput);
 
       const rapField = mk('label', 'lm-field');
-      rapField.append(mk('span', '', '相处默契备忘（专属暗号、对话节奏与避雷针）'));
+      rapField.append(mk('span', '', '相处习惯 · 持续保留'));
       const rapInput = mk('input', '');
       rapInput.type = 'text';
       rapInput.maxLength = 200;
       rapInput.placeholder = '例如：偏爱开门见山给结论，不喜客套寒暄，深夜聊技术更有精神';
-      rapInput.value = aff.rapportNotes || '';
+      rapInput.defaultValue = aff.rapportNotes || '';
       rapField.append(rapInput);
 
       grid.append(moodField, rapField);
 
       const affActions = mk('div', 'lm-affect-actions');
-      const saveAffBtn = mk('button', 'text-btn', '铭刻心绪与默契');
+      const saveAffBtn = mk('button', 'text-btn', '保存相处习惯');
       saveAffBtn.type = 'button';
       const affNote = mk('span', 'muted', '');
       saveAffBtn.onclick = async () => {
@@ -190,7 +215,10 @@ export async function mountLivingMemorySection({
               rapportNotes: rapInput.value,
             }),
           });
-          affNote.textContent = '已铭刻最新心绪切片';
+          moodInput.defaultValue = state?.affect?.moodWarmth || '';
+          rapInput.defaultValue = state?.affect?.rapportNotes || '';
+          affNote.textContent = moodInput.value === moodInput.defaultValue && rapInput.value === rapInput.defaultValue
+            ? '已保存' : '上次内容已保存，还有新的修改';
         } catch (err) {
           affNote.textContent = err.message;
         } finally {
@@ -206,7 +234,7 @@ export async function mountLivingMemorySection({
     const workEps = state?.workEpisodes || [];
     if (workEps.length > 0) {
       const epDetails = mk('details', 'lm-work-bridge');
-      epDetails.append(mk('summary', '', `并肩作战的委托余音（${workEps.length} 卷 · 日常闲谈自动可忆）`));
+      epDetails.append(mk('summary', '', `一起完成的工作（${workEps.length} 条）`));
       const epList = mk('div', 'lm-work-list');
       for (const ep of workEps.slice(0, 6)) {
         const item = mk('div', 'lm-work-item');
@@ -222,9 +250,15 @@ export async function mountLivingMemorySection({
     }
 
     // 4. Shared Lorebook & Zero-Config Web Meme Lookup Studio
+    const loreDetails = mk('details', 'lm-more');
     const loreMount = mk('div', 'lm-lore-mount');
-    wrap.append(loreMount);
-    void mountLorebookCard({ api, host: loreMount, botId, groupId });
+    loreDetails.append(mk('summary', '', '梗词典与联网查词'), loreMount);
+    wrap.append(loreDetails);
+    loreDetails.addEventListener('toggle', () => {
+      if (loreDetails.open && !loreMount.hasChildNodes()) {
+        void mountLorebookCard({ api, host: loreMount, botId, groupId });
+      }
+    });
 
     host.append(wrap);
     paintPrivacyBadges(state?.visibility || {});
@@ -233,14 +267,20 @@ export async function mountLivingMemorySection({
   render();
   return {
     repaintBadges: () => paintPrivacyBadges(state?.visibility || {}),
+    setPaused: paused => {
+      const btn = host.querySelector('.lm-sleep-btn');
+      if (btn) btn.disabled = paused;
+    },
   };
 }
 
 async function mountLorebookCard({ api, host, botId, groupId = '' }) {
   if (!host) return;
+  const localScope = groupId ? 'group:' + groupId : 'bot:' + botId;
+  const endpoint = '/api/dimension/lorebook?view=' + encodeURIComponent(localScope);
   let loreState = null;
   try {
-    loreState = await api('/api/dimension/lorebook');
+    loreState = await api(endpoint);
   } catch (err) {
     if (host.isConnected) {
       host.replaceChildren(mk('p', 'lm-status-note', `共同梗词典暂时读取失败：${err?.message || '请稍后重试'}`));
@@ -257,7 +297,7 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
   };
   const scopeBadgeText = (sc) => {
     if (!sc || sc === 'global') return '全员共享';
-    if (sc.startsWith('bot:')) return `仅 ${sc.slice(4)}`;
+    if (sc.startsWith('bot:')) return '当前私聊';
     if (sc.startsWith('group:')) return '当前群聊';
     return sc;
   };
@@ -287,18 +327,23 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
     return /^https?:\/\//i.test(u) ? u : '';
   };
 
-  const renderLore = () => {
+  let remember;
+  const edits = new Map();
+  const renderLore = (notice = '', clearNew = false) => {
+    const prior = remember?.() || {};
     host.replaceChildren();
     const card = mk('section', 'lm-lore-card');
     const lookupCfg = normalizeLookupConfig(loreState?.lookupConfig);
 
     const head = mk('div', 'lm-lore-head');
     const titleBox = mk('div', '');
+    const entries = (loreState?.entries || []).filter(e =>
+      !e.scope || e.scope === 'global' || e.scope === (groupId ? 'group:' + groupId : 'bot:' + botId));
     const loreTitle = mk('strong', 'lm-bar-title');
-    loreTitle.innerHTML = `${svgIcon('sparkles', 14)} <span>共同梗词典 &amp; 多源查梗（${loreState?.totalCount || 0} 条）</span>`;
+    loreTitle.innerHTML = `${svgIcon('sparkles', 14)} <span>梗词典 · ${entries.filter(e => e.enabled).length} 条启用</span>`;
     titleBox.append(
       loreTitle,
-      mk('span', 'lm-bar-sub', '内置 B站 BV 详情/标签直读、梗Wiki、百度百科、Bing 与维基百科，并可自由添加自定义搜索地址')
+      mk('span', 'lm-bar-sub', groupId ? '仅列出本群和全员共享的词条。私聊中的暗号留在私聊。' : '仅列出本次私聊和全员共享的词条。同一个词在不同聊天里可以有不同含义。')
     );
     head.append(titleBox);
     card.append(head);
@@ -316,13 +361,14 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
     };
     const loreStatus = mk('p', 'lm-status-note');
     loreStatus.hidden = true;
+    loreStatus.setAttribute('role','status');
     const setStatus = (msg) => {
       loreStatus.hidden = !msg;
       loreStatus.textContent = msg || '';
     };
 
     const saveLookupConfig = async (nextCfg, okMsg) => {
-      loreState = await api('/api/dimension/lorebook', {
+      loreState = await api(endpoint, {
         method: 'POST',
         body: JSON.stringify({ action: 'save-lookup-config', config: nextCfg }),
       });
@@ -333,10 +379,10 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
     };
 
     swRow.append(
-      makeSwitch('免配置联网查新梗 / 实时信息', loreState?.chatAutoWebLookup !== false, async (val, inp) => {
+      makeSwitch('自动联网查词和核实信息', loreState?.chatAutoWebLookup !== false, async (val, inp) => {
         inp.disabled = true;
         try {
-          loreState = await api('/api/dimension/lorebook', {
+          loreState = await api(endpoint, {
             method: 'POST',
             body: JSON.stringify({ action: 'settings', chatAutoWebLookup: val }),
           });
@@ -348,14 +394,14 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
           inp.disabled = false;
         }
       }),
-      makeSwitch('科普新梗自动学会入库', loreState?.loreAutoLearn !== false, async (val, inp) => {
+      makeSwitch('自动记住我解释的新梗', loreState?.loreAutoLearn !== false, async (val, inp) => {
         inp.disabled = true;
         try {
-          loreState = await api('/api/dimension/lorebook', {
+          loreState = await api(endpoint, {
             method: 'POST',
             body: JSON.stringify({ action: 'settings', loreAutoLearn: val }),
           });
-          setStatus(val ? '已开启科普自动学习（教一次全员记住）' : '已暂停自动学习，仅保留手动/导入管理');
+          setStatus(val ? '已开启自动学习，私聊学到的词只在原私聊使用，群聊学到的词只在原群使用。' : '已暂停自动学习，仅保留手动/导入管理');
         } catch (err) {
           inp.checked = !val;
           notifyError(`保存开关失败：${err?.message || '请稍后重试'}`, host);
@@ -524,7 +570,7 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
     const testRow = mk('div', 'lm-lore-test-row');
     const testInput = mk('input', 'lm-input lm-lore-test-input');
     testInput.type = 'text';
-    testInput.placeholder = '试搜热梗或贴 B站 BV号/链接（如：曼波 / 广智救我 / BV1mA4m1c7od）';
+    testInput.placeholder = '联网查词，也可以粘贴 B 站 BV 号或链接';
     const testBtn = mk('button', 'deliverable-btn', '联网试搜');
     testBtn.type = 'button';
     const testResultBox = mk('div', 'lm-lore-test-results');
@@ -532,12 +578,12 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
 
     // Quick Add Form refs declared early so 1-click capture from search results can prefill them
     const titleInp = mk('input', 'lm-input');
-    titleInp.placeholder = '梗名 / 词条名（如：曼波）';
+    titleInp.placeholder = '梗名或暗号';
     const trigInp = mk('input', 'lm-input');
-    trigInp.placeholder = '触发词/别名（逗号分隔，如：曼波, mambo, 诗歌剧）';
+    trigInp.placeholder = '触发词或别名，用逗号分隔';
     const meanInp = mk('textarea', 'lm-textarea lm-lore-meaning');
     meanInp.rows = 2;
-    meanInp.placeholder = '一句话大白话释义与玩梗用法（命中触发词时自动注入，让角色自然接梗）';
+    meanInp.placeholder = '这个词在你们之间是什么意思？';
 
     const paintLookupResult = (res) => {
       testResultBox.replaceChildren();
@@ -575,13 +621,17 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
         const pickBtn = mk('button', 'text-btn', '填入词典');
         pickBtn.type = 'button';
         pickBtn.onclick = () => {
+          if (titleInp.value.trim() || trigInp.value.trim() || meanInp.value.trim()) {
+            setStatus('下方有未保存的词条。先保存或清空草稿，再填入查询结果。');
+            return;
+          }
           const qCore = (res.query || it.title || '').trim();
           titleInp.value = qCore.slice(0, 40);
           if (!trigInp.value.trim()) trigInp.value = qCore;
           const tail = safeUrl ? `（出处：${it.sourceLabel || '网络'} ${safeUrl}）` : '';
           meanInp.value = `${it.snippet || it.title || ''}${tail}`.trim();
           meanInp.focus();
-          setStatus(`已将「${it.sourceLabel || '网络'}」查到的出处释义填入下方，微调后点击「存入梗词典」即可全员生效`);
+          setStatus(`已将「${it.sourceLabel || '网络'}」查到的出处释义填入下方，调整后选择共享范围，再点击「存入梗词典」`);
         };
         right.append(pickBtn);
         htop.append(left, right);
@@ -600,7 +650,7 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
       testResultBox.hidden = false;
       testResultBox.replaceChildren(mk('div', 'lm-lore-test-empty', `正在并发查询已启用的多源梗库与百科「${q}」…`));
       try {
-        const res = await api('/api/dimension/lorebook', {
+        const res = await api(endpoint, {
           method: 'POST',
           body: JSON.stringify({ action: 'test-lookup', query: q }),
         });
@@ -627,16 +677,19 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
     // Quick Add Form
     const form = mk('div', 'lm-lore-form');
     const scopeSel = mk('select', 'lm-input lm-lore-select');
-    const optGlobal = mk('option', '', '全员共享');
-    optGlobal.value = 'global';
-    const optBot = mk('option', '', '仅当前伙伴');
-    optBot.value = `bot:${botId}`;
-    scopeSel.append(optGlobal, optBot);
-    if (groupId) {
-      const optGrp = mk('option', '', '仅当前群聊');
-      optGrp.value = `group:${groupId}`;
-      scopeSel.append(optGrp);
+    const here = mk('option', '', groupId ? '仅当前群聊' : '仅当前私聊');
+    here.value = localScope;
+    const shared = mk('option', '', '全员共享');
+    shared.value = 'global';
+    scopeSel.append(here, shared);
+    scopeSel.setAttribute('aria-label','词条使用范围');
+    scopeSel.value = clearNew ? localScope : (prior.scope || localScope);
+    if (!clearNew) {
+      titleInp.value = prior.title || '';
+      trigInp.value = prior.triggers || '';
+      meanInp.value = prior.meaning || '';
     }
+    testInput.value = prior.lookup || '';
 
     const formRow1 = mk('div', 'lm-lore-form-row');
     formRow1.append(titleInp, trigInp, scopeSel);
@@ -647,20 +700,29 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
       const title = titleInp.value.trim();
       const meaning = meanInp.value.trim();
       if (!title || !meaning) { setStatus('请填写词条名称和释义'); return; }
+      if (entries.some(e => e.scope === scopeSel.value && e.title.toLowerCase() === title.toLowerCase())) {
+        filter.value = title;
+        performFilter();
+        setStatus('这里已经有同名词条。可以点「编辑」修改，新增草稿仍会保留。');
+        filter.focus();
+        return;
+      }
       addBtn.disabled = true;
       try {
-        loreState = await api('/api/dimension/lorebook', {
+        const sent = { triggers: trigInp.value, scope:scopeSel.value };
+        loreState = await api(endpoint, {
           method: 'POST',
           body: JSON.stringify({
-            action: 'upsert',
+            action: 'upsert', createOnly: true,
             title,
             triggersText: trigInp.value.trim(),
             meaning,
             scope: scopeSel.value,
           }),
         });
-        setStatus(`已存入梗词条「${title}」，聊到相关关键词时自动触发`);
-        renderLore();
+        const untouched = titleInp.value.trim() === title && meanInp.value.trim() === meaning &&
+          trigInp.value === sent.triggers && scopeSel.value === sent.scope;
+        renderLore('已存入「' + title + '」，' + scopeBadgeText(sent.scope) + '。', untouched);
       } catch (err) {
         notifyError(`保存词条失败：${err?.message || '请稍后重试'}`, host);
       } finally {
@@ -681,7 +743,7 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
       if (!file) return;
       try {
         const parsed = JSON.parse(await file.text());
-        const res = await api('/api/dimension/lorebook', {
+        const res = await api(endpoint, {
           method: 'POST',
           body: JSON.stringify({ action: 'import', payload: parsed }),
         });
@@ -695,89 +757,196 @@ async function mountLorebookCard({ api, host, botId, groupId = '' }) {
       }
     };
 
-    const exportBtn = mk('button', 'text-btn', '导出备份');
-    exportBtn.type = 'button';
-    exportBtn.onclick = async () => {
-      try {
-        const data = await api('/api/dimension/lorebook', {
-          method: 'POST',
-          body: JSON.stringify({ action: 'export' }),
-        });
-        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'dimension-lorebook.json';
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-      } catch (err) {
-        notifyError(`导出失败：${err?.message || '请稍后重试'}`, host);
-      }
+    const exportButton = (all) => {
+      const btn = mk('button', 'text-btn', all ? '备份全部会话' : '导出当前词典');
+      btn.type = 'button';
+      btn.title = all ? '包含所有私聊、群聊与全员共享的词条' : '只导出这里能看到的词条，包含全员共享';
+      btn.onclick = async () => {
+        try {
+          const data = await api(all ? '/api/dimension/lorebook' : endpoint, {
+            method: 'POST', body: JSON.stringify({ action: 'export' }),
+          });
+          const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = all ? 'dimension-lorebook.json' : 'dimension-lorebook-current.json';
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        } catch (err) {
+          notifyError('导出失败，请稍后再试', host);
+        }
+      };
+      return btn;
     };
 
-    formActions.append(addBtn, importBtn, exportBtn, fileInp);
-    form.append(formRow1, meanInp, formActions, loreStatus);
-    card.append(form);
+    formActions.append(addBtn, importBtn, exportButton(false), exportButton(true), fileInp);
+    form.append(mk('strong','lm-lore-item-title','新增词条'), formRow1, meanInp, formActions, loreStatus);
+    card.insertBefore(form, swRow);
 
-    // Entries list
-    const entries = loreState?.entries || [];
     const listWrap = mk('div', 'lm-lore-list');
-    if (!entries.length) {
-      listWrap.append(mk('p', 'lm-lore-empty', '词典暂时还是空的。你可以手动记几条你们的专属梗，或在聊天里直接给她们科普一次，她们就会自动学会并存到这里。'));
-    } else {
-      for (const e of entries) {
-        const row = mk('div', `lm-lore-item${e.enabled ? '' : ' is-disabled'}`);
-        const top = mk('div', 'lm-lore-item-top');
-        const left = mk('div', 'lm-lore-item-title-wrap');
-        left.append(
-          mk('strong', 'lm-lore-item-title', e.title),
-          mk('span', 'lm-lore-badge', scopeBadgeText(e.scope)),
-          mk('span', `lm-lore-badge is-${e.source || 'manual'}`, sourceBadgeText(e.source))
-        );
-        if (e.hitCount > 0) {
-          left.append(mk('span', 'lm-lore-hits', `触发 ${e.hitCount} 次`));
-        }
-        const ctrls = mk('div', 'lm-lore-item-ctrls');
-        const tog = mk('button', 'text-btn', e.enabled ? '停用' : '启用');
-        tog.type = 'button';
-        tog.onclick = async () => {
-          try {
-            loreState = await api('/api/dimension/lorebook', {
-              method: 'POST',
-              body: JSON.stringify({ action: 'toggle', id: e.id, enabled: !e.enabled }),
-            });
-            renderLore();
-          } catch (err) {
-            notifyError(`切换词条状态失败：${err?.message || '请稍后重试'}`, host);
-          }
-        };
-        const del = mk('button', 'text-btn is-danger', '删除');
-        del.type = 'button';
-        del.onclick = async () => {
-          try {
-            loreState = await api('/api/dimension/lorebook', {
-              method: 'POST',
-              body: JSON.stringify({ action: 'delete', id: e.id }),
-            });
-            renderLore();
-          } catch (err) {
-            notifyError(`删除词条失败：${err?.message || '请稍后重试'}`, host);
-          }
-        };
-        ctrls.append(tog, del);
-        top.append(left, ctrls);
-
-        const trigs = Array.isArray(e.triggers) && e.triggers.length ? `触发词：${e.triggers.join(' / ')}` : '';
-        row.append(
-          top,
-          mk('div', 'lm-lore-item-meaning', e.meaning),
-          ...(trigs ? [mk('div', 'lm-lore-item-trigs', trigs)] : [])
-        );
-        listWrap.append(row);
+    const searchRow = mk('div', 'lm-lore-test-row');
+    const filter = mk('input', 'lm-input lm-lore-test-input');
+    filter.type = 'search';
+    filter.dataset.loreFilter = '';
+    filter.placeholder = '在这里查词条、别名或释义';
+    filter.setAttribute('aria-label', '搜索当前词典');
+    filter.value = prior.filter || '';
+    const refresh = mk('button', 'text-btn', '刷新');
+    refresh.type = 'button';
+    refresh.onclick = async () => {
+      refresh.disabled = true;
+      try { loreState = await api(endpoint); renderLore(); }
+      catch (err) { notifyError(err?.message || '刷新失败', host); }
+      finally { refresh.disabled = false; }
+    };
+    searchRow.append(filter, refresh);
+    head.after(searchRow);
+    const rows = [];
+    const empty = mk('p', 'lm-lore-empty');
+    const performFilter = () => {
+      const query = filter.value.trim().toLowerCase();
+      let shown = 0;
+      for (const { row, hay } of rows) {
+        row.hidden = !hay.includes(query);
+        if (!row.hidden) shown++;
       }
+      empty.hidden = shown > 0;
+      empty.textContent = query ? '没有匹配的词条。' : '这里还没有词条。';
+    };
+    filter.oninput = performFilter;
+    remember = () => ({
+      title: titleInp.value, triggers: trigInp.value, meaning: meanInp.value, scope: scopeSel.value,
+      lookup: testInput.value, filter: filter.value, top: listWrap.scrollTop
+    });
+
+    for (const e of entries) {
+      const draft = edits.get(e.id);
+      const row = mk('div', 'lm-lore-item' + (!e.enabled && !draft ? ' is-disabled' : ''));
+      row.dataset.loreId = e.id;
+      row.setAttribute('aria-label', e.title);
+      const top = mk('div', 'lm-lore-item-top');
+      const left = mk('div', 'lm-lore-item-title-wrap');
+      const aliases = Array.isArray(e.triggers) ? e.triggers : [];
+      left.append(
+        mk('strong', 'lm-lore-item-title', e.title),
+        mk('span', 'lm-lore-badge', scopeBadgeText(e.scope)),
+        mk('span', 'lm-lore-badge is-' + e.source, sourceBadgeText(e.source))
+      );
+      if (!e.enabled) left.append(mk('span','lm-lore-hits','已停用'));
+      if (e.hitCount > 0) left.append(mk('span', 'lm-lore-hits', '触发 ' + e.hitCount + ' 次'));
+      const ctrls = mk('div', 'lm-lore-item-ctrls');
+      const button = (label, action, danger = false) => {
+        const b = mk('button', danger ? 'text-btn is-danger' : 'text-btn', label);
+        b.type = 'button';
+        b.dataset.loreAction = action;
+        b.setAttribute('aria-label', label + '「' + e.title + '」');
+        return b;
+      };
+      const post = async (action, fields, message) => {
+        const controls = row.querySelectorAll('button,input,textarea');
+        controls.forEach(b => { b.disabled = true; });
+        try {
+          loreState = await api(endpoint, { method: 'POST', body: JSON.stringify({
+            action, id: e.id, baseRevision: String(e.updatedAtMs), ...fields
+          }) });
+          edits.delete(e.id);
+          renderLore(message);
+        } catch (err) {
+          // Fetch the current definition for comparison. The user must
+          // explicitly accept a new revision before overwriting it.
+          try { loreState = await api(endpoint); renderLore(); } catch {}
+          notifyError(err?.message || '词条更新失败，请稍后再试', host);
+        } finally {
+          controls.forEach(b => { b.disabled = false; });
+        }
+      };
+      const focusRow = selector => {
+        const target = [...host.querySelectorAll('[data-lore-id]')].find(item => item.dataset.loreId === e.id);
+        target?.querySelector(selector)?.focus({ preventScroll: true });
+        target?.scrollIntoView({ block: 'nearest' });
+      };
+      top.append(left, ctrls);
+      row.append(top);
+      if (!draft) {
+        const edit = button('编辑', 'edit');
+        edit.onclick = () => {
+          edits.set(e.id, { meaning: e.meaning, aliases: aliases.join(', '), revision: e.updatedAtMs, title: e.title, scope: e.scope });
+          renderLore();
+          focusRow('textarea');
+        };
+        const tog = button(e.enabled ? '停用' : '启用', 'toggle');
+        tog.onclick = () => post('toggle', { enabled: !e.enabled }, e.enabled ? '词条已停用。' : '词条已启用。');
+        const del = button('删除', 'delete', true);
+        del.onclick = () => {
+          const cancel = button('取消', 'cancel-delete');
+          const confirm = button('确认删除', 'confirm-delete', true);
+          cancel.onclick = () => { ctrls.replaceChildren(edit,tog,del); del.focus(); };
+          confirm.onclick = () => post('delete', {}, '已删除「' + e.title + '」。');
+          ctrls.replaceChildren(cancel,confirm);
+          cancel.focus();
+        };
+        ctrls.append(edit, tog, del);
+        row.append(mk('div', 'lm-lore-item-meaning', e.meaning));
+        if (aliases.length) row.append(mk('div', 'lm-lore-item-trigs', '触发词 · ' + aliases.join(' / ')));
+        if (e.linkedToMessage) row.append(mk('div','lm-lore-item-trigs','跟随原话撤回。编辑保存后独立保留。'));
+      } else {
+        const meaning = mk('textarea','lm-textarea lm-lore-meaning');
+        meaning.rows = 2;
+        meaning.setAttribute('aria-label','编辑释义');
+        meaning.value = draft.meaning;
+        meaning.oninput = () => { draft.meaning = meaning.value; };
+        const alias = mk('input','lm-input');
+        alias.setAttribute('aria-label','编辑触发词');
+        alias.placeholder = '触发词，用逗号分隔';
+        alias.value = draft.aliases;
+        alias.oninput = () => { draft.aliases = alias.value; };
+        const cancel = button('取消','cancel');
+        cancel.onclick = () => { edits.delete(e.id); renderLore(); focusRow('[data-lore-action=edit]'); };
+        const save = button('保存','save');
+        save.onclick = () => {
+          if (!draft.meaning.trim()) { meaning.focus(); setStatus('请先填入释义。'); return; }
+          void post('upsert', { title:e.title, scope:e.scope, enabled:e.enabled, stickerId:e.stickerId || '',
+            triggersText:draft.aliases.trim(), meaning:draft.meaning.trim() }, '已保存「' + e.title + '」，保留原来的使用范围。');
+        };
+        ctrls.append(cancel,save);
+        if (e.updatedAtMs !== draft.revision || e.title !== draft.title || e.scope !== draft.scope) {
+          save.disabled = true;
+          const compare = mk('div','lm-lore-item-meaning','词条已更新。当前释义为「' + e.meaning + '」，触发词为「' + aliases.join(' / ') + '」。下方是你的草稿。');
+          const accept = button('核对后继续编辑','compare');
+          accept.onclick = () => {
+            Object.assign(draft, { revision:e.updatedAtMs, title:e.title, scope:e.scope });
+            renderLore();
+            focusRow('textarea');
+          };
+          row.append(compare,accept);
+        }
+        row.append(meaning,alias,mk('div','lm-lore-item-trigs',e.enabled ?
+          '保存后以你的释义为准，自动学习不会改写它。' : '保存后仍然停用，需手动启用。'));
+      }
+      rows.push({ row, hay: [e.title,e.meaning,...aliases].join(' ').toLowerCase() });
+      listWrap.append(row);
     }
-    card.append(listWrap);
+    for (const [id,draft] of edits) {
+      if (entries.some(item => item.id === id)) continue;
+      // The source may have disappeared while the user was typing.
+      // Keep a copyable draft outside the list without recreating it.
+      const note = mk('div','lm-lore-item');
+      const copy = mk('textarea','lm-textarea lm-lore-meaning');
+      copy.readOnly = true;
+      copy.value = [draft.title,draft.meaning,draft.aliases].join('\n');
+      const dismiss = mk('button','text-btn','丢弃这份草稿');
+      dismiss.type = 'button';
+      dismiss.onclick = () => { edits.delete(id); renderLore(); };
+      note.append(mk('p','lm-status-note','原词条已移除，保留了你刚写的内容，可复制后另存。'),copy,dismiss);
+      card.append(note);
+    }
+    listWrap.append(empty);
+    performFilter();
+    searchRow.after(listWrap);
     host.append(card);
+    listWrap.scrollTop = prior.top || 0;
+    if (notice) setStatus(notice);
   };
 
   renderLore();

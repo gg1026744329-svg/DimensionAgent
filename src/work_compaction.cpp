@@ -99,11 +99,73 @@ std::string compact_member_page(const std::string& text) {
         return Json(O{{"error",true},{"result","Ratkin page too large. Inspect individual members and task records before retrying any work."}}).dump();
     } catch (const std::exception&) { return {}; }
 }
+// File responses are JSON envelopes. Cutting the serialized bytes in half
+// loses the cursor and can turn the rest of the envelope into invalid JSON.
+// Project only the model view. The original tool result and proof never change.
+std::string pruned_file_receipt(const std::string& text) {
+    if (text.empty() || text.front()!='{') return {};
+    try {
+        auto wrapper=Json::parse(text);
+        auto& meta=wrapper.at("metadata");
+        if (!meta.is_object() || !meta.find("path") || !meta.find("scope") ||
+            !meta.find("sha256") || !meta.find("wholeFile") || !wrapper.at("result").is_string()) return {};
+        const auto& value=wrapper.at("result").as_string();
+        const bool read=meta.find("lineCount")!=nullptr;
+        if (!read) {
+            // Keep whole search hits and a cursor at the first hidden hit.
+            auto search=Json::parse(value);
+            if (!search.find("matches") || !search.find("filesScanned") || !search.find("sha256")) return {};
+            auto& hits=search.at("matches").as_array();
+            std::size_t retained=0,total=0;
+            for (auto& hit:hits) {
+                hit.as_object().erase("nearby");
+                const auto size=hit.dump().size();
+                if (total+size>5200) break;
+                total+=size;
+                ++retained;
+            }
+            if (retained<hits.size()) {
+                search["nextLine"]=hits[retained].at("line");
+                search["complete"]=false;
+                search["truncated"]=true;
+                hits.resize(retained);
+                search["count"]=double(retained);
+            }
+            search["contextOmitted"]=true;
+            wrapper["result"]=search.dump();
+        } else {
+            // rowIndexIfHeader is a duplicate index, occasionally larger
+            // than the actual file. Remove that before clipping source text.
+            meta.as_object().erase("rowIndexIfHeader");
+            if (wrapper.dump().size()<=8192) {
+                meta["indexOmitted"]=true;
+                return wrapper.dump();
+            }
+            const auto points=unicode_boundaries(value);
+            if (points.size()>5121) {
+                const auto count=points.size()-1;
+                wrapper["result"]=value.substr(0,points[4096])+
+                    "\n[Work history: middle tool-result text omitted from model input. Reopen this range with read_file before relying on it.]\n"+
+                    value.substr(points[count-1024]);
+            }
+        }
+        meta["pruned"]=true;
+        meta["wholeFile"]=false;
+        if (auto* span=meta.find("fileRange");span && span->is_object()) meta.at("fileRange")["wholeFile"]=false;
+        auto projected=wrapper.dump();
+        if (projected.size()<text.size()) return projected;
+        // Heavily escaped or oversized metadata still needs a parseable
+        // response. Never silently expose a slice as a complete observation.
+        return Json(O{{"error",true},{"metadata",O{{"pruned",true},{"wholeFile",false}}},
+            {"result","[Work history: middle tool-result text omitted. Reopen the original file before using it.]"}}).dump();
+    } catch (const std::exception&) { return {}; }
+}
 std::string pruned_text(const std::string& text) {
     if (text.size() <= 8192) return text;
     const auto points = unicode_boundaries(text);
     if (points.empty() || points.size() - 1 <= 8192) return text;
     if (auto page = compact_member_page(text); !page.empty()) return page;
+    if (auto file = pruned_file_receipt(text); !file.empty()) return file;
     const auto count = points.size() - 1;
     return text.substr(0, points[4096]) +
         "\n[Work history: middle tool-result text omitted from model input; the original result remains in the task record. Omitted " +
@@ -184,15 +246,25 @@ bool checkpoint_valid(const std::vector<ModelMessage>& source, const WorkCompact
     return prefix_digest(source, state.summarized_through) == state.prefix_digest;
 }
 struct UserExtents {
-    std::size_t first, latest, latest_image;
-    bool keeps(std::size_t index) const { return index == first || index == latest || index == latest_image; }
+    std::vector<std::size_t> requirements;
+    std::size_t latest_image;
+    bool keeps(std::size_t i) const {
+        return i==latest_image || (!requirements.empty() && (i==requirements.front() || i==requirements.back()));
+    }
 };
-UserExtents user_extents(const std::vector<ModelMessage>& source) {
-    UserExtents result{source.size(), source.size(), source.size()};
-    for (std::size_t i = 0; i < source.size(); ++i) if (source[i].role == "user") {
-        if (result.first == source.size()) result.first = i;
-        result.latest = i;
-        if (!source[i].images.empty()) result.latest_image = i;
+UserExtents user_extents(const std::vector<ModelMessage>& source,const WorkCompactionLimits& limits) {
+    UserExtents result{{},source.size()};
+    auto& indices=result.requirements;
+    for (auto i=source.size(); i>0; --i) if (source[i-1].role=="user") {
+        if (!source[i-1].images.empty() && result.latest_image==source.size()) result.latest_image=i-1;
+        indices.push_back(i-1);
+        if (indices.size()==limits.current_inputs) break;
+    }
+    std::reverse(indices.begin(),indices.end());
+    if (!limits.control_inputs.empty() && limits.current_inputs==indices.size()) {
+        for (const auto offset:limits.control_inputs)
+            if (offset<indices.size()) indices[offset]=source.size();
+        std::erase(indices,source.size());
     }
     return result;
 }
@@ -206,15 +278,6 @@ ModelMessage summary_message(const std::string& summary) {
         "Current user requirements and original receipts remain authoritative. Do not replay completed actions from this reference; verify uncertain effects before acting.\n" +
         quoted + "\n</work-history-reference>", {}, {}};
 }
-std::vector<ModelMessage> build_view(const std::vector<ModelMessage>& source, const WorkCompactionState& state) {
-    std::vector<ModelMessage> result;
-    const auto users = user_extents(source);
-    for (std::size_t i = 0; i < state.summarized_through; ++i)
-        if (source[i].role == "system" || users.keeps(i)) result.push_back(source[i]);
-    if (state.summarized_through) result.push_back(summary_message(state.summary));
-    for (std::size_t i = state.summarized_through; i < source.size(); ++i) result.push_back(viewed_message(source[i], i, state));
-    return result;
-}
 std::string attempt_digest(const std::string& source_hash, const WorkCompactionState& state,
     const WorkCompactionLimits& limits, const ModelConfig& config, WorkCompactionMode mode) {
     return source_data_digest(Json(O{{"source", source_hash}, {"summary", state.summary}, {"through", std::to_string(state.summarized_through)},
@@ -227,6 +290,50 @@ std::string attempt_digest(const std::string& source_hash, const WorkCompactionS
 std::size_t view_tokens(const std::vector<ModelMessage>& messages, const WorkCompactionLimits& limits) {
     std::size_t result = limits.tool_tokens;
     for (const auto& message : messages) result = add(result, work_message_tokens(message));
+    return result;
+}
+std::vector<ModelMessage> build_view(const std::vector<ModelMessage>& source,const WorkCompactionState& state,
+                                     const WorkCompactionLimits& limits,const UserExtents& users) {
+    if (!state.summarized_through && !state.pruned_through) return source;
+    std::vector<ModelMessage> tail;
+    if (state.summarized_through) tail.push_back(summary_message(state.summary));
+    for (auto i=state.summarized_through; i<source.size(); ++i) tail.push_back(viewed_message(source[i],i,state));
+    if (!state.summarized_through) return tail;
+
+    // Only budget already summarized text. The tail already contains exact
+    // user turns. Reconstruct from the transcript even for a pre-upgrade note.
+    auto used=view_tokens(tail,limits);
+    auto bytes=add(messages_bytes(tail),limits.tool_tokens>std::numeric_limits<std::size_t>::max()/4
+        ? std::numeric_limits<std::size_t>::max() : limits.tool_tokens*4);
+    std::vector<std::size_t> prefix;
+    for (std::size_t i=0; i<state.summarized_through; ++i) {
+        if (source[i].role!="system" && !users.keeps(i)) continue;
+        prefix.push_back(i);
+        used=add(used,work_message_tokens(source[i]));
+        bytes=add(bytes,text_bytes(source[i]));
+    }
+    const auto room=[](std::size_t cap,std::size_t cost) { return cap>cost?cap-cost:std::size_t{0}; };
+    const auto input=room(limits.context_tokens,limits.output_tokens);
+    auto tokens=std::min({room(input,used),input/6,std::size_t{32768}});
+    auto space=limits.context_chars?room(limits.context_chars,bytes):std::numeric_limits<std::size_t>::max();
+    for (auto it=users.requirements.rbegin(); it!=users.requirements.rend(); ++it) {
+        const auto i=*it;
+        if (i>=state.summarized_through || users.keeps(i)) continue;
+        const auto& msg=source[i];
+        // Never resurrect a superseded screenshot or cherry-pick an older
+        // instruction when a later correction was too large to retain.
+        if (!msg.images.empty()) break;
+        const auto cost=work_message_tokens(msg), length=text_bytes(msg);
+        if (cost>tokens || length>space) break;
+        prefix.push_back(i);
+        tokens-=cost;
+        space-=length;
+    }
+    std::sort(prefix.begin(),prefix.end());
+    std::vector<ModelMessage> result;
+    result.reserve(prefix.size()+tail.size());
+    for (const auto i:prefix) result.push_back(source[i]);
+    result.insert(result.end(),std::make_move_iterator(tail.begin()),std::make_move_iterator(tail.end()));
     return result;
 }
 bool byte_budget(const std::vector<ModelMessage>& messages, const WorkCompactionLimits& limits) {
@@ -246,12 +353,14 @@ bool context_reduced(const std::vector<ModelMessage>& candidate, const std::vect
 // The previous note can omit the goal or superseding constraints. On later
 // passes also supply bounded user text from the already summarized prefix.
 // Do not disclose future turns, images, tool data or system messages here.
-A previous_user_context(const std::vector<ModelMessage>& source,std::size_t through,std::size_t budget) {
+A previous_user_context(const std::vector<ModelMessage>& source,const UserExtents& users,
+                        std::size_t through,std::size_t budget) {
     A context;
     if (!through || budget<256) return context;
     std::size_t first=through, last=through;
-    for (std::size_t i=0; i<through; ++i) {
-        if (source[i].role!="user" || source[i].content.empty()) continue;
+    for (const auto i:users.requirements) {
+        if (i>=through) break;
+        if (source[i].content.empty()) continue;
         if (first==through) first=i;
         last=i;
     }
@@ -266,8 +375,19 @@ A previous_user_context(const std::vector<ModelMessage>& source,std::size_t thro
             context.emplace_back(O{{"beginning",text.substr(0,head)},{"end",text.substr(tail)},{"middleOmitted",true}});
         }
     };
-    capture(first,first==last?budget:budget/2);
-    if (first!=last) capture(last,budget/2);
+    if (first==last) { capture(first,budget); return context; }
+    capture(first,budget/2);
+    auto room=budget-std::min(budget/2,source[first].content.size())-std::min(budget/2,source[last].content.size());
+    std::vector<std::size_t> middle;
+    for (auto it=users.requirements.rbegin(); it!=users.requirements.rend(); ++it) {
+        if (*it>=last || *it<=first || source[*it].content.empty()) continue;
+        const auto cost=add(source[*it].content.size(),16);
+        if (cost>room) break;
+        middle.push_back(*it);
+        room-=cost;
+    }
+    for (auto it=middle.rbegin(); it!=middle.rend(); ++it) capture(*it,budget);
+    capture(last,budget/2);
     return context;
 }
 std::vector<ModelMessage> summary_request(const A& records, const std::string& previous, const A& user_context) {
@@ -327,8 +447,9 @@ WorkCompactionState work_compaction_state_from_json(const Json& value) {
         throw std::runtime_error("Invalid Work compaction checkpoint");
     return state;
 }
-std::vector<ModelMessage> work_compacted_messages(const std::vector<ModelMessage>& source, const WorkCompactionState& state) {
-    return checkpoint_valid(source, state) ? build_view(source, state) : source;
+std::vector<ModelMessage> work_compacted_messages(const std::vector<ModelMessage>& source, const WorkCompactionState& state,
+                                                  const WorkCompactionLimits& limits) {
+    return checkpoint_valid(source, state) ? build_view(source,state,limits,user_extents(source,limits)) : source;
 }
 
 WorkCompactionResult compact_work_context(const std::vector<ModelMessage>& source, const WorkCompactionState& prior,
@@ -336,7 +457,8 @@ WorkCompactionResult compact_work_context(const std::vector<ModelMessage>& sourc
     std::stop_token stop, WorkCompactionMode mode) {
     WorkCompactionResult result;
     result.state = checkpoint_valid(source, prior) ? prior : WorkCompactionState{};
-    result.messages = build_view(source, result.state);
+    const auto users=user_extents(source,limits);
+    result.messages = build_view(source,result.state,limits,users);
     const auto initial_state = result.state;
     const auto initial_messages = result.messages;
     result.before_tokens = result.after_tokens = view_tokens(result.messages, limits);
@@ -364,7 +486,7 @@ WorkCompactionResult compact_work_context(const std::vector<ModelMessage>& sourc
         result.status = "no_progress"; result.reason = "same_compaction_source_already_attempted"; return result;
     }
     result.state.pruned_through = source.size();
-    result.messages = build_view(source, result.state);
+    result.messages = build_view(source,result.state,limits,users);
     for (std::size_t i = initial_state.pruned_through; i < source.size(); ++i)
         if (i >= initial_state.summarized_through && source[i].role == "tool" && pruned_text(source[i].content) != source[i].content) ++result.pruned_results;
     const auto finish = [&] {
@@ -416,7 +538,7 @@ WorkCompactionResult compact_work_context(const std::vector<ModelMessage>& sourc
         A records;
         auto end = result.state.summarized_through;
         std::size_t record_bytes = 0;
-        auto user_context=previous_user_context(source,end,std::min<std::size_t>(4096,summary_input_limit/4));
+        auto user_context=previous_user_context(source,users,end,std::min<std::size_t>(4096,summary_input_limit/4));
         auto base=work_context_tokens(summary_request({},result.state.summary,user_context));
         for (const auto& unit : units) {
             if (unit.begin < result.state.summarized_through || unit.end > tail_begin) continue;
@@ -435,7 +557,6 @@ WorkCompactionResult compact_work_context(const std::vector<ModelMessage>& sourc
             record_bytes = add(record_bytes, addition_bytes); end = unit.end;
             records.insert(records.end(), std::make_move_iterator(addition.begin()), std::make_move_iterator(addition.end()));
         }
-        const auto users = user_extents(source);
         bool removable = false;
         for (std::size_t i = result.state.summarized_through; i < end; ++i)
             if (source[i].role != "system" && !users.keeps(i)) { removable = true; break; }
@@ -468,7 +589,7 @@ WorkCompactionResult compact_work_context(const std::vector<ModelMessage>& sourc
         }
         auto candidate = result.state; candidate.summary = std::move(reply.text); candidate.summarized_through = end;
         candidate.prefix_digest = prefix_digest(source, end);
-        auto messages = build_view(source, candidate);
+        auto messages = build_view(source,candidate,limits,users);
         if (!context_reduced(messages, result.messages, limits)) {
             result.status = "no_progress"; result.reason = "summary_did_not_reduce_context"; return finish();
         }

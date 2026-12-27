@@ -1,4 +1,5 @@
 #include "../src/ratkin_admission.hpp"
+#include "../src/ratkin_intent.hpp"
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -12,6 +13,36 @@ using dimension::RatkinAdmission;
 using Ticket = RatkinAdmission::Ticket;
 
 int main() {
+    using namespace dimension::ratkin_intent;
+    int examples=0;
+    const auto check=[&](Mode expected, Words cases){
+        for (const auto input:cases) {
+            const auto actual=classify(input);
+            if (actual!=expected) std::cerr<<"Intent mismatch: "<<input<<std::endl;
+            assert(actual==expected);
+            ++examples;
+        }
+    };
+    check(Mode::open,{"开子智能体","请打开鼠族面板","叫一个子代理吧","/Ratkin","/team",
+                      "给我开两只鼠族","请帮我开启一下子智能体","open the subagents panel","Spawn 2 sub-agents"});
+    check(Mode::delegate,{"开两个子智能体，分别核对前后端。","请你用鼠群核查。","开子智能体检查项目。","请给我派三个子代理进行验收",
+        "请使用 Ratkin 分工完成以下任务。","Use Ratkin to divide the work.","delegate to a subagent to review this",
+        "Spawn two subagents to review the sources","/Ratkin check"," /RATKIN\n检查代码","调出鼠族，验收进度。",
+        "请让一位子智能体检查 \"README.md\"","把独立复核交给子智能体来做","把任务交给子智能体","将复核交给轻量子代理","现在让子agent核查一下",
+        "用子智能体，创建一个 SVG 动画 HTML","请使用子代理复核配置。","开子智能体\n[chat-file:demo:one.txt]",
+        "使用技能 \x60""dimension:work-visual-review\x60。""\n派两个子智能体复核图表。",
+        "【来自群聊「例」的最近对话上下文】\n- 小明：别开子代理\n\n【本次单人 Work 任务要求】\n开子代理看看配置"});
+    check(Mode::ordinary,{"你认为简单任务交给轻量子代理这个方案好吗","你认为简单人物交给清量子代里这个方案好吗",
+        "开子智能体是什么意思？","开子智能体的按钮坏了","开子智能体可以吗？","开子智能体和鼠族有什么区别？",
+        "开子智能体等也意味着调出鼠族","能解释一下开子代理的用法吗","如何使用子智能体","如果开子智能体，应该怎么做",
+        "修复 Ratkin 模型选择","给我介绍子智能体","请翻译“开子智能体，处理任务”","举例说明，开子智能体处理任务",
+        "说明如下：\n开子智能体修改文件","【来自群聊「例」的最近对话上下文】\n- 用户：开子代理",
+        "【来自群聊「例」的最近对话上下文】\n- 用户：开子代理\n\n【本次单人 Work 任务要求】\n检查文件",
+        "“开子代理帮我写代码”","> 开子智能体看一下","# 开子代理","/RatkinForGame","/ratkin/log","/Ratkin2 hello",
+        "use RatkinForGame to record","use subagent_list","How do I use subagents?","explain /Ratkin","Ratkin(action='history') 查查旧进度"});
+    check(Mode::local,{"不要开子智能体，自己做","先别开鼠族","不要分工","不需要启动子代理","禁止使用鼠族",
+        "不要让子智能体改东西","开子代理核对，还是不要开子代理","do not spawn subagents to check","don't use Ratkin"});
+    std::cout<<"PASS "<<examples<<" Work intent cases\n";
     RatkinAdmission gate;
     Ticket first(gate,"work",1,{});
     assert(first.leader());

@@ -46,6 +46,26 @@ int wmain(int argc, wchar_t** argv) {
         return 0;
     }
     if (argc >= 2 && std::wstring_view(argv[1]) == L"exec") {
+        if (fs::exists(".codex-empty") || fs::exists(".codex-json") ||
+            fs::exists(".codex-cut") || fs::exists(".codex-unknown") || fs::exists(".codex-old")) {
+            std::cout << R"({"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","phase":"commentary","text":"Checking"}}
+{"type":"future.packet","internal":"do not show"}
+{"type":"error","message":"Reconnecting"}
+{"type":"result","text":"This is not a Codex answer"}
+{"type":"item.completed","item":{"type":"agent_message","phase":"future","text":"private"}}
+{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":17}}
+)";
+            if (fs::exists(".codex-empty"))
+                std::cout << R"({"type":"item.completed","item":{"id":"item_1","type":"agent_message","phase":"final_answer","text":""}})" << '\n';
+            else if (fs::exists(".codex-old"))
+                std::cout << R"({"type":"item.completed","item":{"type":"agent_message","text":"old-format"}})" << '\n';
+            else if (!fs::exists(".codex-unknown"))
+                std::cout << R"({"type":"item.completed","item":{"id":"item_1","type":"agent_message","phase":"final_answer","text":"{\"type\":\"user_json\"}"}})" << '\n';
+            if (!fs::exists(".codex-cut"))
+                std::cout << R"({"type":"turn.completed","usage":{"input_tokens":103,"cached_input_tokens":80,"output_tokens":7}})" << '\n';
+            return 0;
+        }
         if (fs::exists(".snapshot-fixture") && fs::is_regular_file("zz-existing.mjs")) {
             const auto stamp=fs::last_write_time("zz-existing.mjs");
             std::ofstream("zz-existing.mjs")<<"new";
@@ -54,7 +74,7 @@ int wmain(int argc, wchar_t** argv) {
             std::ofstream("zzz-output.txt")<<"last";
             std::ofstream("node_modules/noise.js")<<"ignore";
         }
-        std::cout << R"({"type":"thread.started","thread_id":"01a271c3-97fa-78f2-abdf-f81ceae551b8"}
+        std::cout << R"({"type":"thread.started","thread_id":"01a2700b-ef00-7000-8000-000000000008"}
 {"type":"item.completed","item":{"type":"agent_message","text":"Checking"}}
 {"type":"item.completed","item":{"type":"agent_message","text":"Testing"}}
 {"type":"item.completed","item":{"type":"agent_message","text":"**Done**\n\nAll passed"}}
@@ -252,14 +272,15 @@ int wmain(int argc, wchar_t** argv) {
                   "Hermes query file injects authoritative claude-opus-5-5 identity override against Hermes CLI self-branding");
         }
         fs::remove(hn_inv.temp_query_file, ec);
-        for (const std::string text : {"/Ratkin test", "  /RATKIN\ninspect", "/help", "/Ratkin", "/ratkin/log", "/ratkinX test", "explain /Ratkin"}) {
+        for (const std::string text : {"/Ratkin test", "  /RATKIN\ninspect", "/help", "/Ratkin", "/ratkin/log", "/ratkinX test", "explain /Ratkin", "开子智能体复核代码", "请用子代理检查", "别开子智能体", "如何使用子代理"}) {
             auto work = hn_req;
             work.prompt = text;
+            if (text!="请用子代理检查") work.work_plugin_context=Json::Object{{"ratkin",true}};
             work.verbatim_prompt = true;
             const auto inv = prepare_cli_invocation(work, mock_hermes_named);
             std::ifstream in(inv.temp_query_file, std::ios::binary);
             const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-            const bool delegate = text == "/Ratkin test" || text == "  /RATKIN\ninspect";
+            const bool delegate = text=="开子智能体复核代码" || text == "/Ratkin test" || text == "  /RATKIN\ninspect";
             check(delegate ? bytes.starts_with("Use the Ratkin tool") && bytes.ends_with(text) : bytes == text,
                   "Only an explicit Ratkin task is routed to the Hermes model");
             in.close();
@@ -633,7 +654,8 @@ int wmain(int argc, wchar_t** argv) {
             wchar_t previous_home[32768]{};
             GetEnvironmentVariableW(L"CODEX_HOME",previous_home,32768);
             SetEnvironmentVariableW(L"CODEX_HOME",home.c_str());
-            const auto log=dir/"rollout-2026-12-13T15-36-00-01a271c3-97fa-78f2-abdf-f81ceae551b8.jsonl";
+            // The synthetic UUIDv7 timestamp must land in the test session directory.
+            const auto log=dir/"rollout-2026-12-13T15-36-00-01a2700b-ef00-7000-8000-000000000008.jsonl";
             const std::string sample=R"({"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":7,"output_tokens":9},"last_token_usage":{"input_tokens":4,"cached_input_tokens":3,"total_tokens":6},"model_context_window":258400}}}
 {"type":"event_msg","payload":{"type":"task_complete"}}
 )";
@@ -656,7 +678,7 @@ int wmain(int argc, wchar_t** argv) {
                   result.last_cached_tokens==3 && result.last_prompt_window==258400,"Codex separates recent context and cumulative totals");
             req.prompt = "resume";
             const auto next = prepare_cli_invocation(req, mocks);
-            check(has_pair(next.args,"resume","01a271c3-97fa-78f2-abdf-f81ceae551b8") &&
+            check(has_pair(next.args,"resume","01a2700b-ef00-7000-8000-000000000008") &&
                   next.args.back()=="-" && next.stdin_payload==req.prompt &&
                   has_pair(next.args,"--sandbox","workspace-write"), "Codex resumes exact thread and uses stdin");
             const auto fresh = [&](auto change) {
@@ -679,7 +701,7 @@ int wmain(int argc, wchar_t** argv) {
                 check(!fallback.last_context_tokens && fallback.input_tokens==7 && !fallback.final_response.empty(),
                       "No stale Codex percentage from a different turn, mismatched counters or invalid data");
             }
-            fs::rename(log,dir/"rollout-other-01a271c3-97fa-78f2-abdf-f81ceae551b9.jsonl");
+            fs::rename(log,dir/"rollout-other-01a2700b-ef00-7000-8000-000000000009.jsonl");
             check(!run_cli_harness(req,{}, {},mocks).last_context_tokens,"No Codex fallback from another session");
             SetEnvironmentVariableW(L"CODEX_HOME",*previous_home?previous_home:nullptr);
             if (argc==3 && std::wstring_view(argv[2]).starts_with(L"snapshot-")) {
@@ -779,6 +801,64 @@ int wmain(int argc, wchar_t** argv) {
             check(has_pair(work_inv.args, "--sandbox", "workspace-write") && !has_arg(work_inv.args,"--ephemeral") && !has_arg(work_inv.args,"--full-auto"),
                   "Codex Work uses the supported project-write option");
             fs::remove(work_inv.temp_query_file, ec);
+        }
+
+        // A read-only character conversation must not inherit Work instructions,
+        // private protocol messages, Project tools, or a plaintext query file.
+        {
+            auto req = ro_base;
+            req.engine_id = "codex";
+            req.native_model = "test-model-x";
+            auto mocks = ro_harnesses;
+            const auto exe = fs::absolute(argv[0]).u8string();
+            mocks[3].binary_path.assign(exe.begin(), exe.end());
+            auto work = prepare_cli_invocation(req, mocks);
+            check(work.stdin_payload.find("底层大模型真实身份准则") != std::string::npos,
+                  "read-only Work lead still receives its model identity");
+            fs::remove(work.temp_query_file, ec);
+            req.work_slot_model.context_feature = "group";
+            req.workspace_dir = test_root / "codex-chat";
+            const auto chat = prepare_cli_invocation(req, mocks);
+            check(chat.stdin_payload.find("底层大模型真实身份准则") == std::string::npos &&
+                  chat.stdin_payload.find("test-model-x") != std::string::npos &&
+                  chat.stdin_payload.ends_with(req.prompt), "character voice and explicitly selected model stay distinct");
+            check(chat.temp_query_file.empty() && chat.args.back()=="-" && !has_arg(chat.args,req.prompt) &&
+                  has_pair(chat.args,"--sandbox","read-only") && has_arg(chat.args,"--ephemeral"),
+                  "Codex chat uses stdin without a disposable copy of the conversation");
+            check(has_pair(chat.args,"-c","features.shell_tool=false") &&
+                  has_pair(chat.args,"-c","features.apps=false") &&
+                  has_pair(chat.args,"-c","features.multi_agent=false") &&
+                  has_pair(chat.args,"-c","analytics.enabled=false") &&
+                  !has_arg(work.args,"analytics.enabled=false") &&
+                  !has_arg(chat.args,"--ignore-user-config") && !has_arg(chat.args,"--ignore-rules") &&
+                  !has_arg(work.args,"features.shell_tool=false"),
+                  "Codex chat narrows its tools without altering user providers, rules or Work");
+            check(has_pair(chat.args,"-c","features.memories=false") &&
+                  has_pair(chat.args,"-c","features.external_agent_memory_import=false") &&
+                  !has_arg(work.args,"features.memories=false") && !has_arg(work.args,"features.external_agent_memory_import=false"),
+                  "Character memory comes from its own Chat scope without changing Work or importing CLI memory");
+            std::ofstream(req.workspace_dir / ".codex-empty")<<"fixture";
+            const auto quiet=run_cli_harness(req,{}, {},mocks);
+            check(quiet.success && quiet.final_response.empty() && quiet.input_tokens==103 &&
+                  quiet.cached_input_tokens==80, "empty Codex final is silent, retains reported cache and never shows control packets or progress");
+            fs::remove(req.workspace_dir / ".codex-empty",ec);
+            std::ofstream(req.workspace_dir / ".codex-json")<<"fixture";
+            const auto raw=run_cli_harness(req,{}, {},mocks);
+            check(raw.success && raw.error_detail.empty() && raw.final_response==R"({"type":"user_json"})",
+                  "reconnected stream keeps literal user JSON and drops progress and transient errors");
+            fs::remove(req.workspace_dir / ".codex-json",ec);
+            for (const auto* name : {".codex-cut", ".codex-unknown"}) {
+                std::ofstream(req.workspace_dir / name)<<"fixture";
+                const auto lost=run_cli_harness(req,{}, {},mocks);
+                check(!lost.success && lost.final_response.empty() && lost.error_detail.find("请重试")!=std::string::npos,
+                      "missing turn boundary or missing well-formed final answer fails closed");
+                fs::remove(req.workspace_dir / name,ec);
+            }
+            std::ofstream(req.workspace_dir / ".codex-old")<<"fixture";
+            req.work_slot_model.context_feature = "group";
+            const auto old=run_cli_harness(req,{}, {},mocks);
+            check(old.success && old.final_response=="old-format", "unphased agent_message is compatible with group chats");
+            fs::remove(req.workspace_dir / ".codex-old",ec);
         }
 
         // 5d. DeepSeek Harness read-only reception: DSH_PERMISSION_MODE=read-only + patch defaultPreset
@@ -921,6 +1001,33 @@ int wmain(int argc, wchar_t** argv) {
         check(chat_prompt.find("只读纯对话模式") != std::string::npos &&
                   chat_prompt.find("系统角色设定与对话指令") != std::string::npos,
               "chat reception prompt uses natural persona dialogue read-only framing");
+
+        {
+            const auto many=[](const std::string& token, int count) {
+                std::string out;
+                for(int i=0;i<count;++i) out+=token;
+                return out;
+            };
+            const auto valid=[](const std::string& s){
+                return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), static_cast<int>(s.size()), nullptr,0)>0;
+            };
+            ModelMessage sys{"system","角色起点 历史摘要 "+many("🌷琴",9500)+" 人物终点",{},{}};
+            ModelMessage old{"user","蓝色铁盒"+many("🌷棋",8700)+" 在二层",{},{}};
+            ModelMessage later{"assistant","收到。",{},{}};
+            ModelMessage current{"user","位置？",{},{}};
+            const auto p=build_cli_reception_prompt({sys,old,later,current},{}, "chat","codex");
+            check(valid(p) && p.find("角色起点")!=p.npos && p.find("人物终点")!=p.npos,
+                  "oversized system text keeps the persona and the newest context on UTF-8 boundaries");
+            check(p.find("蓝色铁盒")<p.find("在二层") && p.find("在二层")<p.find("收到。") &&
+                  p.find("收到。")<p.find("位置？") && p.find("位置？")!=p.npos && p.size()<86000U,
+                  "even with a summary, fit a long previous user turn instead of losing its subject");
+            const auto q=build_cli_reception_prompt({sys,current,later,old},{}, "group","codex");
+            check(valid(q) && q.find("位置？")<q.find("蓝色铁盒") && q.find("在二层")!=q.npos &&
+                  q.size()<86000U, "a very long final message leaves space for nearby dialogue");
+            ModelTool long_tool{"lookup","test",Json::Object{{"type","object"},{"description",many("雨🍀",900)}}};
+            const auto t=build_cli_reception_prompt({current},{long_tool},"chat","codex");
+            check(valid(t) && t.find(long_tool.parameters.dump())!=t.npos, "a chat tool schema stays well-formed");
+        }
 
         // Kimi Code 2.5+ role-based stream-json events must never leak raw JSON into plain fallback
         {
@@ -1163,6 +1270,20 @@ int wmain(int argc, wchar_t** argv) {
         wt.description = "web search";
         wt.parameters = Json::Object{{"type", "object"}};
         tools.push_back(wt);
+        const std::string example=R"(<dimension_tool_call>{"name":"chat_web_lookup","arguments":{"query":"x"}}</dimension_tool_call>)";
+        const auto standalone=parse_cli_reception_reply(" \n"+example+"\t"+example+" ",tools,true);
+        check(standalone.text.empty() && standalone.tool_calls.size()==2 &&
+              standalone.tool_calls[0].arguments==R"({"query":"x"})" && standalone.tool_calls[1].name==wt.name,
+              "chat accepts standalone tool blocks and only those blocks");
+        for (const auto& literal : {"“"+example+"”","示例\n"+example,example+" 记住这个格式。",
+              "\x60\x60\x60xml\n"+example+"\n\x60\x60\x60",example+"<dimension_tool_call>broken</dimension_tool_call>",
+              example+R"(<dimension_tool_call>{"name":"missing","arguments":{}}</dimension_tool_call>)",
+              std::string(R"(<dimension_tool_call>{"name":"chat_web_lookup","query":"x"}</dimension_tool_call>)")}) {
+            const auto plain=parse_cli_reception_reply(literal,tools,true);
+            check(plain.text==literal && plain.tool_calls.empty(), "mixed examples remain entirely literal in chat");
+        }
+        const auto work=parse_cli_reception_reply("调用\n"+example,tools);
+        check(work.tool_calls.size()==1 && work.text=="调用", "Work retains mixed tool and text parsing");
 
         std::vector<ModelMessage> m1{
             {"system", "你是 Grok。正在与用户在即时通讯软件上私聊（当前本地时间：周三上午 11:01）。\n普通随口闲聊（当前对方输入约 5 字）简短回应。", {}, {}},
@@ -1429,7 +1550,38 @@ int wmain(int argc, wchar_t** argv) {
             for (std::string line; std::getline(in,line);) result.push_back(line);
             return result;
         };
+        const auto custom=profile/"other profile";
+        fs::create_directories(profile/".codex");
+        fs::create_directories(custom);
+        std::ofstream(profile/".codex/models_cache.json")<<R"({"models":[{"slug":"wrong-account"}]})";
+        std::ofstream(custom/"config.toml")<<"model = \"chosen-locally\" # local selection\n";
+        std::ofstream(custom/"models_cache.json")<<R"({"models":[
+            {"slug":"hidden-one","visibility":"hide","context_window":64000},
+            {"slug":"available-one","visibility":"list","context_window":272000},
+            {"slug":"available-one","visibility":"list","context_window":-42},
+            {"slug":"legacy","context_window":8192.5},
+            {"slug":"invalid\u0000value"},{"slug":"-bad-flag"},
+            {"slug":"bad model","context_window":65536}]})";
+        check(SetEnvironmentVariableW(L"CODEX_HOME",custom.c_str()),"Set a distinct CLI profile");
         const auto disk = scan();
+        const auto& codex = lookup(disk,"codex");
+        check(codex.native_model_groups.size()==1 &&
+              codex.native_model_groups[0].models==std::vector<std::string>{"chosen-locally","available-one","legacy"} &&
+              codex.native_default_model=="chosen-locally", "Codex chooser uses its CLI profile, filters hidden entries and keeps legacy items");
+        check(codex.native_model_windows.size()==1 && codex.native_model_windows.at("available-one")==272000,
+              "Codex context sizes come from the selected visible catalog without invalid casts");
+        std::ofstream(custom/"config.toml")<<"model\t='own-model'#selection\n[profiles.different]\nmodel='other'\n";
+        const auto explicit_local=scan();
+        check(lookup(explicit_local,"codex").native_default_model=="own-model",
+              "TOML tabs, literal strings and adjacent comments never change the selected account");
+        std::ofstream(custom/"config.toml")<<"model = \"incomplete\n[profiles.different]\nmodel='other'\n";
+        const auto invalid_local=scan();
+        check(lookup(invalid_local,"codex").native_default_model.empty(),
+              "Malformed model IDs and nested profile sections do not leak into discovery");
+        check(SetEnvironmentVariableW(L"CODEX_HOME",nullptr),"Use the default CLI profile");
+        const auto regular_catalog=scan();
+        check(lookup(regular_catalog,"codex").native_model_groups.at(0).models==std::vector<std::string>{"wrong-account"},
+              "No explicit home uses USERPROFILE/.codex");
         const auto& local = lookup(disk, "antigravity");
         check(local.installed && local.version.empty() && local.native_default_model == "local-one" &&
               local.native_model_groups.size() == 1 && lookup(disk,"gemini-cli").version == "7.8.9",

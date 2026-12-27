@@ -96,6 +96,7 @@ export function classifyToolAction(toolName, rawArgs, receipt) {
   const cmdVal = parsed.command || parsed.cmd || (Array.isArray(parsed.argv) ? parsed.argv.join(' ') : '');
   const queryVal = parsed.pattern || parsed.query || parsed.regex || '';
 
+  if (low==='read_document') return {category:'read',verb:'查看文档',target:cleanBasename(pathVal)||'文档',fileKey:pathVal,parsed};
   if (low==='view_image') return {category:'read',verb:'查看图片',target:cleanBasename(pathVal)||'图片',fileKey:pathVal,parsed};
   if (low==='write_stdin') return {category:'other',verb:'继续命令',target:'',fileKey:'',parsed,privateInput:true};
   if (low==='work_more_tools') return {category:'other',verb:'展开可用工具',target:'',fileKey:'',parsed};
@@ -231,7 +232,7 @@ function formatDurationClock(ms, active, setupFailed) {
 /**
  * 创建统一程序化推流视图（适用于单人 Work 主流 & 群聊非群主 Bot 独立工位面板）
  */
-export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '', initialEndedAt = '' } = {}) {
+export function createWorkRollupStream({ overview = null, avatarHtml = '', initialCreatedAt = '', initialEndedAt = '' } = {}) {
   const root = mk('div', 'wrs-turn-container');
 
   // 1. 顶部工作时长折叠头（头像 + “工作了 X秒 ⌄”）
@@ -286,7 +287,11 @@ export function createWorkRollupStream({ avatarHtml = '', initialCreatedAt = '',
     rulesZone.append(block);
   }
   bodyWrap.append(rulesZone, brokerZone, feed);
-  root.append(headBar, bodyWrap);
+  if (overview) {
+    const line = mk('div','wrs-heading');
+    line.append(headBar,overview);
+    root.append(line, bodyWrap);
+  } else root.append(headBar, bodyWrap);
 
   const parseValidMs = iso => {
     const v = iso ? Date.parse(iso) : NaN;

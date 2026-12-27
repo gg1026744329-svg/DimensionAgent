@@ -273,9 +273,17 @@ export function createModelCanvasPane({
   btnClose.onclick = () => onCloseDock?.();
 
   const topLeft = el('div', 'mc-top-group');
-  topLeft.append(crumbBar, tplSelect, btnNew);
+  const more = el('button','mc-btn mc-more-tools','更多');
+  more.type = 'button';
+  more.setAttribute('aria-expanded','false');
+  more.onclick = () => {
+    more.setAttribute('aria-expanded', String(topbar.classList.toggle('is-expanded')));
+  };
+  topLeft.append(crumbBar, tplSelect, btnNew, more);
   const topRight = el('div', 'mc-top-group');
-  topRight.append(undoGrp, btnAutoLayout, btnAddNode, btnCollapse, btnSave, btnRunToggle, btnCancelRun, btnClose);
+  const extra = el('div', 'mc-extra-tools');
+  extra.append(undoGrp, btnAutoLayout, btnAddNode, btnCollapse);
+  topRight.append(extra, btnSave, btnRunToggle, btnCancelRun, btnClose);
   topbar.append(topLeft, topRight);
 
   // Add-Node Popover Menu

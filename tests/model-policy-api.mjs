@@ -26,6 +26,8 @@ let app, persisted;
 const api = (...args) => app.api(...args);
 const runPath = id => '/api/dimension/work/runs/' + encodeURIComponent(id);
 const invalidBatches = new Map([
+  ['policy_stream_ambiguous', 'Missing index in parallel tool calls'],
+  ['policy_stream_renamed', 'Conflicting names'],
   ['policy_missing_name', 'missing function name'],
   ['policy_long_id', 'call ID'],
   ['policy_nonobject_args', 'JSON object'],
@@ -124,8 +126,8 @@ async function startFixture() {
       const body = JSON.parse(bytes);
       const tag = body.messages.filter(message => message.role === 'user')
         .map(message => /APPTEST:(policy_[a-z_]+)/.exec(String(message.content))?.[1]).filter(Boolean).at(-1);
-      const inlineReview = body.messages[0]?.role === 'system' && String(body.messages[0].content).startsWith('你负责最后校对。');
-      if (!tag || (!body.tools?.length && tag !== 'policy_budget_chat' && !tag.startsWith('policy_json_') && !inlineReview)) {
+      assert(!String(body.messages[0]?.content).startsWith('你负责最后校对。'),'the main route must not rewrite a draft');
+      if (!tag || (!body.tools?.length && tag !== 'policy_budget_chat' && !tag.startsWith('policy_json_') && !tag.startsWith('policy_inline_'))) {
         res.writeHead(200, {'content-type': 'application/json'});
         res.end(JSON.stringify({choices: [{message: {content: 'OK'}, finish_reason: 'stop'}]}));
         return;
@@ -141,7 +143,14 @@ async function startFixture() {
           res.writeHead(200, {'content-type':'application/json'});
           res.end(JSON.stringify({choices:[{message:{content},finish_reason:'stop'}]}));
         };
-        if (step === 0) return tool(res,tag,step,'read_file',{scope:'project',path:'inline-notes.txt'});
+        if (step === 0) {
+          const prompt=body.messages.filter(m=>m.role==='system').map(m=>m.content).join('\n');
+          if (tag.endsWith('facts')) assert(prompt.includes('仅转述可核对的事实'));
+          if (tag.endsWith('command') || tag.endsWith('recipient')) assert(prompt.includes('直接写给收件人'));
+          else assert(prompt.includes('只交付一句正文'));
+          return tool(res,tag,step,'read_file',{scope:'project',path:'inline-notes.txt'});
+        }
+        assert.equal(results[0].result,'纸本已签收；电子本状态未知。');
         if (tag === 'policy_inline_command') {
           if (step === 1) return tool(res,tag,step,'host_exec',{command:'Get-ChildItem -Name inline-notes.txt'});
           if (step === 2) return say('已核验文件。用户可以复制：纸本签收。');
@@ -155,13 +164,7 @@ async function startFixture() {
             return tool(res,tag,step,'task_finish',{summary:'已核验文件。用户可复制：纸本签收。',deliveryMode:'complete'});
           return say('已经签收。可以上架。');
         }
-        assert.equal(body.tools?.length ?? 0,0);
-        const source = JSON.parse(body.messages.find(m=>m.role==='user').content);
-        assert.equal(source.sources[0].text, '纸本已签收；电子本状态未知。');
-        if (tag.endsWith('recipient') || tag.endsWith('command')) assert.equal(Object.hasOwn(source,'draft'),false);
-        if (step === 2 && tag === 'policy_inline_sentence') return say('{"answer":"已签收。已经上架。"}');
-        if (step === 2 && tag === 'policy_inline_facts') return say('{"answer":"纸本已签收，请安排上架。"}');
-        return say('{"answer":"纸本已签收，电子本状态待确认。"}');
+        assert.fail('unexpected draft rewrite on the main route');
       }
       if (tag === 'policy_exec_finish') {
         if (step === 0) return tool(res,tag,step,'host_exec',{command:'Write-Output 135',acceptanceCheck:true});
@@ -185,7 +188,7 @@ async function startFixture() {
         if (step === 0) return tool(res,tag,step,'read_file',{scope:'project',path:'line-count.txt'});
         const receipt=results.at(-1);
         assert.equal(receipt.result,'甲\r\n\r乙\n尾');
-        assert.deepEqual(receipt.metadata,{path:'line-count.txt',scope:'project',
+        assert.deepEqual(receipt.metadata,{path:'line-count.txt',scope:'project',wholeFile:true,
           lineCount:4,byteCount:Buffer.byteLength(receipt.result),sha256:createHash('sha256').update('甲\r\n\r乙\n尾').digest('hex')});
         res.writeHead(200, {'content-type':'application/json'});
         res.end(JSON.stringify({choices:[{message:{content:'4'},finish_reason:'stop'}]}));
@@ -224,28 +227,43 @@ async function startFixture() {
       }
       if (tag === 'policy_host_preflight') {
         const check = {command:'python acceptance-probe.py', shell:'cmd', acceptanceCheck:true};
-        const finish = {summary:'验收完成', evidenceCallIds:[tag + '-1']};
+        const finish = {summary:'验收完成', evidenceCallIds:[tag + '-2']};
         switch (step) {
           case 0: return tool(res, tag, step, 'host_exec', {...check,cwd:output});
-          case 1: return tool(res, tag, step, 'write_file', {scope:'project',path:'acceptance-value.txt',content:'fixed'});
-          case 2: return tool(res, tag, step, 'task_finish', finish);
-          case 3: return tool(res, tag, step, 'host_exec', {...check,cwd:'.'});
-          case 4: return tool(res, tag, step, 'task_finish', finish);
+          case 1: return tool(res, tag, step, 'read_file', {scope:'project',path:'acceptance-value.txt'});
+          case 2: return tool(res, tag, step, 'write_file', {scope:'project',path:'acceptance-value.txt',content:'fixed'});
+          case 3: return tool(res, tag, step, 'task_finish', finish);
+          case 4: return tool(res, tag, step, 'host_exec', {...check,cwd:'.'});
+          case 5: return tool(res, tag, step, 'task_finish', finish);
         }
       }
       if (tag === 'policy_host_acceptance') {
         const test = { command: 'python acceptance-probe.py', shell: 'cmd', acceptanceCheck: true };
-        const finish = { summary: '验收完成', evidenceCallIds: [tag + '-1'] };
+        const finish = { summary: '验收完成', evidenceCallIds: [tag + '-2'] };
         switch (step) {
           case 0: return tool(res, tag, step, 'host_exec', test);
-          case 1: return tool(res, tag, step, 'write_file', { scope: 'project', path: 'acceptance-value.txt', content: 'fixed' });
-          case 2: return tool(res, tag, step, 'host_exec', { command: test.command, shell: 'powershell' });
-          case 3: return tool(res, tag, step, 'task_finish', finish);
-          case 4:
+          case 1: return tool(res, tag, step, 'read_file', {scope:'project',path:'acceptance-value.txt'});
+          case 2: return tool(res, tag, step, 'write_file', { scope: 'project', path: 'acceptance-value.txt', content: 'fixed' });
+          case 3: return tool(res, tag, step, 'host_exec', { command: test.command, shell: 'powershell' });
+          case 4: return tool(res, tag, step, 'task_finish', finish);
+          case 5:
             assert(results.at(-1).result.includes('unresolved_acceptance_check'));
             return tool(res, tag, step, 'host_exec', test);
-          case 5: return tool(res, tag, step, 'task_finish', finish);
+          case 6: return tool(res, tag, step, 'task_finish', finish);
         }
+      }
+      if (tag === 'policy_stream_repeat' && step === 0) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const args = JSON.stringify({ path: pathFor(tag), content: textFor(tag) });
+        // Send a repeated, unindexed identity with each Unicode codepoint.
+        for (const fragment of args) {
+          const call = { type: 'function', id: tag+'-0', function: { name: 'write_file', arguments: fragment } };
+          res.write('data: '+JSON.stringify({choices:[{index:0,delta:{tool_calls:[call]}}]})+'\n\n');
+        }
+        res.end('data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\n'+
+          'data: {"usage":{"prompt_tokens":1200,"prompt_cache_hit_tokens":1152,"completion_tokens":17}}\n\n'+
+          'data: [DONE]\n\n');
+        return;
       }
       if (invalidBatches.has(tag) && step === 0) {
         // A valid write at the front makes partial dispatch detectable.
@@ -253,6 +271,14 @@ async function startFixture() {
           id: 'rejected-' + i, type: 'function', function: { name, arguments: args }
         });
         const first = call(0, 'write_file', JSON.stringify({ path: pathFor(tag), content: 'uncommitted' }));
+        if (['policy_stream_ambiguous','policy_stream_renamed'].includes(tag)) {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          const frame = tool_calls => 'data: '+JSON.stringify({choices:[{index:0,delta:{tool_calls}}]})+'\n\n';
+          res.write(frame([{index:0,...first},{index:1,...call(1,'list_files')}]));
+          res.write(frame(tag==='policy_stream_ambiguous'?[{function:{arguments:''}}]:[{index:1,...call(1,'read_file','')}]));
+          res.end('data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n');
+          return;
+        }
         if (['policy_stream_eof', 'policy_partial_frame', 'policy_stream_reset'].includes(tag)) {
           res.writeHead(200, { 'Content-Type': 'text/event-stream' });
           const frame = { choices: [{index: 0, delta: { tool_calls: [{ index: 0, ...first }] }, finish_reason: null}] };
@@ -284,11 +310,11 @@ async function startFixture() {
         return tool(res, tag, step, 'write_file', {path: pathFor(tag), content: textFor(tag)});
       }
       if (tag === 'policy_repair_large_file') {
-        const part = '测试'.repeat(6000);
+        const part = '测试'.repeat(11000);
         const file = pathFor(tag);
         if (step === 0) return tool(res, tag, step, 'write_file', { path: file, content: part + part });
         if (step === 1) {
-          assert(body.messages.some(m => m.role === 'system' && m.content.includes('65536')));
+          assert(body.messages.some(m => m.role === 'system' && m.content.includes('122880')));
           assert.equal(results.length, 0);
           return tool(res, tag, step, 'write_file', { path: file, content: part + 'INSERT_HERE' });
         }
@@ -428,21 +454,22 @@ try {
     await writeFile(path.join(output, 'acceptance-probe.py'), "from pathlib import Path\np = Path('acceptance-log.txt')\nwith p.open('a') as f: f.write('run\\n')\nraise SystemExit(0 if Path('acceptance-value.txt').read_text() == 'fixed' else 1)\n");
     const tag = 'policy_host_acceptance';
     const done = await settled((await submit(tag)).id);
-    assert.equal(requests(tag).length, 6);
+    assert.equal(requests(tag).length, 7);
     assert.deepEqual((await readFile(path.join(output, 'acceptance-log.txt'), 'utf8')).trim().split(/\r?\n/), ['run', 'run', 'run']);
     assert.equal(await readFile(path.join(output, 'acceptance-value.txt'), 'utf8'), 'fixed');
     const snapshot = JSON.parse(await readFile(path.join(data, 'work-runs/runs', done.id, 'snapshot.json'), 'utf8'));
-    assert.deepEqual(snapshot.tools.map(t => t.execution.error), [true, false, false, true, false, false]);
+    assert.deepEqual(snapshot.tools.map(t => t.execution.error), [true, false, false, false, true, false, false]);
   });
   await check('Rejected working directory requires a fresh executed check and permits a corrected directory', async () => {
+    await writeFile(path.join(output,'acceptance-value.txt'),'broken');
     const tag='policy_host_preflight';
     const done=await settled((await submit(tag)).id);
     const state=JSON.parse(await readFile(path.join(data,'work-runs/runs',done.id,'snapshot.json'),'utf8'));
-    assert.deepEqual(state.tools.map(t=>t.execution.error),[true,false,true,false,false]);
+    assert.deepEqual(state.tools.map(t=>t.execution.error),[true,false,false,true,false,false]);
     assert.equal(state.tools[0].state,'finished');
     assert.equal(state.tools[0].execution.metadata.commandNotStarted,true);
-    assert.match(state.tools[2].execution.result,/did not start/);
-    assert.equal(JSON.parse(state.tools[3].execution.result).exitCode,0);
+    assert.match(state.tools[3].execution.result,/did not start/);
+    assert.equal(JSON.parse(state.tools[4].execution.result).exitCode,0);
   });
   await check('ordinary work stays on initial model with real verified output', async () => {
     const tag = 'policy_normal', run = await submit(tag), done = await settled(run.id);
@@ -507,7 +534,7 @@ try {
     assert.deepEqual(state.tools.map(t=>t.call.name),['host_exec','task_finish']);
     assert.equal(state.response,'135');
   });
-  await check('Inline editing uses source receipts, preserves completion evidence and retries a multi-sentence draft once', async () => {
+  await check('Inline writing constraints reach the original generation and presentation never changes its transcript', async () => {
     await writeFile(path.join(output,'inline-notes.txt'),'纸本已签收；电子本状态未知。');
     for (const [tag,prompt] of [['policy_inline_sentence','请读 inline-notes.txt，用一句话告诉我签收情况。'],
                                 ['policy_inline_facts','读 inline-notes.txt，只依据原记录用一句话告诉我签收情况。'],
@@ -515,9 +542,12 @@ try {
                                 ['policy_inline_recipient','读 inline-notes.txt，写可直接发送的答复。']]) {
       const {run} = await api('/api/dimension/work/runs',{botId:bot,text:prompt+' APPTEST:'+tag,requestId:tag});
       const done=await settled(run.id);
-      assert.equal(done.response,'纸本已签收，电子本状态待确认。');
-      assert.equal(requests(tag).length,tag.endsWith('recipient')?3:tag.endsWith('command')?5:4);
+      const raw=tag.endsWith('recipient')?'已核验文件。用户可复制：纸本签收。':
+        tag.endsWith('command')?'已核验文件，纸本签收。':'已经签收。可以上架。';
+      assert.equal(done.response,raw);
+      assert.equal(requests(tag).length,tag.endsWith('command')?4:2);
       const state=JSON.parse(await readFile(path.join(data,'work-runs/runs',run.id,'snapshot.json'),'utf8'));
+      assert.equal(state.response,raw);
       assert.deepEqual(state.tools.map(t=>t.call.name),tag.endsWith('command') ? ['read_file','host_exec','task_finish'] :
         tag.endsWith('recipient') ? ['read_file','task_finish'] : ['read_file']);
     }
@@ -585,7 +615,7 @@ try {
   await check('Oversized UTF-8 write recovers through native write and edit tools with exact file contents', async () => {
     const tag = 'policy_repair_large_file', done = await settled((await submit(tag)).id);
     assert.equal(requests(tag).length, 4);
-    assert.equal(await readFile(checkedFixtureFile(done.artifacts[0]), 'utf8'), '测试'.repeat(12000));
+    assert.equal(await readFile(checkedFixtureFile(done.artifacts[0]), 'utf8'), '测试'.repeat(22000));
   });
   await check('Duplicate IDs and malformed JSON reject the whole batch and stop after two repairs', async () => {
     const tag = 'policy_repair_bounded', done = await settled((await submit(tag)).id, 'interrupted');
@@ -601,6 +631,14 @@ try {
     const native = JSON.parse(await readFile(path.join(data, 'work-runs/runs', run.id, 'snapshot.json'), 'utf8'));
     assert.equal(native.tools.length, 1); assert.equal(native.tools[0].state, 'finished');
     assert.equal(await readFile(checkedFixtureFile(native.tools[0].execution.artifacts[0]), 'utf8'), fixture.textFor(tag));
+  });
+  await check('Repeated tool headers and separate usage trailer write the file exactly once', async () => {
+    const tag = 'policy_stream_repeat', done = await settled((await submit(tag)).id);
+    const snapshot = JSON.parse(await readFile(path.join(data,'work-runs/runs',done.id,'snapshot.json'),'utf8'));
+    assert.deepEqual(snapshot.tools.map(t=>t.call.name),['write_file','task_finish']);
+    assert.equal(snapshot.tools[0].call.id,tag+'-0');
+    assert.equal(requests(tag).length,2);
+    assert.equal(await readFile(checkedFixtureFile(done.artifacts[0]),'utf8'),fixture.textFor(tag));
   });
   for (const tag of invalidBatches.keys()) {
     await check(tag + ' rejects the entire batch and completes on a corrected reply', async () => {

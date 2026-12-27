@@ -472,10 +472,12 @@ const MOOD_ALIASES = {
 };
 
 function normalizeMood(raw) {
-  const k = String(raw || '').trim().toLowerCase().replace(/\s+/g, '');
+  // Some providers label the same expression [tone:gentle]. Only known
+  // mood values count here. An unrelated [tone:...] is ordinary text.
+  const k = String(raw || '').trim().toLowerCase().replace(/\s+/g, '').replace(/^(?:tone|语气)[:：=]/, '');
   if (!k) return null;
-  if (MOOD_META[k]) return k;
-  return MOOD_ALIASES[k] || null;
+  if (Object.hasOwn(MOOD_META, k)) return k;
+  return Object.hasOwn(MOOD_ALIASES, k) ? MOOD_ALIASES[k] : null;
 }
 
 const KNOWN_MOOD_TOKENS = [...new Set([...Object.keys(MOOD_META), ...Object.keys(MOOD_ALIASES)])];
@@ -484,45 +486,65 @@ function isPartialMoodTagBody(body) {
   const s = String(body || '').trim().toLowerCase();
   if (!s) return true;
   if (EXPLICIT_PREFIX_PARTIAL_RE.test(s)) return true;
+  const tone = /^(?:tone|语气)\s*[:：=]\s*(.*)$/.exec(s);
+  if (tone) return KNOWN_MOOD_TOKENS.some((tok) => tok.startsWith(tone[1]));
   if (s.includes(':') || s.includes('：') || s.includes('=')) return false;
   return KNOWN_MOOD_TOKENS.some((tok) => tok.startsWith(s));
 }
 
-function stripTrailingPartialMoodTag(text) {
-  const m = TRAILING_OPEN_BRACKET_RE.exec(text);
-  if (!m) return { text, stripped: false };
-  if (!isPartialMoodTagBody(m[1])) return { text, stripped: false };
-  return { text: text.slice(0, m.index), stripped: true };
+// The bubble and voice playback share a single pass over a message. Consume
+// literal spans first so brackets inside source code and links never act as
+// cues. In particular, the "content" expression can be a property name.
+const MOOD_LITERAL_RE = /`{3}[\s\S]*?(?:`{3}|$)|`[^`\n]*(?:`|(?=\n|$))|\[[^\]\n]{0,160}\]\([^\n)]*(?:\)|(?=\n|$))|[\w$]\[(?!\/)[^\]\n\[]{0,64}(?:\]|(?=\n|$))/;
+const MOOD_TOKEN_RE = new RegExp([MOOD_LITERAL_RE, INLINE_MOOD_TAG_RE, TRAILING_OPEN_BRACKET_RE].map(re => re.source).join('|'), 'gi');
+
+function readMoodMarkup(text) {
+  const markers = [];
+  if (!/[\[【]/.test(text)) return { text, markers, partial: false };
+  const open = new Map();
+  let clean = '', last = 0, partial = false;
+  for (const match of text.matchAll(MOOD_TOKEN_RE)) {
+    const [token, prefix, inner, tail] = match;
+    if (tail !== undefined) {
+      const pending = tail.trim().toLowerCase();
+      partial = pending.startsWith('/')
+        ? [...open.keys()].some(name => name.startsWith(pending.slice(1)))
+        : isPartialMoodTagBody(pending);
+      if (!partial) continue;
+    } else if (inner !== undefined) {
+      const key = inner.trim().toLowerCase();
+      if (!prefix && key.startsWith('/')) {
+        // Some models wrap an entire message in [content]…[/content].
+        // Preserve unmatched closers, and the space before the next word.
+        const name = key.slice(1).trim();
+        const count = open.get(name);
+        if (!count) continue;
+        if (count === 1) open.delete(name);
+        else open.set(name, count - 1);
+        clean += text.slice(last, match.index) + token.match(/[ \t]*$/)[0];
+        last = match.index + token.length;
+        continue;
+      }
+      const mood = normalizeMood(key);
+      if (!mood && !prefix) continue;
+      if (mood) {
+        open.set(key, (open.get(key) || 0) + 1);
+        markers.push({ mood, offset: clean.length + match.index - last });
+      }
+    } else continue;
+    clean += text.slice(last, match.index);
+    last = match.index + token.length;
+  }
+  return { text: clean + text.slice(last), markers, partial };
 }
 
 export function extractSegmentMoodInfo(rawText) {
-  const text = String(rawText || '');
-  let firstMood = null;
-  let latestMood = null;
-  let tagCount = 0;
-
-  INLINE_MOOD_TAG_RE.lastIndex = 0;
-  let cleanText = text.replace(INLINE_MOOD_TAG_RE, (fullMatch, prefix, inner) => {
-    const normalized = normalizeMood(inner);
-    if (!prefix && !normalized) {
-      // 仅剥离显式 mood 前缀或精确命中已知情绪词的裸写标签，避免误伤 [sticker:...]、[1] 等普通方括号
-      return fullMatch;
-    }
-    if (normalized) {
-      if (!firstMood) firstMood = normalized;
-      latestMood = normalized;
-      tagCount += 1;
-    }
-    return '';
-  });
-
-  const partial = stripTrailingPartialMoodTag(cleanText);
-  cleanText = partial.text;
-  const strippedPartial = partial.stripped;
-  cleanText = cleanText.replace(/^[ \t]+/, '');
-  const trimmedClean = cleanText.trim();
-  const pendingTag = strippedPartial && trimmedClean.length === 0;
-
+  const { text, markers, partial } = readMoodMarkup(String(rawText || ''));
+  const firstMood = markers[0]?.mood ?? null;
+  const latestMood = markers.at(-1)?.mood ?? null;
+  const tagCount = markers.length;
+  const cleanText = text.replace(/^[ \t]+/, '');
+  const pendingTag = partial && !cleanText.trim();
   return {
     mood: latestMood,
     firstMood,
@@ -1711,34 +1733,17 @@ function splitProseSentences(prose) {
 }
 
 export function parsePerformanceBeats(rawText) {
-  let working = normalizeLineEndings(rawText).replace(/^[ \t]+/, '');
-  if (!working.trim()) return { beats: [], pendingTag: false };
-
-  const partial = stripTrailingPartialMoodTag(working);
-  working = partial.text;
-  const strippedPartial = partial.stripped;
-
-  // 提取由行内 [mood:...] 或裸写情绪标签（如 [gentle]）锚定的表演片段
+  const raw = normalizeLineEndings(rawText).replace(/^[ \t]+/, '');
+  if (!raw.trim()) return { beats: [], pendingTag: false };
+  const { text: working, markers, partial: strippedPartial } = readMoodMarkup(raw);
   const anchoredSlices = [];
-  INLINE_MOOD_TAG_RE.lastIndex = 0;
   let lastIndex = 0;
   let pendingMood = null;
-  let match;
-  while ((match = INLINE_MOOD_TAG_RE.exec(working)) !== null) {
-    const prefix = match[1];
-    const parsedMood = normalizeMood(match[2]);
-    if (!prefix && !parsedMood) {
-      continue;
-    }
-    const segText = working.slice(lastIndex, match.index);
-    if (segText.trim()) {
-      anchoredSlices.push({ explicitMood: pendingMood, text: segText });
-      pendingMood = null;
-    }
-    if (parsedMood) {
-      pendingMood = parsedMood;
-    }
-    lastIndex = INLINE_MOOD_TAG_RE.lastIndex;
+  for (const { mood, offset } of markers) {
+    const segText = working.slice(lastIndex, offset);
+    if (segText.trim()) anchoredSlices.push({ explicitMood: pendingMood, text: segText });
+    pendingMood = mood;
+    lastIndex = offset;
   }
   const remText = working.slice(lastIndex);
   if (remText.trim()) {
@@ -4064,12 +4069,11 @@ export function initGalgameStage(hooks = {}) {
   });
   galState.els.regenBtn?.addEventListener('click', () => {
     if (galState.isGroupChat || typeof galState.hooks.onRegenerate !== 'function') return;
-    clearAutoTimer();
-    resetPerformance();
-    playGalSfx('switch');
-    galState.speaking = true;
-    setTurn('bot');
-    renderDialogueContent('', { thinking: true, streaming: true, speaker: galState.botName });
+    if (galState.historyCursor >= 0 && galState.historyCursor < galState.historyEntries.length - 1) {
+      showMiniToast('回到最新回复后才能换一句。');
+      return;
+    }
+    // The owner validates the exact last reply before starting the animation.
     void Promise.resolve(galState.hooks.onRegenerate());
   });
   galState.els.lockMoodBtn?.addEventListener('click', () => {
@@ -5085,6 +5089,20 @@ export function onGalgameUserMessage(text) {
     galState.speaking = true;
     setTurn('bot');
     renderDialogueContent('', { thinking: true, streaming: true, speaker: galState.botName });
+  }
+}
+
+// A deliberate silent acknowledgement has no future assistant frame. A failed
+// reroll restores the prior response without replaying its voice or animation.
+export function settleGalgameTurn(restoreReply = false) {
+  if (!galState.isSoloChat) return;
+  galState.streamActive = false;
+  galState.speaking = false;
+  if (!galState.enabled) return;
+  if (restoreReply) syncFromTranscript();
+  else {
+    resetPerformance();
+    setTurn('user');
   }
 }
 

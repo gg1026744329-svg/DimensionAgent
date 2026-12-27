@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -661,6 +662,10 @@ async function runCheck(check, {base, root, directory, signal, timeoutSeconds, j
     // The project is a separate test run. Inheriting Node's runner marker
     // makes node --test skip every file and exit successfully.
     const env = { ...process.env, CI: '1', PYTHONDONTWRITEBYTECODE: '1' };
+    // -B prevents writes but can still load old bytecode when a source edit
+    // preserves size and mtime. Give this check its own empty cache lookup.
+    if (id === 'pytest' || id.startsWith('unittest'))
+      env.PYTHONPYCACHEPREFIX = path.join(tmpdir(), 'py-' + randomUUID());
     delete env.NODE_TEST_CONTEXT;
     const child = spawn(executable, args, { cwd: root, windowsHide: true, detached: !windows,
       env, stdio: [input ? 'pipe' : 'ignore','pipe','pipe'] });

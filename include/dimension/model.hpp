@@ -86,6 +86,9 @@ struct ModelMessage {
     // Ordered block lengths and provider-scoped signatures only. Actual text,
     // reasoning and tool parameters remain in the ordinary fields above.
     Json native_replay;
+    // Local group transcript boundary, never sent as a provider field.
+    // Present (even at zero) only on the current human request.
+    std::optional<std::size_t> chat_history_bytes{};
 };
 
 struct ModelTool {
@@ -94,6 +97,9 @@ struct ModelTool {
     Json parameters;
     // Work-only scheduling hint. Not part of any model's tool schema.
     bool defer_for_first_turn = false;
+    // Successful work_more_tools call that made this definition visible.
+    // An optional hint only. No matching receipt on the wire means eager loading.
+    std::string activate_after{};
 };
 
 struct ModelConfig {
@@ -104,8 +110,8 @@ struct ModelConfig {
     int max_output_tokens = 4096;
     std::string protocol = "chat-completions";
     ModelPayloadLimits payload_limits{};
-    // Zero retains timeout_ms for that phase. Work uses a 1 h total deadline,
-    // 5 min without network progress, and a 10 s connection/DNS timeout.
+    // Zero retains timeout_ms for that phase. Work independently limits
+    // connecting, waiting for the first byte and loss of stream progress.
     int idle_timeout_ms = 0;
     int connect_timeout_ms = 0;
     // Application-owned Work routing hints; never serialized into HTTP bodies.
@@ -124,8 +130,16 @@ struct ModelConfig {
     std::string cli_native_provider;
     std::string cli_native_model;
     // From submission through the first response body bytes. Zero keeps
-    // the per-operation idle timeout. The total deadline always wins.
+    // the per-operation idle timeout. A configured total deadline still wins.
     int first_response_timeout_ms = 0;
+    // Official Flash Messages, or an explicitly opted-in compatible gateway.
+    bool deepseek_deferred_tools = false;
+    // Set by the Work run loop, never from model arguments or provider settings.
+    // Keep cancellation, connect, initial response, and idle limits in force.
+    bool progress_timeouts_only = false;
+    // Local attachment authorization, populated by RunService. Never added
+    // to a provider request or accepted from a model or a provider entry.
+    std::string local_run_id, local_bot_id, local_group_id;
 };
 
 enum class ModelFailure { Cancelled, Timeout, Transport, Http, OutputLimit, ContextWindowExceeded, InvalidToolCall, VisionUnsupported };
@@ -157,6 +171,9 @@ struct ModelReply {
     std::optional<int> thinking_tokens;
     bool vision_fallback = false;
     int input_images = 0;
+    // CLI usage may include client-external instructions and tool schemas.
+    // Keep the local Chat window estimate separate from billed input.
+    std::size_t chat_projected_tokens = 0;
 };
 
 std::optional<int> reported_cache_tokens(const Json& usage);

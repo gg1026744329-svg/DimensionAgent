@@ -64,13 +64,24 @@ try {
   const done=id=>until(async()=>{const r=await read(id);return r.terminal&&!r.executing&&r},'finished '+id,20000);
   for(const [request,expected] of [
     ['先修改 README.md，最后只返回文本 OK。','failed'],
-    ['不要创建文件，请运行测试，结果里直接给结论。','failed'],
+    ['不要创建文件，请运行测试，结果里直接给结论。','interrupted'],
     ['读取 audit.txt，结果里直接告诉我批次号。','failed'],
     ['不要创建文件，写一段通知，结果里直接给正文。','completed']
   ]){
     const record=await done(await submit('FORMAT '+request));
     assert.equal(record.status,expected,request);
     if(expected==='failed') assert.match(record.error,/unverified_text_completion/);
+    if(expected==='interrupted'){
+      assert.equal(record.error,'unresolved_acceptance_check: missing project checks [{"id":"test","testSuite":true}]');
+      assert(!record.answer);
+      const dir=path.join(output,'data','work-runs','runs',record.id);
+      const state=JSON.parse(await readFile(path.join(dir,'snapshot.json'),'utf8'));
+      assert(!state.response);assert.deepEqual(state.tools,[]);
+      const events=[];
+      for(const name of await readdir(path.join(dir,'events')))if(name.endsWith('.jsonl'))
+        events.push(...(await readFile(path.join(dir,'events',name),'utf8')).trim().split('\n').map(line=>JSON.parse(line)));
+      assert.equal(events.filter(e=>e.type==='model_retry'&&e.data.reason==='missing_project_checks').length,1);
+    }
   }
   await writeFile(path.join(output,'audit.txt'),'LOT-475\n');
   await writeFile(path.join(output,'batch.txt'),'LOT-932\n');

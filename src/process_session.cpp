@@ -1,4 +1,5 @@
 #include "dimension/process_session.hpp"
+#include "process_temp.hpp"
 
 #ifndef _WIN32
 #error The persistent JSON process session requires Windows.
@@ -164,7 +165,7 @@ std::vector<wchar_t> environment_block(const std::filesystem::path& cache, const
         require(value.size() <= 32767 && value.find(L'\0') == std::wstring::npos, "Invalid session environment value");
         variables[normalize_name(name)] = value;
     }
-    variables[L"TEMP"] = win32_path(cache); variables[L"TMP"] = variables[L"TEMP"];
+    detail::set_process_temp(variables, win32_path(cache));
     std::vector<wchar_t> result;
     for (const auto& [name, value] : variables) {
         require(result.size() + name.size() + value.size() + 3 <= 32767, "Session environment exceeds its limit");

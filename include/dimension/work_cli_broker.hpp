@@ -120,6 +120,10 @@ struct NormalizedCliEvent {
     std::optional<int> cached_input_tokens;
     // Complete messages replace the fallback answer. Streaming deltas extend it.
     bool complete_message = false;
+    bool interim_message = false; // Codex progress, retained on the Work event stream.
+    // Protocol metadata for exec --json. Never derive this from message text.
+    bool codex_answer = false;
+    bool codex_turn_completed = false;
     Json to_json() const;
 };
 
@@ -441,7 +445,8 @@ std::string compute_cli_reception_system_fingerprint(const ModelConfig& config,
                                                      const std::vector<ModelTool>& tools);
 
 ModelReply parse_cli_reception_reply(std::string_view raw_text,
-                                     const std::vector<ModelTool>& allowed_tools);
+                                     const std::vector<ModelTool>& allowed_tools,
+                                     bool standalone_tools = false);
 
 void prewarm_cli_reception_engine(const std::string& engine_id,
                                   const std::filesystem::path& data_root,

@@ -43,15 +43,33 @@ struct ImageInfo {
 // Decoder tolerance is not a claim of complete compressed-bitstream conformance.
 [[nodiscard]] ImageInfo inspect_image(std::string_view bytes, ImageLimits = {});
 
-// A single decoded frame with bounded display size. Re-encode only its pixels,
-// without copying EXIF, comments, profiles or untrusted trailing data.
+// Work files and original image attachments can be larger than avatars.
+// The upload routes, avatar store and model payload keep their own limits.
+inline constexpr ImageLimits visual_source_limits{32U*1024U*1024U,16384};
+inline constexpr unsigned visual_max_edge=4096;
+struct ImageRegion {
+    unsigned x=0, y=0, width=0, height=0;
+};
+struct ImageView {
+    // Pixel coordinates within the selected, oriented frame. Crop first so
+    // small text and one-pixel marks survive even on very large canvases.
+    std::optional<ImageRegion> region;
+    std::size_t max_png_bytes=5U*1024U*1024U;
+    std::size_t max_tiles=128U*128U; // 32x32 tiles in the model context
+    bool metadata_only=false;
+    unsigned zoom=1; // optional 2-4x reading aid, allowed only on a selected region
+};
 struct ImagePreview {
     ImageInfo source;
-    std::uint32_t width = 0, height = 0;
+    std::uint32_t width=0, height=0;
     std::string png;
+    unsigned frame_width=0, frame_height=0;
+    bool byte_limited=false, context_limited=false;
 };
+// One decoded frame, without EXIF, comments, profiles or trailing data.
+// No enlargement by default. Only the transmitted PNG is ever resampled.
 [[nodiscard]] ImagePreview image_preview(std::string_view bytes, unsigned frame_index=0,
-                                         unsigned max_edge=1024, ImageLimits = {});
+                                         unsigned max_edge=visual_max_edge, ImageLimits = {}, ImageView = {});
 
 enum class AvatarScope { Bot, Group };
 

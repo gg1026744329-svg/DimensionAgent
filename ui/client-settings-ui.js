@@ -47,7 +47,7 @@ export function applyTheme(theme) {
   document.documentElement.dataset.theme = resolvedTheme(theme);
 }
 
-/** 界面动效：full 完整 / lite 精简（关闭粒子与装饰性循环动画）/ off 关闭（等同系统“减少动画”） */
+/** 界面动效：full 完整 / lite 精简（仅短暂淡入）/ off 关闭（等同系统“减少动画”） */
 export function applyMotion(motion = readClientSettings().motion) {
   document.documentElement.dataset.motion = ['lite', 'off'].includes(motion) ? motion : 'full';
 }
@@ -207,9 +207,9 @@ export function bindClientSettings({ api } = {}) {
       radio.checked = radio.value === s.language;
     });
     const MOTION_HINTS = {
-      full: '完整：保留星芽粒子、头像漂浮等全部动效。',
-      lite: '精简：关闭点击粒子与装饰性循环动画，保留必要的过渡与加载提示。',
-      off: '关闭：几乎不播放动画（与系统“减少动画”相同），适合低配设备或对动效敏感时。',
+      full: '切换会话、打开面板和发送消息时显示过渡动画。',
+      lite: '缩短过渡，保留淡入和加载提示。',
+      off: '关闭界面过渡和装饰动画。',
     };
     dialog.querySelectorAll('.cs-motion-opt').forEach((btn) => {
       const on = btn.dataset.motion === s.motion;
@@ -218,7 +218,9 @@ export function bindClientSettings({ api } = {}) {
       btn.tabIndex = on ? 0 : -1;
     });
     const motionHint = dialog.querySelector('#csMotionHint');
-    if (motionHint) motionHint.textContent = MOTION_HINTS[s.motion] || MOTION_HINTS.full;
+    if (motionHint) motionHint.textContent = matchMedia('(prefers-reduced-motion: reduce)').matches
+      ? '系统已启用减少动态效果，当前不播放界面过渡。'
+      : MOTION_HINTS[s.motion] || MOTION_HINTS.full;
     const smoothTypingEl = dialog.querySelector('#csSmoothTyping');
     if (smoothTypingEl) smoothTypingEl.checked = s.smoothTyping !== false;
     applyMotion(s.motion);
@@ -244,10 +246,65 @@ export function bindClientSettings({ api } = {}) {
     if (crumb) crumb.textContent = dialog.querySelector('.cs-nav-item.is-active')?.textContent.trim() || '';
   };
   window.addEventListener('dimension-language', syncCrumb);
+  matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', () => { if (!dialog.hidden) paint(); });
+
+  // Match only fixed navigation labels and aliases. Never index API keys,
+  // account details or values from the live settings forms.
+  const search = dialog.querySelector('#csFilter');
+  const items = [...dialog.querySelectorAll('.cs-nav-item, .cs-shortcut')];
+  const aliases = {
+    window: '窗口 托盘 大小 位置 tray window close',
+    appearance: '外观 主题 颜色 深色 浅色 动画 动效 桌宠 清晰度 光标 像素 theme appearance dark light motion animation pet pixel quality cursor',
+    language: '界面 语言 中文 英文 英语 中英文 english chinese language',
+    notifications: '通知 合并 提醒 后台 alerts notifications',
+    group: '群聊 发言 次数 活跃 节奏 上限 group activity',
+    context: '上下文 模型 容量 窗口大小 记忆 token tokens model context',
+    'cli-sandbox': '引擎 终端 沙盒 目录 权限 执行 命令行 cli 工作区 安装 codex engine workspace terminal sandbox',
+    'network-proxy': '代理 网络 端口 proxy network http socks',
+    keys: '快捷键 键盘 操作 组合键 hotkey shortcut keyboard',
+  };
+  function filterSettings() {
+    const parts = search.value.trim().toLowerCase().split(/\s+/);
+    for (const item of items) {
+      const words = (item.textContent + ' ' + aliases[item.dataset.csPane || 'keys']).toLowerCase();
+      item.classList.toggle('is-filtered', !parts.every(s => words.includes(s)));
+    }
+    dialog.querySelector('#csNoMatch').hidden = items.some(item => !item.hidden && !item.classList.contains('is-filtered'));
+  }
+  function resetFilter() {
+    search.value = '';
+    filterSettings();
+  }
+  search.addEventListener('input', filterSettings);
+  dialog.querySelector('.cs-nav').addEventListener('keydown', event => {
+    if (event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return;
+    const list = items.filter(btn => !btn.hidden && !btn.disabled && !btn.classList.contains('is-filtered'));
+    const index = list.indexOf(event.target);
+    const fromSearch = event.target === search;
+    if ((!fromSearch && index < 0) || !list.length) return;
+    let target;
+    if (fromSearch && event.key === 'Enter') {
+      event.preventDefault();
+      list[0].click();
+      if (!dialog.hidden) list[0].focus();
+      return;
+    }
+    if (event.key === 'ArrowDown' || (!fromSearch && event.key === 'ArrowRight')) target = list[(index + 1) % list.length];
+    if (event.key === 'ArrowUp' || (!fromSearch && event.key === 'ArrowLeft')) target = list[(fromSearch ? list.length - 1 : index + list.length - 1) % list.length];
+    if (!fromSearch && event.key === 'Home') target = list[0];
+    if (!fromSearch && event.key === 'End') target = list.at(-1);
+    if (target) { event.preventDefault(); target.focus(); }
+  });
 
   const showPane = (rawName) => {
     const name = rawName === 'isolated-bot-pool' ? 'cli-sandbox' : rawName;
-    dialog.querySelectorAll('.cs-nav-item').forEach((btn) => btn.classList.toggle('is-active', btn.dataset.csPane === name));
+    resetFilter();
+    dialog.querySelectorAll('.cs-nav-item').forEach(btn => {
+      const active = btn.dataset.csPane === name;
+      btn.classList.toggle('is-active', active);
+      if (active) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
+    });
     dialog.querySelectorAll('.cs-pane').forEach((pane) => { pane.hidden = pane.dataset.csPane !== name; });
     syncCrumb();
     try { localStorage.setItem(PANE_KEY, name); } catch {}
@@ -294,6 +351,7 @@ export function bindClientSettings({ api } = {}) {
   let returnFocus = null;
   let restoredPane = false;
   const open = (initialPane = '') => {
+    resetFilter();
     returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (!initialPane && !restoredPane) {
       restoredPane = true;
@@ -335,12 +393,20 @@ export function bindClientSettings({ api } = {}) {
   dialog.querySelector('#clientSettingsClose')?.addEventListener('click', close);
   // capture 阶段处理 Esc 并阻止继续传播：只关设置这一层，不连带关掉下面的抽屉/弹窗
   document.addEventListener('keydown', (event) => {
-    if (dialog.hidden) return;
+    if (dialog.hidden || event.isComposing || event.keyCode === 229) return;
     // 设置之上若还弹着原生 <dialog>（确认框等），交给它自己处理
     if (document.querySelector('dialog[open]')) return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      search.select();
+      search.focus();
+      return;
+    }
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (search.value) { resetFilter(); search.focus(); return; }
       close();
       return;
     }
@@ -406,7 +472,6 @@ export function bindClientSettings({ api } = {}) {
       writeClientSettings({ language: radio.value });
     });
   });
-  dialog.querySelector('#csRestart')?.addEventListener('click', () => postHost({ action: 'restart' }));
   window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener?.('change', () => {
     if (readClientSettings().theme === 'system') applyTheme('system');
   });
@@ -432,28 +497,57 @@ export function bindSidebarCollapse() {
   const expand = document.getElementById('sidebarExpandBtn');
   if (!app) return;
   const key = 'dimension-sidebar-collapsed';
+  const sidebar = document.getElementById('sidebar');
+  const scrim = document.getElementById('sidebarScrim');
   const narrow = matchMedia('(max-width: 900px)');
-  let preference = null;
+  const overlay = matchMedia('(max-width: 720px)');
+  let preference = null, temporary = null;
   try { preference = localStorage.getItem(key); } catch {}
   const sync = () => {
-    const collapsed = preference === '1' || (preference !== '0' && narrow.matches);
+    const collapsed = overlay.matches ? (temporary ?? true)
+      : preference === '1' || (preference !== '0' && narrow.matches);
     app.classList.toggle('is-sidebar-collapsed', collapsed);
-    if (expand) expand.hidden = !collapsed;
+    sidebar.inert = collapsed;
+    if (expand) {
+      expand.hidden = !collapsed;
+      expand.setAttribute('aria-expanded', String(!collapsed));
+    }
+    collapse?.setAttribute('aria-expanded', String(!collapsed));
   };
-  const choose = collapsed => {
-    preference = collapsed ? '1' : '0';
-    try { localStorage.setItem(key, preference); } catch {}
+  const choose = (collapsed, keyboard = false) => {
+    if (overlay.matches) temporary = collapsed;
+    else {
+      preference = collapsed ? '1' : '0';
+      try { localStorage.setItem(key, preference); } catch {}
+    }
     sync();
+    if (keyboard || (collapsed && sidebar.contains(document.activeElement))) {
+      (collapsed ? expand : collapse)?.focus({ preventScroll: true });
+    }
   };
   sync();
   narrow.addEventListener('change', sync);
-  collapse?.addEventListener('click', () => choose(true));
-  expand?.addEventListener('click', () => choose(false));
-  // Ctrl+B (⌘+B) shows or hides the sidebar, for a distraction-free conversation.
-  document.addEventListener('keydown', (event) => {
-    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.repeat) return;
-    if (event.key.toLowerCase() !== 'b' || document.querySelector('dialog[open]')) return;
-    event.preventDefault();
-    choose(!app.classList.contains('is-sidebar-collapsed'));
+  overlay.addEventListener('change', () => { temporary = null; sync(); });
+  collapse?.addEventListener('click', event => choose(true, !event.detail));
+  expand?.addEventListener('click', event => choose(false, !event.detail));
+  scrim?.addEventListener('click', () => choose(true));
+  sidebar.addEventListener('click', event => {
+    if (!overlay.matches || event.target.closest('[data-row-more]')) return;
+    if (event.target.closest('#sidebarPublic button, [data-brand-target], .group-item, .bot-item, .pinned-item, .wrt-thread-btn, .wrt-proj-quick-new, .app.is-work-shell #sidebarNewChatBtn')) {
+      // Keep the target interactive until its own handler has run.
+      requestAnimationFrame(() => choose(true));
+    }
+  }, true);
+  document.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat ||
+        document.querySelector('dialog[open], #modal:not([hidden]), #clientSettings:not([hidden])')) return;
+    if (event.key === 'Escape' && overlay.matches && !sidebar.inert &&
+        !document.querySelector('#brandModeMenu:not([hidden]), #sidebarFilterMenu:not([hidden]), #createMenu:not([hidden]), #botContextMenu:not([hidden])')) {
+      event.preventDefault();
+      choose(true, true);
+    } else if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'b') {
+      event.preventDefault();
+      choose(!sidebar.inert, sidebar.contains(document.activeElement));
+    }
   });
 }

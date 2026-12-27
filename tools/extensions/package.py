@@ -2,10 +2,10 @@ from pathlib import Path
 import hashlib,json,zipfile, tempfile, shutil, subprocess
 import argparse
 
-parser = argparse.ArgumentParser(description="Build v0.7.37 optional extensions from verified release payloads.")
-parser.add_argument("--core", required=True, type=Path, help="v0.7.37 release directory containing native, runtime and ui")
-parser.add_argument("--full", required=True, type=Path, help="v0.7.35 gateway-enabled release directory")
-parser.add_argument("--ratkin", required=True, type=Path, help="v0.7.35 Ratkin resource archive")
+parser = argparse.ArgumentParser(description="Build v0.7.38 optional extensions from verified release payloads.")
+parser.add_argument("--core", required=True, type=Path, help="v0.7.38 release directory containing native, runtime and ui")
+parser.add_argument("--full", required=True, type=Path, help="Matching gateway-enabled release directory")
+parser.add_argument("--ratkin", required=True, type=Path, help="Compatible Ratkin resource archive")
 parser.add_argument("--output", required=True, type=Path)
 args = parser.parse_args()
 core, full, out = args.core, args.full, args.output
@@ -24,7 +24,7 @@ def add_scripts(z,name,plan,guide):
 with tempfile.TemporaryDirectory(dir=out) as work:
     overlay = Path(work)
     shutil.copytree(core/'ui', overlay/'ui')
-    for name in ['qq-bridge-settings-ui.js','index.html','client-settings-ui.js','global-search-ui.js',
+    for name in ['qq-bridge-settings-ui.js','index.html','app.js','client-settings-ui.js','global-search-ui.js',
                  'studio-workstations-ui.js','i18n-en.js','i18n-en-backend.js','ui-refresh.css','plugin-market-ui.js']:
         shutil.copyfile(full/'ui'/name, overlay/'ui'/name)
     hash_tool = scripts.parent/'hash-versions.js'
@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(dir=out) as work:
     for n in ['native/DImensionagent-native.exe','runtime/qq-bridge-sandbox.mjs']:
         (overlay/n).parent.mkdir(exist_ok=True)
         shutil.copyfile(full/n,overlay/n)
-    with zipfile.ZipFile(out/'DimensionAgent-0.7.37-QQ-Expansion.zip','w',zipfile.ZIP_DEFLATED,compresslevel=7) as z:
+    with zipfile.ZipFile(out/'DimensionAgent-0.7.38-QQ-Expansion.zip','w',zipfile.ZIP_DEFLATED,compresslevel=7) as z:
         plan = []
         for f in sorted(overlay.rglob('*')):
             if not f.is_file(): continue
@@ -43,11 +43,12 @@ with tempfile.TemporaryDirectory(dir=out) as work:
             if sha(b) == base: continue
             plan.append(dict(path=n, sha256=sha(b), base=base))
             put(z,'extension/payload/'+n,b)
-        add_scripts(z,'qq',plan,'本包适用于 v0.7.37。添加后可在扩展中枢配置 QQ / TIM 与 OneBot。')
-with zipfile.ZipFile(args.ratkin) as old,zipfile.ZipFile(out/'DimensionAgent-0.7.37-Ratkin-Expansion.zip','w',zipfile.ZIP_DEFLATED) as z:
+        add_scripts(z,'qq',plan,'本包适用于 v0.7.38。添加后可在扩展中枢配置 QQ / TIM 与 OneBot。')
+with zipfile.ZipFile(args.ratkin) as old,zipfile.ZipFile(out/'DimensionAgent-0.7.38-Ratkin-Expansion.zip','w',zipfile.ZIP_DEFLATED) as z:
  plan=[]
  for n in old.namelist():
   if not n.startswith('ui/'):continue
   b=old.read(n);assert sha(b)==sha((core/n).read_bytes());plan.append(dict(path=n,sha256=sha(b)));put(z,'extension/'+n,b)
+ if not plan: raise ValueError('Ratkin resource archive contains no UI files')
  add_scripts(z,'ratkin',plan,'鼠族资源已随安装包集成。本扩展可补回对应资源。游戏与 Mod 素材保留原作者权利，不适用客户端源码许可证。')
 

@@ -90,7 +90,7 @@ std::string read_bounded(const fs::path& p, std::size_t limit) {
         throw std::runtime_error("目标路径不是普通文件或包含符号链接");
     const auto sz = fs::file_size(ext);
     if (sz > limit)
-        throw std::runtime_error("文件体积超过可编辑上限 (2 MiB)");
+        throw std::runtime_error(limit==max_text_snapshot_bytes?"文件体积超过搜索上限 (32 MiB)":"文件体积超过可编辑上限 (2 MiB)");
     std::ifstream in(ext, std::ios::binary);
     if (!in) throw std::runtime_error("无法读取目标文件");
     std::string out(static_cast<std::size_t>(sz), '\0');
@@ -374,6 +374,13 @@ void write_file_locked(const fs::path& root,
     atomic_write_file(target_path, content, write_opts, stop);
 }
 
+void validate_text_snapshot(std::string_view bytes) {
+    if (bytes.empty()) return;
+    if (bytes.size()>max_text_snapshot_bytes || bytes.find('\0')!=bytes.npos ||
+        !MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes.data(),static_cast<int>(bytes.size()),nullptr,0))
+        throw std::runtime_error("文件含二进制数据或不是有效 UTF-8 文本，请先确认格式和编码");
+}
+
 Json grep_files(const fs::path& root, const GrepOptions& options, std::stop_token stop) {
     if (options.pattern.empty() || options.pattern.size() > 512)
         throw std::runtime_error("grep_files 搜索词长度须在 1 到 512 字节之间");
@@ -385,116 +392,202 @@ Json grep_files(const fs::path& root, const GrepOptions& options, std::stop_toke
         if (rel.is_absolute() || rel.has_root_name())
             throw std::runtime_error("subPath 必须为工作区内相对路径");
         start_dir = (root / rel).lexically_normal();
-        const auto root_norm = lock_key_for(root);
-        const auto start_norm = lock_key_for(start_dir);
-        if (!start_norm.starts_with(root_norm))
+        const auto parts=start_dir.lexically_relative(root.lexically_normal());
+        if (parts.empty() || *parts.begin()==L"..")
             throw std::runtime_error("subPath 超出工作区根目录范围");
+        auto cursor=root;
+        for (const auto& part:parts) {
+            cursor/=part;
+            const auto attrs=GetFileAttributesW(extended_path(cursor).c_str());
+            if (attrs==INVALID_FILE_ATTRIBUTES || (attrs&FILE_ATTRIBUTE_REPARSE_POINT))
+                throw std::runtime_error("subPath 不存在、无法读取或经过链接，请核对路径和 scope");
+        }
     }
 
     std::optional<std::regex> compiled_regex;
     if (options.use_regex) {
         auto flags = std::regex::ECMAScript;
-        if (!options.case_sensitive) flags |= std::regex::icase;
+        // Models often reuse a leading inline flag from ripgrep. Translate
+        // only this unambiguous prefix and leave literal searches untouched.
+        const bool insensitive=options.pattern.starts_with("(?i)");
+        if (insensitive && options.pattern.size()==4)
+            throw std::runtime_error("(?i) 后需要正则表达式");
+        if (!options.case_sensitive || insensitive) flags |= std::regex::icase;
         try {
-            compiled_regex.emplace(options.pattern, flags);
+            compiled_regex.emplace(insensitive?options.pattern.substr(4):options.pattern, flags);
         } catch (const std::exception&) {
-            throw std::runtime_error("正则表达式语法无效");
+            throw std::runtime_error("正则表达式语法无效。使用 ECMAScript 语法，忽略大小写可设 caseSensitive=false；按原文查找可设 useRegex=false");
         }
     }
     const std::string needle = options.case_sensitive ? options.pattern : lower_ascii(options.pattern);
     const std::string filter_lower = lower_ascii(options.file_filter);
 
-    A matches;
-    std::size_t files_scanned = 0;
-    bool truncated = false;
+    const bool single=fs::is_regular_file(extended_path(start_dir));
+    if (!single && !fs::is_directory(extended_path(start_dir)))
+        throw std::runtime_error("未找到 subPath 指定的文件或目录，请先确认 scope 和路径");
+    if ((!single && (options.start_line!=1 || !options.expected_sha256.empty())) || !options.start_line)
+        throw std::runtime_error("从指定行或版本继续搜索时，请用 subPath 指向单个文件，startLine 从 1 开始");
 
+    A matches;
+    std::size_t files_scanned=0, large=0, skipped=0, binary=0, result_bytes=0, next_line=0;
+    bool truncated=false;
+    O result;
     auto scan_one_file = [&](const fs::path& file_path) {
         if (stop.stop_requested()) return;
-        std::error_code ec;
         const auto ext = extended_path(file_path);
-        const auto attrs = GetFileAttributesW(ext.c_str());
-        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+        auto rel_str = to_utf8(file_path.lexically_relative(root));
+        std::replace(rel_str.begin(),rel_str.end(),'\\','/');
+        if (!filter_lower.empty() && lower_ascii(rel_str).find(filter_lower)==std::string::npos) {
+            if (single) throw std::runtime_error("fileFilter 已排除指定文件，请移除该过滤条件");
             return;
-        const auto sz = fs::file_size(ext, ec);
-        if (ec || sz == 0 || sz > kMaxEditableBytes) return;
-
-        const auto rel_path = fs::relative(file_path, root, ec);
-        std::string rel_str = ec ? to_utf8(file_path.filename()) : to_utf8(rel_path);
-        std::replace(rel_str.begin(), rel_str.end(), '\\', '/');
-        if (!filter_lower.empty() && lower_ascii(rel_str).find(filter_lower) == std::string::npos)
-            return;
-
-        std::ifstream in(ext, std::ios::binary);
-        if (!in) return;
-        std::array<char, 4096> probe{};
-        in.read(probe.data(), static_cast<std::streamsize>(std::min<std::uintmax_t>(sz, probe.size())));
-        const auto probed = static_cast<std::size_t>(in.gcount());
-        if (std::memchr(probe.data(), '\0', probed) != nullptr)
-            return; // Skip binary files.
-
-        in.clear();
-        in.seekg(0, std::ios::beg);
-        ++files_scanned;
-
-        std::string line;
-        std::size_t line_no = 0;
-        while (std::getline(in, line)) {
-            ++line_no;
-            bool hit = false;
-            if (compiled_regex) {
-                hit = std::regex_search(line, *compiled_regex);
-            } else if (options.case_sensitive) {
-                hit = line.find(needle) != std::string::npos;
-            } else {
-                hit = lower_ascii(line).find(needle) != std::string::npos;
+        }
+        std::string bytes;
+        try {
+            const auto attrs=GetFileAttributesW(ext.c_str());
+            if (attrs==INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))
+                throw std::runtime_error("目标不是可读的普通文件");
+            const auto size=fs::file_size(ext);
+            if (size>(single?max_text_snapshot_bytes:kMaxEditableBytes)) {
+                if (single) throw std::runtime_error("单文件搜索上限为 32 MiB，未完成搜索，请提供分段文本");
+                ++large;
+                return;
             }
-            if (hit) {
-                matches.push_back(O{
-                    {"path", rel_str},
-                    {"line", static_cast<double>(line_no)},
-                    {"text", safe_utf8_preview(line)}
-                });
-                if (matches.size() >= limit) {
-                    truncated = true;
+            bytes=read_bounded(file_path,single?max_text_snapshot_bytes:kMaxEditableBytes);
+            if (fs::file_size(ext)!=bytes.size()) throw std::runtime_error("文件在搜索时已变化，请重新搜索");
+            try { validate_text_snapshot(bytes); }
+            catch (const std::runtime_error&) {
+                if (single) throw;
+                ++binary;
+                return;
+            }
+        } catch (const std::runtime_error&) {
+            if (single) throw;
+            ++skipped;
+            return;
+        }
+        if (single) {
+            const auto hash=sha256_hex(bytes);
+            if (!options.expected_sha256.empty() && hash!=options.expected_sha256)
+                throw std::runtime_error("文件在搜索期间已变化，请去掉 expectedSha256，从首行重新定位");
+            result["sha256"]=hash;
+            result["byteCount"]=double(bytes.size());
+            result["path"]=rel_str;
+        }
+        ++files_scanned;
+        // Same CR, LF and CRLF semantics as read_file, including empty
+        // records. The match text and version are from the same buffer.
+        std::size_t line_no=0;
+        const bool log_context=single && lower_ascii(to_utf8(file_path.extension()))==".log";
+        std::array<std::string_view,5> prior{};
+        for (std::size_t pos=0;pos<bytes.size();) {
+            if (stop.stop_requested()) return;
+            const auto start=pos;
+            const auto sep=bytes.find_first_of("\r\n",pos);
+            const auto line=std::string_view(bytes).substr(start,sep-start);
+            pos=sep==bytes.npos?bytes.size():sep+1;
+            if (sep!=bytes.npos && bytes[sep]=='\r' && pos<bytes.size() && bytes[pos]=='\n') ++pos;
+            prior[line_no%prior.size()]=line;
+            if (++line_no<options.start_line) continue;
+            std::size_t at=std::string_view::npos;
+            if (compiled_regex) {
+                if (line.size()>65536) {
+                    if (single) throw std::runtime_error("文件有超过 64 KiB 的长行，正则搜索未完成。请改用 useRegex=false 搜索关键词");
+                    ++skipped;
                     return;
                 }
-            }
-        }
-    };
+                std::match_results<std::string_view::const_iterator> match;
+                if (std::regex_search(line.begin(),line.end(),match,*compiled_regex))
+                    at=static_cast<std::size_t>(match.position());
+            } else if (options.case_sensitive) at=line.find(needle);
+            else at=lower_ascii(line).find(needle);
+            if (at==line.npos) continue;
 
-    std::error_code ec;
-    if (fs::is_regular_file(extended_path(start_dir), ec)) {
-        scan_one_file(start_dir);
-    } else if (fs::is_directory(extended_path(start_dir), ec)) {
-        fs::recursive_directory_iterator it(start_dir, fs::directory_options::skip_permission_denied, ec), end;
-        for (; it != end && !truncated && !stop.stop_requested(); it.increment(ec)) {
-            if (ec) { ec.clear(); continue; }
-            const auto& entry_path = it->path();
-            if (it->is_symlink(ec)) {
-                if (it->is_directory(ec)) it.disable_recursion_pending();
-                continue;
+            // Center long lines on the hit, retaining a usable offset for
+            // normal UTF-8 pagination even if the line exceeds 16,000 bytes.
+            auto left=at>96 && line.size()>240?at-96:0;
+            while (left && (static_cast<unsigned char>(line[left])&0xc0U)==0x80U) --left;
+            O row{{"path",rel_str},{"line",double(line_no)},
+                {"text",(left?"… ":"")+safe_utf8_preview(line.substr(left),std::max<std::size_t>(240,at-left+needle.size()))}};
+            if (line.size()>240) {
+                row["offset"]=double(start+left);
+                row["lineBytes"]=double(line.size());
             }
-            if (it->is_directory(ec)) {
-                if (should_skip_dir(to_utf8(entry_path.filename()))) {
-                    it.disable_recursion_pending();
+            if (log_context) {
+                // The event ID and diagnostic are often on different lines.
+                // Include nearby records from this same snapshot and label
+                // them separately so they are never counted as hits.
+                A nearby;
+                auto append=[&](std::size_t n,std::string_view record) {
+                    nearby.emplace_back(O{{"line",double(n)},{"text",safe_utf8_preview(record)}});
+                };
+                for (auto n=line_no-std::min(line_no-1,prior.size()-1);n<line_no;++n)
+                    append(n,prior[(n-1)%prior.size()]);
+                auto cursor=pos;
+                for (std::size_t n=1;cursor<bytes.size() && n<prior.size();++n) {
+                    const auto end=bytes.find_first_of("\r\n",cursor);
+                    append(line_no+n,std::string_view(bytes).substr(cursor,end-cursor));
+                    cursor=end==bytes.npos?bytes.size():end+1;
+                    if (end!=bytes.npos && bytes[end]=='\r' && cursor<bytes.size() && bytes[cursor]=='\n') ++cursor;
                 }
+                row["nearby"]=std::move(nearby);
+            }
+            // Tool receipts contain a JSON string. Count its escaped form
+            // so the transport does not silently drop the entire result.
+            const auto cost=Json(Json(row).dump()).dump().size()+1;
+            if (matches.size()>=limit || result_bytes+cost>116000) {
+                if (matches.empty()) throw std::runtime_error("匹配结果过长，请缩短路径或搜索范围");
+                truncated=true;
+                next_line=line_no;
+                return;
+            }
+            result_bytes+=cost;
+            matches.emplace_back(std::move(row));
+        }
+        if (single) {
+            if (options.start_line>1 && options.start_line>line_no)
+                throw std::runtime_error("startLine 超出范围，总行数："+std::to_string(line_no));
+            result["lineCount"]=double(line_no);
+        }
+    };
+
+    if (single) scan_one_file(start_dir);
+    else {
+        std::error_code ec;
+        fs::recursive_directory_iterator it(start_dir,fs::directory_options::skip_permission_denied,ec),end;
+        if (ec) ++skipped;
+        for (;it!=end && !truncated && !stop.stop_requested();it.increment(ec)) {
+            if (ec) { ++skipped; ec.clear(); continue; }
+            const auto& path=it->path();
+            const auto attrs=GetFileAttributesW(extended_path(path).c_str());
+            if (attrs==INVALID_FILE_ATTRIBUTES || (attrs&FILE_ATTRIBUTE_REPARSE_POINT)) {
+                it.disable_recursion_pending();
+                ++skipped;
                 continue;
             }
-            if (files_scanned >= 5000) {
-                truncated = true;
-                break;
+            if (attrs&FILE_ATTRIBUTE_DIRECTORY) {
+                if (should_skip_dir(to_utf8(path.filename()))) it.disable_recursion_pending();
+                continue;
             }
-            scan_one_file(entry_path);
+            if (files_scanned>=5000) { truncated=true; break; }
+            scan_one_file(path);
         }
+        if (ec) ++skipped;
+        if (large) {
+            result["skippedLarge"]=double(large);
+            result["hint"]="目录搜索跳过了超过 2 MiB 的文件。请将 subPath 指向单个文件再搜索，支持至 32 MiB。";
+        }
+        if (skipped) result["skippedUnreadable"]=double(skipped);
+        if (binary) result["skippedNonText"]=double(binary);
     }
-
-    return O{
-        {"ok", true},
-        {"count", static_cast<double>(matches.size())},
-        {"filesScanned", static_cast<double>(files_scanned)},
-        {"truncated", truncated},
-        {"matches", std::move(matches)}
-    };
+    if (stop.stop_requested()) throw std::runtime_error("搜索已取消，未完成");
+    if (single && next_line) result["nextLine"]=double(next_line);
+    result["ok"]=true;
+    result["count"]=double(matches.size());
+    result["filesScanned"]=double(files_scanned);
+    result["truncated"]=truncated;
+    result["complete"]=!truncated && !large && !skipped && !binary;
+    result["matches"]=std::move(matches);
+    return result;
 }
 
 Json recycle_windows_path(const fs::path& target_path) {

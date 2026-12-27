@@ -14,6 +14,15 @@
 
 namespace dimension {
 
+// Budget only the local message array. A CLI can prepend its own prompt,
+// so its provider-reported input is kept separately for cache accounting.
+struct ChatRequestWindow {
+    std::size_t prefix{}, first{}, skip_bytes{}, input_tokens{}, output_tokens{};
+};
+std::optional<ChatRequestWindow> chat_request_window(
+    const std::vector<ModelMessage>& messages, const std::vector<ModelTool>& tools,
+    std::size_t capacity, std::size_t output_limit);
+
 struct GroupChatTurnItem {
     std::string actor;     // "user" | "bot" | "system"
     std::string bot_id;
@@ -50,6 +59,7 @@ struct GroupDesireConfig {
     int just_spoke_penalty = 36;
     int consecutive_penalty = 24;
     int random_jitter_max = 10;
+    bool fallback_to_best = false; // Ordinary turn opener or explicitly invited round only.
 };
 
 struct GroupDesireDecision {
@@ -63,20 +73,122 @@ struct GroupDesireDecision {
 std::string current_local_time_anchor();
 
 // True when the user explicitly asks the whole group to weigh in.
-bool is_group_broadcast_call(std::string_view user_text);
+bool is_group_broadcast_call(std::string_view user_text, bool story = false);
+
+// Only explicit conversational signals affect routing. Quoted phrases and
+// ambiguous prose should still reach the model as normal conversation.
+struct ChatTurnSignals {
+    bool no_reply = false;
+    bool closing = false;
+    bool listen_only = false;
+    bool no_questions = false;
+    bool topic_change = false;
+    bool invite_each = false;
+    bool recalling = false;
+    bool drop_topic = false;
+    bool almost = false;
+    bool strict_reply = false;
+    bool one_voice = false;
+    bool asks_advice = false;
+    bool invites_questions = false;
+    bool objects_to_style = false;
+    bool brief_ack = false;
+    bool writing = false;
+    bool naming = false;
+    bool exact_text = false;
+    bool asks_experience = false;
+    bool personal_choice = false; // A preference the user asks the speaker to give, not a saved fact.
+    bool shares_preference = false;
+    bool wants_detail = false;
+    bool discusses_formula = false;
+    bool distinct_suggestions = false;
+    bool setback = false;
+    bool resuming = false;
+    bool needs_pause = false;
+    bool no_consolation = false;
+    bool feeling_correction = false;
+    bool finding_words = false;
+    bool observed_reaction = false;
+    bool direct_question = false; // Affects expression after listening, never speaker selection.
+    // Ephemeral cues for how to listen. Never change routing or promote
+    // an inferred feeling, intention or outcome into the user's memory.
+    enum class Sharing { none, incident, dilemma, continuing };
+    Sharing sharing = Sharing::none;
+    // Changes the current reply's emphasis only, never recall or routing.
+    enum class Concern { none, preparation, reception };
+    Concern concern = Concern::none;
+    // Ephemeral, only for the current declarative turn. Never includes user text.
+    enum class Update { none, calendar, health_visit, read_together, read_alone, read_both };
+    Update update = Update::none;
+    std::size_t schedule_index{}; // One-based ID for a single explicitly queried event, never raw input.
+    std::size_t short_answer_limit{};
+    std::size_t invited_speakers{}; // Live group turn only, zero leaves the room policy in charge.
+    bool single_reply() const { return !invite_each && (one_voice || closing || listen_only || drop_topic || brief_ack || objects_to_style || feeling_correction); }
+    bool leave_space() const { return single_reply() || no_questions || recalling || strict_reply || writing || exact_text; }
+};
+std::size_t invited_speaker_count(std::string_view input);
+// Short-lived, opt-in turns only. A bare "不用回复" has no future count.
+unsigned requested_chat_pause(std::string_view input);
+bool resumes_chat_pause(std::string_view input);
+std::string chat_direct_text(std::string_view text);
+ChatTurnSignals chat_turn_signals(std::string_view text);
+
+// Only flags leave the recent conversation, never the user's or a peer's words.
+struct ChatVoiceContext {
+    bool previous_question{};
+    bool repeated_opening{};
+    bool repeated_salutation{};
+    bool repeated_comparison{};
+    bool repeated_reframe{};
+    bool repeated_gesture{};
+    bool repeated_structure{};
+    bool repeated_coda{};
+    bool recent_boundary{};
+    bool recent_listening{};
+    bool recent_no_questions{};
+    bool previous_near_miss{};
+    bool previous_hypothesis{};
+    bool previous_receipt{};
+    bool repeated_pause{};
+    bool repeated_echo{};
+    bool changed_subject{};
+    bool repeated_questions{};
+};
+ChatVoiceContext chat_voice_context(const std::vector<GroupChatTurnItem>& history,
+                                    std::string_view speaker_id, bool group);
+// Tiny request-only reminder for models sensitive to the last example.
+// Carries no user text and must never enter persisted messages.
+std::string chat_turn_reminder(const ChatTurnSignals& signals, const ChatVoiceContext& voice,
+                               bool optional_group_reply=false, std::string_view direct_group_request={});
+bool exceeds_group_answer_limit(const ChatTurnSignals& signals, std::string_view text);
+// Only applies to an explicitly creative round. Never veto a matching vote or a fact.
+bool repeats_group_suggestion(const ChatTurnSignals& signals, std::string_view text,
+                              const std::set<std::string>& previous_keys);
+bool chat_asks_question(std::string_view text);
+bool group_echoes_reply(std::string_view text, std::string_view prior);
+
+// These keys are only for comparing replies within the same group turn.
+// Message text, markup and punctuation are retained for display and history.
+std::string group_reply_key(std::string_view text);
+bool is_empty_group_reaction(std::string_view key);
+// An unaddressed follow-up may hand the floor back to the person who spoke.
+// The caller handles explicit invitations and named peers.
+bool group_reply_leaves_pause(std::string_view text, std::string_view previous = {},
+                              bool similar_to_previous = false, std::string_view shared_story = {});
 
 // Builds a bounded sticker reference snippet (`[sticker:id](名称)`) from the shared library.
 std::string build_sticker_palette_prompt(const std::vector<ImageAsset>& stickers,
                                          std::size_t max_stickers = 24);
 
-// Builds a vivid, anti-AI-tone private chat system prompt with energy mirroring,
-// speech fingerprint emphasis, optional sticker palette, and snappy `||` multi-bubble support.
+// One conversational turn, optionally annotated for the character UI.
 std::string build_private_chat_prompt(const std::string& bot_name,
                                       const std::string& raw_persona,
                                       std::string_view latest_user_text,
                                       const std::string& time_anchor,
                                       const std::string& sticker_prompt,
-                                      bool web_lookup_enabled = false);
+                                      bool web_lookup_enabled = false,
+                                      bool previous_question = false,
+                                      const ChatVoiceContext& voice = {});
 
 // Role-casting entry mapping a group Bot onto an original story character so the Bot performs
 // that character's role with its own distinctive personality & voice.
@@ -152,7 +264,9 @@ std::string build_group_chat_prompt(const std::string& bot_name,
                                     std::string_view self_bot_id = {},
                                     std::string_view active_directive = {},
                                     bool web_lookup_enabled = false,
-                                    const StoryActorExtras& story_extras = {});
+                                    const StoryActorExtras& story_extras = {},
+                                    const ChatTurnSignals& signals = {},
+                                    const ChatVoiceContext& voice = {});
 
 // Builds the Director/Narrator system prompt for Story Theater mode (supports both standalone System Narrator
 // and designating a group Bot as temporary DM/Narrator, plus role-casting, fate-fork nodes, plot rewrites,
@@ -226,7 +340,9 @@ std::optional<GroupDesireDecision> pick_next_group_speaker(
 // - User & other Bots' messages -> merged into `user` blocks with `[用户]:` / `[群友 名]:` labels.
 std::vector<ModelMessage> build_group_pov_messages(const std::string& self_bot_id,
                                                    const std::string& system_prompt,
-                                                   const std::vector<GroupChatTurnItem>& history);
+                                                   const std::vector<GroupChatTurnItem>& history,
+                                                   bool mark_current_turn = false,
+                                                   std::string_view turn_reminder = {});
 
 // Strips accidental leading `"名字: "` / `"[名字]："` prefixes echoed by the model.
 std::string strip_speaker_prefix(std::string_view text, std::string_view bot_name);

@@ -346,19 +346,19 @@ try {
     const dockLayout = () => cdp.evaluate(`(() => {
         const rect = selector => document.querySelector(selector).getBoundingClientRect();
         const dock = rect('#workDock'), chat = rect('#transcript'), input = rect('#composerInput');
-        const stacked = document.querySelector('#workspace').classList.contains('work-dock-stacked');
+        const compact = document.querySelector('#workspace').classList.contains('work-dock-compact');
         const fits = r => r.width > 0 && r.height > 0 && r.left >= -1 && r.right <= innerWidth + 1 && r.top >= -1 && r.bottom <= innerHeight + 1;
-        const separate = r => stacked ? r.bottom <= dock.top + 1 : r.right <= dock.left + 1;
-        return {stacked, usable: [dock, chat, input].every(fits) && [chat, input].every(separate)};
+        const separate = r => r.right <= dock.left + 1 && dock.height === innerHeight;
+        return {compact, usable: [dock, chat, input].every(fits) && [chat, input].every(separate)};
     })()`);
-    assert.deepEqual(await dockLayout(), {stacked:false, usable:true});
+    assert.deepEqual(await dockLayout(), {compact:false, usable:true});
     await viewport(800);
-    await waitFor(async () => (await dockLayout()).stacked, 'task pane stacks below conversation');
-    assert.deepEqual(await dockLayout(), {stacked:true, usable:true});
+    await waitFor(async () => (await dockLayout()).compact, 'task pane stays next to conversation');
+    assert.deepEqual(await dockLayout(), {compact:true, usable:true});
     await fill('#composerInput', '验收后再发');
     await viewport(1440);
-    await waitFor(async () => !(await dockLayout()).stacked, 'task pane returns alongside conversation');
-    assert.deepEqual(await dockLayout(), {stacked:false, usable:true});
+    await waitFor(async () => !(await dockLayout()).compact, 'task pane restores desktop width');
+    assert.deepEqual(await dockLayout(), {compact:false, usable:true});
     assert.equal(await cdp.evaluate("document.querySelector('#composerInput').value"), '验收后再发');
     pass('Artifact dock keeps transcript and editable draft visible across narrow and wide layouts');
     await escape();

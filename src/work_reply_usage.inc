@@ -2,7 +2,7 @@
 // goes into this bounded history. Never store prompts, endpoints or credentials.
 struct NativeReplyUsage {
     static constexpr std::size_t limit = 64;
-    static constexpr int compacted=1, gateway_retry=2, vision_fallback=4, changed_model=8, format_retry=16;
+    static constexpr int compacted=1, gateway_retry=2, vision_fallback=4, changed_model=8, format_retry=16, blocked=32;
     int number,attempt,input,cached,output,thinking,ms,images,flags;
 
     Json display() const {
@@ -11,7 +11,7 @@ struct NativeReplyUsage {
             {"cached",cached>=0?Json(cached):Json()},{"thinking",thinking>=0?Json(thinking):Json()},
             {"compacted",bool(flags&compacted)},{"gatewayRetry",bool(flags&gateway_retry)},
             {"visionFallback",bool(flags&vision_fallback)},{"changedModel",bool(flags&changed_model)},
-            {"formatRetry",bool(flags&format_retry)}};
+            {"formatRetry",bool(flags&format_retry)},{"blocked",bool(flags&blocked)}};
     }
     static Json store(const std::vector<NativeReplyUsage>& samples) {
         Json::Array result;
@@ -37,7 +37,7 @@ struct NativeReplyUsage {
                 s.input<0 || s.output<0 || s.cached>s.input || s.thinking>s.output ||
                 (!s.input && s.cached>=0) || (!s.output && s.thinking>=0) ||
                 s.ms<0 || s.images<0 || static_cast<std::size_t>(s.images)>model_image_count_limit ||
-                s.flags<0 || s.flags>31 || ((s.flags&vision_fallback) && s.images) ||
+                s.flags<0 || s.flags>63 || ((s.flags&vision_fallback) && s.images) ||
                 (!result.empty() && (s.number<=result.back().number || s.attempt<result.back().attempt))) return {};
             result.push_back(s);
         }

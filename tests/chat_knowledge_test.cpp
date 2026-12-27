@@ -1,4 +1,5 @@
 #include "dimension/chat_knowledge.hpp"
+#include "dimension/partner_shopping.hpp"
 
 #include <atomic>
 #include <filesystem>
@@ -29,6 +30,30 @@ int main(int argc, char** argv) {
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
         std::filesystem::create_directories(dir, ec);
+
+        using namespace partner_shop;
+        check(marked_price("¥ 1,099.50")==109950 && marked_price("&yen;12.9")==1290,"exact decimal prices");
+        for (auto bad : {"10", "¥ 10起", "¥0", "¥1.778", "¥1.", "¥-20", "¥ 11,66", "¥2.0,0", "¥1-20"})
+            check(!marked_price(bad),"ambiguous amount is unavailable");
+        const std::string chair=R"(<a href="https://www.ikea.cn/cn/zh/p/simple-12345678/"><h3 class="card__name">座椅</h3><p class="card__spec">蓝色</p><div class="i-product-price--main"><em><span class="i-price__sr-text">¥ 99.99</span></em></div></a>)";
+        const std::string regular=R"(<a href="https://www.ikea.cn/cn/zh/p/office-20419983/"><h3 class="card__name">办公椅</h3><div class="i-product-price--main"><span><span class="i-price__sr-text">¥ 1499.00</span></span></div></a>)";
+        check(parse(regular,"宜家").at(0).fen==149900,"recognize regular span as well as sale price");
+        check(parse(regular+chair,"宜家",20000).size()==1,"over-budget regular price excluded");
+        const auto offers=parse(chair+chair,"宜家",9999);
+        check(offers.size()==1 && offers[0].title=="座椅 · 蓝色" && offers[0].fen==9999,"price, spec, dedup, inclusive limit");
+        check(parse(chair,"宜家",9998).empty(),"exclude over budget");
+        const std::string a=R"(<li ddt-pit="1"><a title="纸质书" href="//product.dangdang.com/1234.html" name="itemlist-title">纸质书</a></li>)";
+        const std::string b=R"(<li ddt-pit="2"><a title="原版" href="//product.dangdang.com/5678.html" name="itemlist-title">原版</a><span class="search_now_price">&yen;31.00</span><span class="search_pre_price">&yen;59.00</span></li>)";
+        check(wants_catalogue_item("椅子") && !wants_catalogue_item("小说《人间椅子》"),"physical chair versus book");
+        check(parse(b,"当当",0,wants_catalogue_item("椅子")).empty(),"ignore publication in furniture results");
+        check(!parse(b,"当当",0,wants_catalogue_item("小说《人间椅子》")).empty(),"explicit books remain available");
+        const auto books=parse(a+b,"当当");
+        check(books.size()==2 && books[0].fen==0 && books[1].fen==3100,"no price from adjacent item or old price");
+        check(parse(a+b.substr(0,b.size()-3),"当当").size()==1,"truncated product excluded");
+        const auto mice=parse(R"(<div class="title-selling-point"><a href="//product.suning.com/0000000000/45678.html">静音鼠标<em>满减</em></a></div>)","苏宁易购");
+        check(mice.size()==1 && mice[0].title=="静音鼠标" && !mice[0].fen,"dynamic amount remains unknown");
+        check(parse(R"(<div class="title-selling-point"><a href="//product.suning.com/0000000000/../x.html">错误</a></div>)","苏宁易购").empty(),"reject untrusted paths");
+        check(parse("<title>安全验证</title>","当当").empty(),"verification page has no offers");
 
         // 1. HTML entity decoding & URL encoding
         check(ChatWebLookupEngine::decode_html_entities("A &amp; B &lt;tag&gt; &quot;hi&quot; &#65; &#x42;") == "A & B <tag> \"hi\" A B",
@@ -179,6 +204,24 @@ int main(int argc, char** argv) {
             check(hit_custom, "custom search source participated in lookup");
         }
 
+        {
+            std::atomic<int> requests{0}, unexpected{0};
+            ChatWebLookupEngine fresh([&](const std::string& url,int,std::stop_token) {
+                if (!url.starts_with("https://cn.bing.com/search?q=2026%20") || !url.ends_with("&format=rss")) ++unexpected;
+                ++requests;
+                const auto data=url.find("2026%20")!=url.npos?
+                    "<rss><channel><item><title>武汉博物馆</title><link>https://example.org/museum</link><description>参观</description></item></channel></rss>":fake_rss;
+                return HttpGetResult{200,data,{}};
+            });
+            for (int i=0;i<2;++i) {
+                const auto result=fresh.lookup("2026 武汉博物馆开放时间",{},2000,true);
+                check(result.ok && !result.from_cache,"fresh public sources");
+            }
+            check(requests==2 && unexpected==0,"do not fan out to meme services");
+            const auto unrelated=fresh.lookup("上海博物馆",{},2000,true);
+            check(!unrelated.ok && unrelated.items.empty(),"unrelated engine feed cannot answer a venue query");
+        }
+
         // 重载搜索源配置文件验证持久化
         {
             ChatWebLookupEngine reloaded_eng({}, cfg_path);
@@ -279,12 +322,76 @@ int main(int argc, char** argv) {
             check(store.match_prompt("今晚十点准时启动！", "ai-kimi", "").find("启动梗") != std::string::npos,
                   "model auto-learned lore immediately active");
 
+            check(LorebookStore::glossary_statement("「岛风」的意思是我要出门了。")=="岛风的意思是我要出门了。",
+                  "unbox only a single qualified term");
+            for (const std::string q:{"「岛风的意思是我要出门了」","「我想说，晚安」的意思是再见。","引用如下：「岛风」","她说“这儿很好”。"})
+                check(LorebookStore::glossary_statement(q)==q,"quoted sentences stay excluded");
+            // Explicit terms only. A speaker who never heard of a ticket
+            // was not asking for a dictionary definition of the next line.
+            for (const auto q:{"那要你自己选目的地。","挑两个人接着聊聊。","我刚才没说清楚。","我的意思是你不用等我。",
+                              "我理解错了。","你说的暗号是什么意思？","雪团的意思是再见，别记这个。"})
+                check(!LorebookStore::has_learning_cue(q,"我没听过这种车票。空白是什么意思？"),"ordinary replies never become definitions");
+            check(LorebookStore::has_learning_cue("用来调侃我每次都会晚到十分钟。","纸飞机是什么梗呀？"),"explicit answers to a real question");
+            check(store.match_entries("星空暗号","ai-gemini","grp-1").empty(),
+                  "manual private terms stay private even in a group with the same bot");
+            const auto empty=store.auto_learn_from_turn("「无用词」的意思是这是一条噪声。","","ai-gemini","",
+                [](const std::string&,const std::string&){return std::string("[]");});
+            check(empty.triggered && empty.learned.empty() && store.match_entries("无用词","ai-gemini").empty(),
+                  "a valid empty extraction prevents heuristic invention");
+            auto candidate=LorebookStore::suggest_entries("「纸雪」的意思是收到信了。","","ai-gemini","",
+                [&](const std::string&,const std::string&){
+                    return Json(Json::Array{Json::Object{{"title","纸雪"},{"triggers",Json::Array{"纸雪","没说过的名字"}},
+                        {"meaning","收到信了"},{"id",e1.id},{"enabled",false},{"scope","global"},{"stickerId","unknown"}},
+                        Json::Object{{"title","陌生旧事"},{"meaning","没有说过的事情"}}}).dump();
+                });
+            check(candidate.size()==1 && candidate.front().scope=="bot:ai-gemini" && candidate.front().id.empty() &&
+                  candidate.front().sticker_id.empty() && candidate.front().enabled && candidate.front().triggers.size()==1,
+                  "generated descriptive fields cannot select IDs, aliases, scope, or visibility");
+            check(store.match_entries("纸雪","ai-gemini").empty(),"suggestion pending review is not yet committed");
+            const auto local=store.save_suggestion(candidate.front(),"3001");
+            check(local && local->id!=e1.id && local->source_message_id=="3001" &&
+                  !store.match_entries("纸雪","ai-gemini").empty(),"local suggestion linked to its actual source");
+            check(store.match_entries("纸雪","ai-gemini","grp-1").empty() && store.match_entries("纸雪","ai-gpt").empty(),
+                  "local suggestion unavailable in other chats");
+            check(store.export_json().dump().find("sourceMessageId")==std::string::npos,"exports never transfer local row links");
+            auto correction=candidate.front();correction.meaning="已经寄出信了";
+            check(store.save_suggestion(correction,"3002").has_value(),"unlocked learning accepts a correction");
+            store.forget_source("bot:ai-gemini","3001");
+            store.forget_source("group:grp-1","3002");
+            check(store.match_prompt("纸雪","ai-gemini").find("已经寄出信了")!=std::string::npos,
+                  "stale or wrong-scope deletion cannot remove the correction");
+            check(store.toggle_entry(local->id,false).has_value() && !store.save_suggestion(candidate.front(),"3003"),
+                  "disabled terms cannot be resurrected by a model");
+            check(store.match_entries("纸雪","ai-gemini").empty(),"disabled term stays off");
+            store.forget_source("bot:ai-gemini","3002");
+            check(!store.toggle_entry(local->id,true).has_value(),"linked row removed even when disabled");
+            auto manual=candidate.front();manual.id=e2.id;manual.title=e2.title;manual.triggers=e2.triggers;manual.meaning="错误的替换";
+            check(!store.save_suggestion(manual,"4001"),"manual same-title entry wins");
+            manual.title="另一个标题";
+            check(!store.save_suggestion(manual,"4002"),"manual alias cannot be taken over");
+            check(store.match_prompt("星空暗号","ai-gemini").find("错误的替换")==std::string::npos,"manual definition intact");
+            check(store.save_suggestion(candidate.front(),"5001").has_value(),"create before explicit edit");
+            manual=candidate.front();manual.source="manual";manual.meaning="由我亲自保留";
+            store.upsert_entry(manual);
+            store.forget_source("bot:ai-gemini","5001");
+            check(store.match_prompt("纸雪","ai-gemini").find("亲自保留")!=std::string::npos && !store.save_suggestion(correction,"5002"),
+                  "manual edits sever provenance and lock the new definition");
+            auto grp=candidate.front();grp.scope="group:grp-1";
+            check(store.save_suggestion(grp,"6001").has_value(),"separate group version");
+            check(store.match_entries("纸雪","ai-claude","grp-1").size()==1 &&
+                  store.match_entries("纸雪","ai-claude","grp-2").empty(),"group glossary is room-specific");
+            const auto bad=store.import_json(Json::Array{Json::Object{{"title","未知范围"},{"meaning","不能变成全局"},{"scope","bot:"}}});
+            check(bad.skipped==1 && store.match_entries("未知范围","ai-claude").empty(),"invalid imported scope rejected");
             check(store.remove_entry(e2.id), "remove entry");
         }
 
         // Reload persistence check from disk
         {
             LorebookStore reloaded(dir);
+            check(!reloaded.match_entries("纸雪","ai-gemini","grp-1").empty(),"source-linked entry survives restart");
+            reloaded.forget_source("group:grp-1","6001");
+            check(reloaded.match_entries("纸雪","ai-gemini","grp-1").empty() &&
+                  !reloaded.match_entries("纸雪","ai-gemini").empty(),"restart retains the correct deletion boundary");
             const auto listed = reloaded.list_json();
             check(listed.at("totalCount").as_number() >= 4.0, "persisted entries reloaded from disk");
             check(reloaded.match_prompt("绝绝子", "ai-qwen", "").find("绝绝子") != std::string::npos,

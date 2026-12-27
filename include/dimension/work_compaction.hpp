@@ -33,6 +33,10 @@ struct WorkCompactionLimits {
     std::size_t context_chars = 0;
     // Independent text + thinking byte bound, not a tokenizer conversion.
     std::size_t max_summary_chars = 1024U * 1024U;
+    // Derived from the same durable input snapshot as the transcript. Zero
+    // means all users. Controls are zero-based offsets in this delivery.
+    std::size_t current_inputs = 0;
+    std::vector<std::size_t> control_inputs;
 };
 
 // Indices refer to the ORIGINAL append-only transcript. Neither that transcript
@@ -54,7 +58,8 @@ WorkCompactionState work_compaction_state_from_json(const Json& value);
 // A bad/stale saved prefix is ignored, never substituted into different work.
 // Does not invoke a model, tool, file, or other external action.
 std::vector<ModelMessage> work_compacted_messages(const std::vector<ModelMessage>& source,
-                                                 const WorkCompactionState& state);
+                                                 const WorkCompactionState& state,
+                                                 const WorkCompactionLimits& limits = {});
 
 enum class WorkCompactionMode { Automatic, ContextOverflow };
 using WorkCompactionCaller = std::function<ModelReply(
@@ -80,8 +85,10 @@ struct WorkCompactionResult {
 // Unicode code points to 4096 head + our own marker + 1024 tail. If that is
 // enough no summarizer runs. Otherwise summarize an old balanced prefix, with
 // at most one additional pass. Summary requests have NO tools. System messages,
-// the first/latest user requirements, the latest image-bearing user message,
-// and recent tool batches remain exact.
+// the first/latest requirements of the current delivery, the latest image-
+// bearing user message and recent tool batches remain exact. When room allows,
+// retain intervening user corrections verbatim, newest first in priority,
+// in original order. No additional text is stored in the checkpoint.
 // Exact provider overflow caps that tail at 16% of current history, since the
 // real window may be smaller than configured; the newest unit remains intact.
 // A summary is an explicitly delimited USER history-reference message, not new

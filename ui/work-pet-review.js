@@ -547,15 +547,16 @@ export function createPetReview({ perch, panel, composer, scope, runId, botId, r
 }
 export function petRequestError(error, fallback) {
   const detail = String(error?.message || '');
-  if (/401|unauthorized|invalid.api.key|鉴权/i.test(detail)) return '桌宠的模型登录失效了。可以在模型设置里重新连接。';
+  if (/401|unauthorized|invalid.api.key|鉴权/i.test(detail)) return '模型连接验证失败。请到模型设置里检查登录状态或接口配置。';
   if (/403|forbidden|access denied/i.test(detail)) return '当前账号没有这个模型的使用权限。可以在设置里换一个模型。';
-  if (/429|rate.limit|too many requests/i.test(detail)) return '模型这会儿太忙了，过一会儿再试就行。';
-  if (/timed?.?out|timeout|超时/i.test(detail)) return '我等了一会儿，还没收到回复。你可以再试一次。';
+  if (/429|rate.limit|too many requests/i.test(detail)) return '请求太频繁，稍等一会儿再试。';
+  if (/timed?.?out|timeout|超时/i.test(detail)) return '这次等得有点久，还没收到回复。可以再试一次。';
   if (/Model provider interrupted generation|Model stream ended before a complete response/i.test(detail)) return '模型中途停止了，这次没有收到完整内容。可以再试一次。';
   if (/Model output token limit reached/i.test(detail)) return '模型用完了这次的输出额度，内容没写完。可以缩小范围后再试。';
   if (detail.includes('给出完整解读前已用完输出额度')) return '这次解读用完了模型的输出额度，没能说完。';
   if (/network|fetch|connect|连接|502|503|504/i.test(detail)) return '我这次没连上模型，你可以稍后再试。';
-  if (/模型设置|选择 API/.test(detail)) return '桌宠还没连上可用的模型。可以在模型设置里选一个。';
+  if (/模型设置|选择 API/.test(detail)) return '还没有可用的模型。请先在模型设置里选一个。';
+  if (/这项技能|重新选用技能|伙伴主聊天/.test(detail)) return '技能暂时用不了。移除输入框上的技能后，就能直接发送。';
+  if (/附件还没上传|附件已不可用/.test(detail)) return '附件还没准备好，等上传完成或重新添加后再试。';
   return fallback;
 }
-

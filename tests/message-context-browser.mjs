@@ -39,7 +39,10 @@ try {
       revision: '1', sourceActor: 'user', createdAtMs: '1000', updatedAtMs: '1000', expiresAtMs: '2000', strength: 1 }] }, 'synthetic-context-ui');
   const mid = (botId, groupId, text) => app.api('/api/dimension/memory', { action: 'add-mid', botId, groupId, text });
   await mid(alpha, '', 'ACTIVE_PRIVATE_MID_REFERENCE'); await mid(alpha, group, 'ACTIVE_GROUP_MID_REFERENCE');
-  fixture = await startFixture();
+  // Each resumed turn needs its own verified artifact. A quoted historical
+  // APPTEST marker must not select the old tool plan or receipt.
+  let workTurnTag = 'quote_work_initial';
+  fixture = await startFixture({workTurnTag: () => workTurnTag});
   await app.api('/api/providers', { name: 'synthetic', entry: { kind: 'openai-chat-compat', baseUrl: fixture.baseUrl, spec: { model: 'fixture-flash' } }, secretValue: 'synthetic-key' });
   const privateSource = (await history(alpha)).messages.find(row => row.text === privateText);
   const groupSources = (await groupHistory(group)).messages.filter(row => [firstGroup, secondGroup].includes(row.text));
@@ -60,7 +63,7 @@ try {
   await until(() => evaluate('!!document.querySelector(' + JSON.stringify(privateSelector) + ')?.messageSource?.sourceRef'), 'private source');
   assert.equal(await evaluate('document.querySelectorAll(".message-quote-action").length'), 0);
   await click(privateSelector, 'right');
-  assert.deepEqual(await evaluate('[...document.querySelectorAll(".message-action-menu button")].map(node=>node.textContent)'), ['引用', '复制', '删除', '转发']);
+  assert.deepEqual(await evaluate('[...document.querySelectorAll(".message-action-menu button")].map(node=>node.textContent)'), ['引用', '复制', '加入记忆…', '删除', '转发']);
   assert.equal(await evaluate('(()=>{const r=document.querySelector(".message-action-menu").getBoundingClientRect();return r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight})()'), true);
   await screenshot('00-private-context-menu');
   await key('Escape', 27); assert.equal(await evaluate('!!document.querySelector(".message-action-menu")'), false);
@@ -75,7 +78,8 @@ try {
   const privateQuoted = await until(async () => (await history(alpha)).messages.find(row => row.text.startsWith('APPTEST:quote_private')), 'saved private quote');
   assert.equal(privateQuoted.context.kind, 'quote'); assert.equal(privateQuoted.context.sources[0].messageId, privateSource.messageId);
   assert.equal(privateQuoted.context.sources[0].text, privateText);
-  const frame = wsFrames.find(row => row.text?.startsWith('APPTEST:quote_private')); assert(frame);
+  // A history response can arrive before Chrome delivers the CDP event.
+  const frame = await until(() => wsFrames.find(row => row.text?.startsWith('APPTEST:quote_private')), 'outgoing quote frame');
   assert.deepEqual(frame.quote, privateSource.sourceRef);
   const privatePrompt = await until(() => fixture.records.find(row => row.tag === 'quote_private'), 'private model request');
   const system = privatePrompt.body.messages.filter(row => row.role === 'system').map(row => row.content).join('\n');
@@ -94,7 +98,8 @@ try {
   await replace('#composerInput', 'APPTEST:group_quote ACTIVE_GROUP_MID_REFERENCE'); await click('#sendBtn');
   const groupQuoted = await until(async () => (await groupHistory(group)).messages.find(row => row.text.startsWith('APPTEST:group_quote')), 'group quote saved');
   assert.equal(groupQuoted.context.sources[0].messageId, groupSources[0].messageId);
-  const groupPost = browser.requests.find(row => row.pathname.endsWith('/' + group + '/say') && row.body?.text?.startsWith('APPTEST:group_quote'));
+  const groupPost = await until(() => browser.requests.find(row => row.pathname.endsWith('/' + group + '/say') &&
+    row.body?.text?.startsWith('APPTEST:group_quote')), 'outgoing group quote');
   assert.deepEqual(groupPost.body.quote, groupSources[0].sourceRef); assert.equal(typeof groupPost.body.requestId, 'string');
   await until(async () => !(await groupHistory(group)).chatting, 'group quote model finished');
   const groupPrompt = fixture.records.find(row => row.tag === 'group_quote');
@@ -169,41 +174,54 @@ try {
   assert.equal(await evaluate('!!document.querySelector(' + JSON.stringify(privateSelector) + ')'), false);
   pass('Private/group deletion supports cancel and failure retry, survives view reload, and preserves existing quote/forward snapshots');
 
+  await app.api('/api/dimension/work/settings', { botId: alpha, cliEngine: 'builtin', workLead: {mode:'api'} }, 'PATCH');
   const initial = await app.api('/api/dimension/work/runs', { botId: alpha, text: 'APPTEST:quote_work_initial ACTIVE_PRIVATE_MID_REFERENCE', requestId: 'seed-work-source' });
   const work = await completed(initial.run.id);
   const workPrompt = fixture.records.find(row => row.tag === 'quote_work_initial');
   assert(workPrompt.body.messages.some(row => row.role === 'system' && row.content.includes('ACTIVE_PRIVATE_MID_REFERENCE')));
   assert(!workPrompt.body.messages.some(row => row.role === 'system' && row.content.includes('EXPIRED_MID_MUST_NOT_RECALL')));
-  await click('#modeSwitch'); await click('#botList [data-id=quote-alpha]');
+  await click('#brandModeBtn'); await click('[data-brand-target=work]');
+  await click('#workRosterHost [data-run-id="' + work.id + '"] .wrt-thread-btn');
   const runSelector = '.work-run[data-run-id="' + work.id + '"]';
   await until(() => evaluate('!!document.querySelector(' + JSON.stringify(runSelector + ' .work-run-title') + ')?.messageSource?.sourceRef'), 'Work source title');
+  // An existing Work thread now continues on /resume, preserving the
+  // original task and linking the quoted source to the new input event.
+  const resume = '/api/dimension/work/runs/' + work.id + '/resume';
+  workTurnTag = 'quote_work_retry_first';
   await quote(runSelector + ' .work-run-title');
-  browser.failNext(request => request.url.endsWith('/api/dimension/work/runs') && request.method === 'POST');
+  browser.failNext(request => request.url.endsWith(resume) && request.method === 'POST');
   await replace('#composerInput', 'APPTEST:quote_work_retry'); await click('#sendBtn');
-  await until(() => evaluate('document.querySelector("#composerInput").value === "APPTEST:quote_work_retry"'), 'failed Work draft restored');
-  const failedPosts = () => browser.requests.filter(row => row.pathname === '/api/dimension/work/runs' && row.body?.text === 'APPTEST:quote_work_retry');
+  const failedPosts = () => browser.requests.filter(row => row.pathname === resume && row.body?.text === 'APPTEST:quote_work_retry');
+  // A single lost response is retried immediately. Only the acknowledged
+  // input is appended to history, with its original source and request ID.
+  await until(() => failedPosts().length >= 2, 'same quote automatically retried');
   assert.deepEqual(failedPosts()[0].body.quote, work.sourceRef);
-  browser.failNext(request => request.url.endsWith('/api/dimension/work/runs') && request.method === 'POST');
-  await click('#sendBtn');
-  await until(() => failedPosts().length === 2, 'same quote retried');
-  await until(() => evaluate('document.querySelector("#composerInput").value === "APPTEST:quote_work_retry"'), 'second failed Work draft restored');
   assert.equal(failedPosts()[0].body.requestId, failedPosts()[1].body.requestId);
+  assert.deepEqual(failedPosts()[0].body,failedPosts()[1].body);
+  const turns = view => view.events.filter(e=>e.from==='user' && e.text==='APPTEST:quote_work_retry' && e.context);
+  await until(async () => turns(await app.api('/api/dimension/work/runs/' + work.id + '?view=1')).length===1,'one acknowledged title quote');
+  const afterRetry=await completed(work.id);
+  assert.equal(turns(afterRetry).length,1);
+  assert.equal(turns(afterRetry)[0].context.sources[0].messageId,work.sourceRef.eventSeq);
+  assert.equal(await evaluate('document.querySelector("#composerInput").value'),'');
   const resultSelector = runSelector + ' .work-message[data-message-menu-bound]';
   await until(() => evaluate('!!document.querySelector(' + JSON.stringify(resultSelector) + ')'), 'quoteable Work result');
   const resultRef = await evaluate('document.querySelector(' + JSON.stringify(resultSelector) + ').messageSource.sourceRef');
   const originalEvent = work.events.find(row => JSON.stringify(row.sourceRef) === JSON.stringify(resultRef)); assert(originalEvent);
   assert.notEqual(String(originalEvent.seq), resultRef.eventSeq, 'UI sequence differs from underlying journal sequence');
-  await quote(resultSelector); await click('#sendBtn');
+  workTurnTag = 'quote_work_retry_second';
+  await quote(resultSelector); await replace('#composerInput', 'APPTEST:quote_work_retry'); await click('#sendBtn');
   await until(() => failedPosts().length === 3, 'different source submitted');
   const finalPost = failedPosts()[2];
   assert.deepEqual(finalPost.body.quote, resultRef); assert.notEqual(finalPost.body.requestId, failedPosts()[0].body.requestId);
-  const finalRun = await until(async () => {
-    const sessions = await app.api('/api/dimension/work/sessions?botId=' + alpha);
-    return sessions.runs.find(row => row.text === 'APPTEST:quote_work_retry');
-  }, 'new quoted Work run');
-  const finalView = await completed(finalRun.id);
-  assert.equal(finalView.context.kind, 'quote'); assert.equal(finalView.context.sources[0].messageId, resultRef.eventSeq);
-  assert(finalView.context.sources[0].namespace.endsWith(':run:' + work.id));
+  const retryEvent = view => turns(view)[1];
+  const finalRun = work;
+  await until(async () => retryEvent(await app.api('/api/dimension/work/runs/' + work.id + '?view=1')), 'new quoted Work turn');
+  const finalView = await completed(work.id);
+  assert.equal(turns(finalView).length,2);
+  const context = retryEvent(finalView).context;
+  assert.equal(context.kind, 'quote'); assert.equal(context.sources[0].messageId, resultRef.eventSeq);
+  assert(context.sources[0].namespace.endsWith(':run:' + work.id));
   await until(() => evaluate('!!document.querySelector(' + JSON.stringify('.work-run[data-run-id="' + finalRun.id + '"] .message-context') + ')'), 'Work quote snapshot shown');
   await click('.work-run[data-run-id="' + finalRun.id + '"] .message-context summary');
   await screenshot('03-work-event-quote');
@@ -217,7 +235,7 @@ try {
   assert(!(await history(alpha)).messages.some(row => row.messageId === privateSource.messageId));
   assert(!(await groupHistory(group)).messages.some(row => row.messageId === groupSources[0].messageId));
   assert.equal((await history(gamma)).messages.find(row => row.context?.kind === 'forward').context.sources[0].text, privateText);
-  assert.deepEqual((await app.api('/api/dimension/work/runs/' + finalRun.id + '?view=1')).context, finalView.context);
+  assert.deepEqual(retryEvent(await app.api('/api/dimension/work/runs/' + finalRun.id + '?view=1')).context, context);
   pass('Chat quotes, ordered forwarded snapshots and Work quoted context all survive a real native restart');
 } catch (error) {
   failures.push(error.stack); process.exitCode = 1;

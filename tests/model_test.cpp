@@ -370,6 +370,39 @@ void http_tests(const std::string& base) {
         require(reply.input_tokens == 123 && reply.output_tokens == 45, "usage mismatch");
         require(reply.thinking_tokens==16, "Chat reasoning usage mismatch");
     });
+    for (const char* path : {"chat-repeated-tools","chat-one-no-index"}) {
+        test(path, [&] {
+            const auto r=call_model(at(path),history(),definitions());
+            const bool single=std::string_view(path)=="chat-one-no-index";
+            require(r.tool_calls.size()==(single?1U:2U),"wrong tool count");
+            std::string cats;
+            for(int i=0;i<60;++i) cats+="猫";
+            for(std::size_t i=0;i<r.tool_calls.size();++i) {
+                const auto& t=r.tool_calls[i];
+                require(t.id==(i?"beta":"alpha") && t.name=="search","tool identity repeated or crossed");
+                require(t.arguments=="{\"q\":\""+(i?std::string(60,'b'):cats)+"\"}","repeated argument bytes lost");
+            }
+        });
+    }
+    test("chat usage-only trailer preserves final output and cache counters", [&] {
+        const auto r=call_model(at("chat-usage-footer"),history(),definitions());
+        require(r.text=="complete" && r.input_tokens==1200 && r.cached_input_tokens==1152 && r.output_tokens==17,
+                "incorrect usage-only footer");
+    });
+    for (const char* path : {"chat-ambiguous-index","chat-repeated-id-conflict","responses-omitted-tool",
+            "responses-swapped-id","responses-swapped-name","responses-swapped-item","responses-swapped-args",
+            "responses-unpaired-delta"}) {
+        test(path, [&] {
+            auto c=at(path);
+            if (std::string_view(path).starts_with("responses-")) c.protocol="responses";
+            try { (void)call_model(c,history(),definitions()); }
+            catch (const ModelError& e) {
+                require(e.kind()==ModelFailure::InvalidToolCall,"ambiguous tool not eligible for repair");
+                return;
+            }
+            throw std::runtime_error("inconsistent tool batch accepted");
+        });
+    }
     test("non-streaming JSON fallback", [&] {
         std::string thinking;
         const auto reply = call_model(at("json"), history(), definitions(), [&](auto kind, auto text) {
@@ -435,11 +468,62 @@ void http_tests(const std::string& base) {
         require(call_model(ds("messages-moved"),h,definitions()).text=="done","Private replay leaked to new endpoint");
         require(reply.native_replay.dump().find(c.base_url)==std::string::npos,"Private endpoint persisted");
     });
+    test("Only paired successful tool discovery activates DeepSeek Flash definitions", [&] {
+        auto c=ds("messages-catalog");
+        c.deepseek_deferred_tools=true;
+        auto h=history();
+        auto tools=definitions();
+        tools.push_back({"work_more_tools","List tools",Json::Object{{"type","object"}}});
+        auto extra=ModelTool{"update_plan","Local plan",Json::Object{{"type","object"}},true,"catalog-id"};
+        auto response=call_model(c,h,tools);
+        require(response.tool_calls.size()==1 && response.tool_calls.front().name=="work_more_tools","Expected discovery");
+        ModelMessage discover{"assistant",response.text,response.tool_calls,{}};
+        discover.reasoning_content=response.reasoning_content;
+        discover.native_replay=response.native_replay;
+        h.push_back(discover);
+        h.push_back({"tool",R"({"error":false,"metadata":{"loadedTools":["update_plan"]}})",{},"catalog-id"});
+        tools.push_back(extra);
+        const auto check=[&](const auto& cfg,const auto& messages,const auto& defs) {
+            require(call_model(cfg,messages,defs).text=="done","Incorrect deferred tool representation");
+        };
+        check(c,h,tools);
+        auto changed=c;
+        changed.provider_id="other";
+        check(changed,h,tools);
+        auto disabled=c;
+        disabled.deepseek_deferred_tools=false;
+        check(disabled,h,tools);
+        auto failed_discovery=h;
+        failed_discovery.back().content=R"({"error":true,"metadata":{"loadedTools":["update_plan"]}})";
+        check(c,failed_discovery,tools);
+        auto compacted=history();
+        compacted.push_back({"user","work_more_tools catalog-id update_plan"});
+        check(c,compacted,tools);
+        auto unrelated=h;
+        unrelated[unrelated.size()-2].tool_calls.front().name="search";
+        check(c,unrelated,tools);
+        tools.back().activate_after="other-id";
+        check(c,h,tools);
+        tools.back()=extra;
+        tools.pop_back();
+        check(c,h,tools);
+        tools.push_back(extra);
+        check(c,h,tools);
+    });
     test("DeepSeek Messages accepts repair feedback after a direct assistant answer", [&] {
         auto h=history();
         h.push_back({"assistant","original response"});
         h.push_back({"system","missing evidence"});
         require(call_model(ds("messages-repair"),h,definitions()).text=="done","Repair history was rejected");
+    });
+    test("DeepSeek Messages separates a repaired tool turn from an earlier plain reply", [&] {
+        auto h=history();
+        h.push_back({"assistant","earlier plain reply"});
+        ModelMessage repaired{"assistant","",{{"second-check","search","{}"}},{}};
+        repaired.reasoning_content="synthetic recovery";
+        h.push_back(std::move(repaired));
+        h.push_back({"tool","confirmed",{},"second-check"});
+        require(call_model(ds("messages-retry-replay"),h,definitions()).text=="done","Lost recovery turn boundary");
     });
     test("DeepSeek Messages supports Pro leading instructions and a PNG", [&] {
         auto c=ds("messages-pro"); c.model="deepseek-v4-pro"; c.reasoning_effort="low";
@@ -790,6 +874,32 @@ void http_tests(const std::string& base) {
             require(std::chrono::steady_clock::now() - start < 1500ms, "Idle timeout waited for total deadline");
         });
     }
+    test("Work progress can outlive the normal total budget", [&] {
+        auto c = work_at("work-continuous-progress");
+        c.timeout_ms = 160; c.idle_timeout_ms = 400; c.first_response_timeout_ms = 2000;
+        c.progress_timeouts_only = true;
+        const auto start = std::chrono::steady_clock::now();
+        auto reply = call_model(c, history(), definitions());
+        require(reply.text == "aaaaaaaaa" && std::chrono::steady_clock::now()-start > 320ms,
+                "Work progress stopped at the former total deadline");
+    });
+    test("Work progress retains a separate initial response deadline", [&] {
+        auto c = work_at("work-delayed-headers");
+        c.timeout_ms = 100; c.first_response_timeout_ms = 1500; c.progress_timeouts_only = true;
+        require(!call_model(c, history(), definitions()).text.empty(), "Work dropped a delayed initial response");
+        c = work_at("slow-headers"); c.first_response_timeout_ms = 150; c.progress_timeouts_only = true;
+        rejects([&] { call_model(c, history(), definitions()); }, "timed out");
+    });
+    test("Work can be stopped while receiving continuous progress", [&] {
+        auto c = work_at("trickle"); c.timeout_ms = 100; c.idle_timeout_ms = 750;
+        c.first_response_timeout_ms = 1500; c.progress_timeouts_only = true;
+        std::stop_source source;
+        std::jthread cancel([&] { std::this_thread::sleep_for(290ms); source.request_stop(); });
+        rejects([&] { call_model(c, history(), definitions(), {}, source.get_token()); }, "cancelled");
+        c = work_at("slow-body"); c.first_response_timeout_ms = 4000; c.idle_timeout_ms = 150;
+        c.progress_timeouts_only = true;
+        rejects([&] { call_model(c, history(), definitions()); }, "timed out");
+    });
     test("network progress refreshes idle budget but not total deadline", [&] {
         auto c = work_at("trickle"); c.timeout_ms = 320; c.idle_timeout_ms = 100;
         c.first_response_timeout_ms = 5000;

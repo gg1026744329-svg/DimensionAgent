@@ -1,4 +1,5 @@
 #include "dimension/process.hpp"
+#include "process_temp.hpp"
 
 #ifndef _WIN32
 #error The JSON worker process bridge requires Windows.
@@ -117,7 +118,7 @@ std::filesystem::path make_cache(const std::filesystem::path& cwd) {
 
 std::vector<wchar_t> environment_block(const std::filesystem::path& cache,
                                       const ProcessEnvironment& additional) {
-    std::map<std::wstring, std::wstring> variables;
+    ProcessEnvironment variables;
     for (const auto* name : {L"SYSTEMROOT", L"WINDIR", L"PATH", L"PATHEXT"}) {
         auto value = environment_value(name);
         if (!value.empty()) variables.emplace(name, std::move(value));
@@ -135,7 +136,7 @@ std::vector<wchar_t> environment_block(const std::filesystem::path& cache,
                 "Invalid worker environment value");
         variables[normalized] = value;
     }
-    variables[L"TEMP"] = cache.wstring(); variables[L"TMP"] = cache.wstring();
+    detail::set_process_temp(variables, cache.native());
     std::vector<wchar_t> result;
     for (const auto& [name, value] : variables) {
         if (result.size() + name.size() + value.size() + 3 > 32767) {

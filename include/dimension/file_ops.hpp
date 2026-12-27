@@ -69,6 +69,11 @@ void write_file_locked(const std::filesystem::path& root,
 
 std::wstring normalized_file_key(const std::filesystem::path& path);
 
+// Only an explicitly opened text file gets this budget. Directory scans,
+// mutations and delivery verification keep their own smaller limits.
+inline constexpr std::size_t max_text_snapshot_bytes = 32U * 1024U * 1024U;
+void validate_text_snapshot(std::string_view bytes);
+
 struct GrepOptions {
     std::string pattern;
     std::string sub_path{};
@@ -76,6 +81,8 @@ struct GrepOptions {
     bool case_sensitive = true;
     bool use_regex = false;
     std::size_t max_matches = 60;
+    std::size_t start_line = 1;
+    std::string expected_sha256{};
 };
 
 // Fast bounded C++20 native search skipping heavy cache/build/VCS directories

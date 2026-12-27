@@ -56,6 +56,8 @@ public:
     HostCommandSession& operator=(const HostCommandSession&) = delete;
     void request_stop() noexcept;
     Json next(std::string_view chars, bool eof, int wait_ms, std::stop_token stop = {});
+    // Observe readiness without consuming the output or closing the session.
+    bool finished() const;
     Json final_log() const;
 private:
     struct Impl;

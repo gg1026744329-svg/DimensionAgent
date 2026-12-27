@@ -1,4 +1,9 @@
 #include "dimension/runs.hpp"
+#include "../src/work_arithmetic_review.hpp"
+#include "../src/work_calculations.hpp"
+#include "../src/work_fault_example.hpp"
+#include "../src/work_check_requirements.hpp"
+#include "../src/work_test_outcome.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -27,6 +32,103 @@ void check(bool condition, const char* expression, int line) {
     if (!condition) throw std::runtime_error("line " + std::to_string(line) + ": " + expression);
 }
 #define CHECK(expression) check(static_cast<bool>(expression), #expression, __LINE__)
+
+void check_requests() {
+    using namespace check_requirements;
+    const auto required=[](std::string text) {
+        Rules rules;rules.user(std::move(text));
+        std::set<std::string> result;
+        for(const auto& item:rules.requested)
+            result.insert(item.dir.empty()?item.id:item.dir+"/"+item.id);
+        return result;
+    };
+    using Names=std::set<std::string>;
+    CHECK(required("运行 test 和 lint。")==Names({"test","lint"}));
+    CHECK(required("在 billing 目录跑 test、lint 和 typecheck。")==Names({"billing/test","billing/lint","billing/typecheck"}));
+    CHECK(required("Fix it. Run npm test and npm run lint in packages/api.")==Names({"packages/api/test","packages/api/lint"}));
+    CHECK(required("执行项目测试。")==Names({"tests"}));
+    CHECK(required("Please run the tests.").contains("tests"));
+    CHECK(required("Run tests and lint.").contains("tests"));
+    CHECK(required("Run npm test, lint, and build.").size()==3);
+    CHECK(required("只跑 test，先别跑 lint。")==Names({"test"}));
+    CHECK(required("先运行 test 但不要运行 lint。")==Names({"test"}));
+    CHECK(required("Run npm test but do not run lint.").size()==1);
+    CHECK(required("Run cargo test and cargo check.").size()==2);
+    CHECK(required("请执行 pytest。")==Names({"pytest"}));
+    CHECK(required("请在 docs 目录跑一遍测试。")==Names({"docs/tests"}));
+    CHECK(required("不要跳过项目测试。")==Names({"tests"}));
+    CHECK(required("Don't skip the tests.").contains("tests"));
+    CHECK(required("Run test in 5 seconds.").contains("test"));
+    CHECK(required("请在 2 秒内执行 test。")==Names({"test"}));
+    CHECK(required("修复后运行测试，告诉我应该执行哪些检查。")==Names({"tests"}));
+    CHECK(required("请在 123 目录执行 test。")==Names({"123/test"}));
+    CHECK(required("请在 docs 目录执行 test。").contains("docs/test"));
+    CHECK(required("在 main.cjs 中实现三倍计算并执行项目测试。")==Names({"tests"}));
+    CHECK(required("Fix it in src/ui.ts and run tests.").contains("tests"));
+    CHECK(required("Fix it in src/ui.ts and run tests in docs.").contains("docs/tests"));
+    CHECK(required("在 docs 中执行项目测试。")==Names({"docs/tests"}));
+    CHECK(required("在 docs/v1.0 目录执行 test。")==Names({"docs/v1.0/test"}));
+    for(const auto* text:{"禁止运行测试。","不要执行任何测试。","测试不要跑。","Never run the tests."}) {
+        Rules skip;skip.user(text);
+        CHECK(skip.requested.empty() && skip.cancelled("test",".") && skip.cancelled("pytest","src"));
+    }
+    for(const auto* text:{"Tests passed in 0.13s.","Tests passed in 150ms.","Tests passed in 4 seconds.",
+                         "All tests passed in total.","npm test passed in 1.5 seconds."}) {
+        Rules status;status.summary(text);
+        CHECK(!status.claims.empty() && status.claims[0].dir.empty());
+    }
+    for(const auto* task:{"等我确认再运行 test。","先告诉我如何运行 test，别执行。","告诉我 test 怎么执行。",
+        "请只给出运行测试的命令。","给 README 补充运行测试的说明。","不要运行任何测试。","运行 test 或 lint 任选其一。",
+        "解释这段日志：运行 test 失败。","昨天执行测试的日志","测试由我自己运行。","修文档，示例是执行测试。",
+        "Run tests if available.","Show me how to run tests.","给我运行测试的步骤。","告诉我应该执行哪些测试。",
+        "Add npm run lint to the README.","Do not run tests.",
+        "Do I need to run tests?","Run lint or test, whichever is quicker.","Do not edit the run.test.js file.",
+        "I ran npm test already. Review the results.","Please document the command to run tests.",
+        "I will run the tests.","Explain the results of npm run lint.","Fix the script named test.cjs."})CHECK(required(task).empty());
+    Rules rules;
+    rules.user("执行 test 和 lint。");
+    rules.user("暂时不要跑 lint，只保留 test 的结果。");
+    CHECK(!rules.cancelled("test",".")&&rules.cancelled("lint",".")&&rules.requested.size()==1);
+    rules.user("现在请运行 lint。");
+    CHECK(!rules.cancelled("lint",".")&&rules.requested.size()==2);
+    Rules stop;
+    stop.user("不要执行项目测试。");
+    CHECK(stop.cancelled("pytest","src") && stop.cancelled("test",".") && !stop.cancelled("lint","."));
+    for(const auto* summary:{"我没有运行测试。","测试未通过。","报告中提到“test 通过”。","建议接下来执行测试。","下一步运行测试。",
+        "可使用 npm run lint。","Yesterday the tests passed.","We did not run tests.","We did not run a passing test.",
+        "The tests should pass.","Tests are not passing.","No tests passed.","No tests were run."}) {
+        Rules r;r.summary(summary);CHECK(r.claims.empty());
+    }
+    for(const auto* claim:{"项目测试全部通过。","test 和 lint 均通过。","All tests passed.","Lint passed.","Tests: 4 passed.","npm test 通过。"}) {
+        Rules r;r.summary(claim);CHECK(!r.claims.empty());
+    }
+    const auto terminal=[](std::string body) {
+        const Json args=Json::Object{{"command",std::move(body)}};
+        return check_identity::script(check_identity::literal_command("host_exec",args));
+    };
+    CHECK(terminal("npm  run   lint")=="lint" && terminal("node --test")=="node-test");
+    for(const auto* cmd:{"echo npm test","npm test; exit 0","npm test | echo","npm test && echo ok","npm run lint --if-present",
+                         "npm test -- --help","test","npm test\nwhoami","node -e 1"})CHECK(terminal(cmd).empty());
+    const auto outcome=[](std::string s){return TestRunSummary(Json::Object{{"stdout",s}}).invalid();};
+    CHECK(check_requirements::Group::parse("unittest-2-of-3").total==3);
+    CHECK(check_requirements::Group::parse("node-test-7-of-7").index==7);
+    for(auto id:{"unittest-0-of-2","node-test-4-of-3","node-test-old","unittest-mock","unittest-2-of-2-extra"})
+        CHECK(!check_requirements::Group::parse(id).total && !suite(id));
+    const std::string bar=std::string(70,'-')+"\r\n";
+    CHECK(outcome(bar+"Ran 1 test in 0.001s\r\n\r\nOK (skipped=1)\r\n"));
+    CHECK(outcome(bar+"Ran 0 tests in 0.000s\n\nOK"));
+    CHECK(!outcome(bar+"Ran 2 tests in 0.002s\n\nOK (skipped=1)"));
+    CHECK(!outcome("Ran 1 test in 0.001s\n\nOK (skipped=1)"));
+    CHECK(!outcome(bar+"Ran 1 test in 0.001s\n\nOK (skipped=2)"));
+    CHECK(!outcome(bar+"Ran 1 test in 0.001s\n\nOK (skipped=)"));
+    CHECK(outcome("==== 2 skipped, 1 warning in 0.23s ====\n"));
+    CHECK(!outcome("1 passed, 1 skipped in 1.2s\n"));
+    CHECK(!outcome("one test skipped\n# tests 0\n"));
+    CHECK(!outcome("# tests 2\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 1\n# todo 0\n"));
+    CHECK(outcome("ℹ tests 1\r\nℹ suites 0\r\nℹ pass 0\r\nℹ fail 0\r\nℹ cancelled 0\r\nℹ skipped 1\r\nℹ todo 0\r\n"));
+    CHECK(outcome("# tests 0\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0"));
+    CHECK(!outcome("# tests 6\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0"));
+}
 
 struct Gate {
     std::mutex mutex;
@@ -484,7 +586,14 @@ void work_selected_skill_notes(const std::filesystem::path& root, bool compact=f
         auto info=args;
         info["content"]=call.id=="page" ? "Other content" :
             "not a delivery rule\nFinal answer should mention "+call.id+"\nOther content";
-        return ToolExecution{Json(Json::Object{{"skills",Json::Array{info}}}).dump(),false};
+        if (info.at("resource").as_string()=="SKILL.md") {
+            if (call.id=="guide") info["content"]="Check report.md";
+            info["offset"]=0;
+            info["totalChars"]=static_cast<double>(info.at("content").as_string().size());
+            info["nextOffset"]=Json{};
+            info["sha256"]=std::string(64,call.id=="guide"?'a':'b');
+        }
+        return ToolExecution{Json(Json::Object{{"ok",true},{"skills",Json::Array{info}}}).dump(),false};
     };
     const std::string input="使用技能 `codex:example`。\r\n使用技能 `dimension:demo`。\n检查项目";
     int step=0, summaries=0;
@@ -519,6 +628,7 @@ void work_selected_skill_notes(const std::filesystem::path& root, bool compact=f
         if (step==1) {
             CHECK(messages.back().content==input);
             return batch({
+                {"guide","read_harness_skill",R"({"skillId":"codex:example","resource":"SKILL.md"})"},
                 {"old","read_harness_skill",R"({"skillId":"codex:example","resource":"report.md"})"},
                 {"ignored","read_harness_skill",R"({"skillId":"codex:elsewhere","resource":"report.md"})"},
                 {"script","read_harness_skill",R"({"skillId":"codex:example","resource":"helper.py"})"},
@@ -583,8 +693,10 @@ void selected_skill_format_review(const std::filesystem::path& root) {
             if (call.name=="verify_file") return ToolExecution{"verified",false,{},{"artifact:test"},"read-back passed"};
             CHECK(call.name=="read_harness_skill");
             const auto page=Json::Object{{"skillId","codex:example"},{"resource","SKILL.md"},
-                {"content",guide},{"sha256","test-version"},{"offset",0}};
-            return ToolExecution{Json(Json::Object{{"skills",Json::Array{page}}}).dump(),false};
+                {"content",guide},{"sha256",std::string(64,'a')},{"offset",0},{"nextOffset",Json{}},
+                {"totalChars",static_cast<double>(std::count_if(guide.begin(),guide.end(),
+                    [](unsigned char c){return (c&0xc0)!=0x80;}))}};
+            return ToolExecution{Json(Json::Object{{"ok",true},{"skills",Json::Array{page}}}).dump(),false};
         };
         callbacks.model=[&](const auto&,const auto& messages,const auto& tools,ModelChunk,auto) {
             assert_pairs(messages);
@@ -1224,7 +1336,7 @@ void image_input_and_delivery(const std::filesystem::path& root,bool generated) 
         return result;
     };
     int checks=0,turn=0;
-    callbacks.check_delivery_files=[&](const Json& files,auto){
+    callbacks.check_delivery_files=[&](const Json& files,auto,auto*){
         CHECK(files.as_object().size()==1);
         if (++checks==1) {
             CHECK(files.at(path).at("sha256").as_string()=="old");
@@ -1444,6 +1556,30 @@ void fake_finish_cannot_complete(const std::filesystem::path& root) {
     CHECK(full.at("error").as_string().find("unverified_text_completion") != std::string::npos);
 }
 
+void resume_output_contract(const std::filesystem::path& root) {
+    for (const auto mode : {"recover","control","manual"}) {
+        const bool manual=std::string_view(mode)=="manual";
+        auto callbacks=base_callbacks();
+        std::atomic<int> calls=0;
+        callbacks.model=[&](const auto&,const auto&,const auto&,ModelChunk,std::stop_token) {
+            const int n=++calls;
+            if (manual && n>2) return text_reply("改为简短答复");
+            return text_reply(n==4?"[42]":"{}");
+        };
+        RunService service(root/mode,callbacks);
+        const auto id=service.submit("bot","","请只返回 JSON 数组。","initial").run_id;
+        CHECK(status(settled(service,id))=="interrupted");
+        CHECK(calls==2);
+        if (manual) service.resume(id,"again","不要写文件，结果里直接给一句简短答复。");
+        else if (std::string_view(mode)=="control")
+            service.resume(id,"again","请继续完成刚才的任务，核对结果。",{},0,false,0,1);
+        else service.resume(id,"again","请继续完成刚才的任务",{},0,false,1);
+        CHECK(status(settled(service,id))=="completed");
+        CHECK(calls==(manual?3:4));
+        CHECK(service.get(id).at("response").as_string()==(manual?"改为简短答复":"[42]"));
+    }
+}
+
 void completion_modes_and_reasoning_receipts(const std::filesystem::path& root) {
     {
         auto callbacks = base_callbacks();
@@ -1515,6 +1651,19 @@ void completion_modes_and_reasoning_receipts(const std::filesystem::path& root) 
         RunService service(root / "readonly", callbacks);
         const auto run = service.submit("bot", "group", "读取资料后给出研究结论", "readonly");
         CHECK(status(settled(service, run.run_id)) == "completed");
+        for (const auto& text:{"读取资料。不要修改任何文件。", "请不要修改文件，只读核对。", "只看账本，别修改任何文件！"}) {
+            calls=0;
+            const auto r=service.submit("bot","group",text,text);
+            CHECK(status(settled(service,r.run_id))=="completed");
+        }
+        for (const auto& text:{"读取资料。不要修改任何文件。然后运行测试。", "请修改第二份报告，不要修改文件。",
+                              "不是不要修改文件，我希望你照做。", "不要修改文件夹名称，修改第一条。"}) {
+            calls=0;
+            const auto r=service.submit("bot","group",text,text);
+            CHECK(status(settled(service,r.run_id))=="failed");
+        }
+        const auto skipped=service.submit("bot","group","读取资料后给出研究结论。不要修改任何文件。","skipped-read");
+        CHECK(status(settled(service,skipped.run_id))=="failed");
     }
     {
         auto callbacks = base_callbacks();
@@ -2290,7 +2439,7 @@ void named_file_delivery_rename_variants(const std::filesystem::path& root) {
                     out.file_proofs[path] = Json::Object{{"root","L:/Work"},{"scope",tc.proof_scope}};
             return out;
         };
-        if (!tc.proof_scope.empty()) callbacks.check_delivery_files = [](const Json&, std::stop_token) {
+        if (!tc.proof_scope.empty()) callbacks.check_delivery_files = [](const Json&, std::stop_token,auto*) {
             return std::string{};
         };
         RunOptions options;
@@ -2583,6 +2732,194 @@ int main(int argc, char** argv) {
             ("runs-" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()));
         std::filesystem::create_directories(root);
         if (!actions_only) {
+            check_requests();
+            // The narrower numerical-fault path never supplies a calculation
+            // on behalf of the model or parses arbitrary program fragments.
+            using fault_example::requested;
+            CHECK(requested("修复项目数值问题，说明哪里出了错。"));
+            CHECK(requested("修好报表，为什么多次退款金额不对"));
+            CHECK(requested("fix the weighted mean in this repo and explain what went wrong"));
+            CHECK(requested("fix the project and explain why the average is inflated"));
+            for (const auto* prompt:{"修复汇总程序","只改函数，解释为什么崩溃","写一份说明解释原因",
+                    "修复库存，解释为什么出错，不用举例","修正折扣计算，说原因，一句话",
+                    "修复合计并分析原因，只返回 JSON","fix the average and explain why in one sentence",
+                    "fix the calculation, explain the bug, no examples please"})
+                CHECK(!requested(prompt));
+            CHECK(!requested(std::string(12001,'a')+"why wrong total"));
+            using fault_example::review;
+            for (const auto* good:{"`(8+4)/2=6`","`0.1+0.2=0.3`","`MAX(0,100-30-20)=50`",
+                    "`SUM(7-4,7-5)=5`","`min( 3-8, -2 ) = -5`","`round(1.995,2)=2`",
+                    "`3×5÷2=7.5`","`100*(1-20%)=80`","`sum(2,3,5,round(4/3,2))=11.33`"}) {
+                const auto r=review(good);
+                CHECK(r.checked==1 && r.inconsistent.empty());
+            }
+            CHECK(review("`1+2=3` 到 `2+3=5`").checked==2);
+            for (const auto* skip:{"3+2=4","`a+2=4`","`max(3,foo)=5`","`sum(1,,2)=42`",
+                    "`(2+2)===3`","`7/2=3`","`1/3=0.33`","`-7/3=-2`","`1/0=1`",
+                    "`min(4)=3`","`max(3),4)=5`","日志原文 `2+2=5`","`ORDER=6`","`max(2,f(0))=3`",
+                    "`eval(2)=5`","`1+2=3.0.0`","`1+2=3;test`","`(4\n+2)=9`","```2+2=0```",
+                    "`1/3=0.333333`","`MAX(100000000*100000000,0)=0`","`-4.325=-4`"}) {
+                const auto r=review(skip);
+                CHECK(!r.checked && r.inconsistent.empty());
+            }
+            const auto bad_example=review("原式 `8-4=4` 现为 `max(0,8-4-2)=3`");
+            CHECK(bad_example.checked==1 && bad_example.inconsistent=="max(0,8-4-2)=3" && bad_example.computed=="2");
+            CHECK(review("`SUM(21-4,21-7)=23`").computed=="31");
+            CHECK(review("`1/3=1.22`").computed=="1/3");
+            CHECK(review("`2×3=5`").computed=="6");
+            CHECK(!review(std::string(65536,' ')+"`1+2=5`").checked);
+
+            CHECK(review("`(7-4)+(5-4)+(8-4)=3+1+4=8`").checked==1);
+            CHECK(review("`5+7=2*5=12`").computed=="10");
+            CHECK(review("`5+7=12=12`").checked==1);
+            CHECK(!review("`cost=3+2=7`").checked);
+            CHECK(review("`5+7=INVALID=9`").inconsistent.empty());
+            CHECK(review("`5+7==12`").inconsistent.empty());
+            CHECK(!review("重复计入基数，修改前版本 3.0。").compare_direction);
+            CHECK(!review("证据不足，无法断定是否重复扣费。").compare_direction);
+            CHECK(!review("修复后不会重复扣费。").compare_direction);
+            CHECK(review("库存被重复扣了。").compare_direction);
+            CHECK(review("库存重复扣减。旧式 `100*2=200`，新式 `100+20=120`。").scaled_comparison);
+            CHECK(review("原先多扣了。旧式 `60+40=100`，修复后 `60×1.5=90`。").scaled_comparison);
+            CHECK(review("费用重复加了。旧式 `60÷3=20`，新式 `40-10=30`。").scaled_comparison);
+            CHECK(!review("先看 `20*2=40`。库存重复扣减。旧式 `100+50=150`，新式 `100+20=120`。").scaled_comparison);
+            CHECK(!review("商品券只扣一次。旧式 `20*2=40`，新式 `10*2=20`。").scaled_comparison);
+            CHECK(review("商品打0.8折是错误示范，`200*0.8=160`。").discount.empty());
+            CHECK(review("“打0.8折”是引用，`200*0.8=160`。").discount.empty());
+            CHECK(review("未按 0.8 折，`200*0.8=160`。").discount.empty());
+            CHECK(review("客户说打0.8折，`100*0.08=8`。").discount.empty());
+            CHECK(!review("货款并未被重复扣除。").compare_direction);
+            CHECK(!review("并非占用量被重复扣减。").compare_direction);
+            CHECK(!review("商品券不是被重复减了两次。").compare_direction);
+            CHECK(!review("The reserve was not actually deducted twice.").compare_direction);
+            CHECK(review("没有库存下限，另外重复扣除了整笔预定。").compare_direction);
+            CHECK(review("预计不会超额。原式多扣了运费。").compare_direction);
+            CHECK(review("总额没有重复扣款。旧程序却重复扣了运费。").compare_direction);
+            CHECK(review("原程序多扣了运费。修复后没有多扣。").compare_direction);
+            CHECK(!review("原式未重复扣费，修改后也不多扣。").compare_direction);
+            CHECK(!review("The old fee wasn't deducted twice.").compare_direction);
+            CHECK(!review("No item was deducted twice.").compare_direction);
+            CHECK(review("The tax was not deducted twice. The fee was deducted twice.").compare_direction);
+            CHECK(!review("并未重复扣款。没有多扣库存。").compare_direction);
+            CHECK(review("库存重复扣减。旧式 `(12-4)+(12-2)=18`，新式 `12-4-2=6`。").compare_direction);
+            CHECK(review("原式重复扣除了项。原式 `(50-4)+(50-6)=90`，改后 `50-4-6=40`。").compare_direction);
+            CHECK(!review("库存重复扣减。旧式 `(7-2)+(6-2)=9`，改后 `7+6-2=11`。").compare_direction);
+            CHECK(review("费用重复加了。原式 `7+6-2-2=9`，新式 `7+6-2=11`。").compare_direction);
+            CHECK(review("按 0.8 折，`100×0.8=80`。").discount.find("8 折")!=std::string::npos);
+            CHECK(review("费用打了0.75折，`240 * 0.75 = 180`。").discount.find("7.5 折")!=std::string::npos);
+            CHECK(review("`200*0.80=160`，运费被 0.8 折打了折。").discount.find("乘 0.08")!=std::string::npos);
+            for(const auto* line:{"按 8 折计算，`100×0.8=80`。","打 0.8 折，`100*0.08=8`。",
+                "不是打 0.8 折，`100×0.8=80`。","`打 0.8 折`，`100*0.8=80`。",
+                "原文写成打0.8折，`100×0.8=80`。","打0.8折。\n`100*0.8=80`。",
+                "多档优惠，打0.8折。`100×0.8=80`。","按 0.8 折，`100*0.08=8`，`200*0.8=160`。",
+                "按0.8折，`100*0.8%=0.8`。","按0.8折，`100*0.85=85`。",
+                "按0.8折，`100*0.8=999`。","0.8折的原理和`100*0.8=80`不同。"})
+                CHECK(review(line).discount.empty());
+            CHECK(fault_example::single_from("-- v2\r\nSELECT sku, SUM(n) FROM stock WHERE n>0 GROUP BY sku;\n"));
+            CHECK(fault_example::single_from("SELECT * FROM items;"));
+            for(const auto* sql:{"SELECT * FROM a JOIN b ON a.p=b.p","SELECT * FROM a,b",
+                    "select a.x from a, b where a.x=b.x","select * from a; select * from b",
+                    "select * from (select * from a)","select a from x where a in (select a from b)",
+                    "select * from a /* join */","select * from a left join b on true","select * from a union select * from b",
+                    "select ' from a ' from x","select * from x where x.y = 'quoted'","SELECT * FROM \x60xx\x60"})
+                CHECK(!fault_example::single_from(sql));
+            CHECK(fault_example::alleged_join("`warehouse/qty.sql` 原查询按内连接筛选。","qty.sql"));
+            CHECK(fault_example::alleged_join("qty.sql originally used inner join","qty.sql"));
+            for(const auto* line:{"qty.sql 原先没有内连接","qty.sql 原查询被改为内连接","oldqty.sql 原来内连接",
+                    "qty.sql 和 rows.sql 原来内连接","qty.sql 原查询只查一个表；现改成内连接",
+                    "qty.sql 原有查询无内连接","qty.sql 原来不含内连接","qty.sql 原来不是内连接","qty.sql 现在用了内连接","qty.sql 此处未使用内联接"})
+                CHECK(!fault_example::alleged_join(line,"qty.sql"));
+
+            CHECK(review("按行合计时多扣基数。").compare_direction);
+            CHECK(!review("按行合计，避免多扣基数。").compare_direction);
+            CHECK(fault_example::missing_repetition("分几次时数值不对","另一处缺少过滤。"));
+            CHECK(!fault_example::missing_repetition("分几次时数值不对","问题来自重复计入。"));
+            CHECK(!fault_example::missing_repetition("金额波动","过滤条件少了一项。"));
+            CHECK(!fault_example::missing_repetition("多笔时总额不对","证据不足。"));
+            using Origins=fault_example::QueryOrigins;
+            CHECK(Origins::basename("billing/cost.sql")=="cost.sql");
+            CHECK(Origins::basename("cost.sql")=="cost.sql");
+            CHECK(Origins::basename("foo/include me.sql").empty());
+            CHECK(Origins::basename("x.sql/total.csv").empty());
+            CHECK(Origins::basename("x.sql/total.sql")=="total.sql");
+            Origins history;
+            auto whole=[] {return Json(Json::Object{{"wholeFile",true}});};
+            for(int i=0;i<16;++i) {
+                auto meta=whole();
+                history.replaced(std::to_string(i)+".sql","ref"+std::to_string(i),meta);
+                CHECK(meta.find("originalQuery"));
+            }
+            auto meta=whole();
+            history.replaced("extra.sql","out",meta);
+            CHECK(!meta.find("originalQuery"));
+            CHECK(history.conflict("2.sql 原查询使用内连接")=="ref2");
+            history.replaced("2.sql","ref17",meta);
+            CHECK(!meta.find("originalQuery") && history.conflict("2.sql 原查询使用内连接").empty());
+            history.attach(meta);
+            CHECK(meta.at("originalQueries").as_array().size()==15);
+            history.invalidate();
+            CHECK(history.conflict("3.sql 原查询使用内连接").empty());
+            Origins uncertain;
+            Json partial=Json::Object{{"wholeFile",false}};
+            uncertain.replaced("partial.sql","1",partial);
+            CHECK(!partial.find("originalQuery"));
+            auto batch=whole();
+            batch["sameBatchEdit"]=true;
+            uncertain.replaced("batch.sql","2",batch);
+            CHECK(!batch.find("originalQuery"));
+
+            const auto conflict=review("原式 合为 160 分；修复后为 `100-40` = 60 分，原结果偏低 100 分。");
+            CHECK(conflict.direction.find("160 - (60) = 100")!=std::string::npos);
+            CHECK(review("旧式 `3+2=5`，改后 `4+2=6`，旧值偏高。").direction.find("旧值较低")!=std::string::npos);
+            CHECK(review("旧值 8，新值 8，原值偏高。").direction.find("两值相同")!=std::string::npos);
+            CHECK(!review("旧值 -8.5，新值 -5，旧值偏高。").direction.empty());
+            for(const auto* safe:{"旧值 80，新值 60，旧值偏高","旧式 13，改后可能等于 99，原结果偏高",
+                "旧值 8 元，新值 72 分，原结果偏高","日志原文：旧值 8，新值 6，原结果偏低",
+                "原式合为 160 分；修复后为 `100-40` = 60 分，不是原结果偏低。","旧值 8，新值 6，客户认为原结果偏低",
+                "旧值 8，新值 6。\n原结果偏低。","旧值 8，新值 6，另一组旧值偏低",
+                "旧值 8，新值 6，原式合为 4，旧值偏低","旧值 8，新值 6，原值偏高",
+                "旧值 1.25，新值 1.56，原结果偏低","旧值 1,500，新值 4,300，原值偏高"})
+                CHECK(review(safe).direction.empty());
+            // Decimal arithmetic is exact. Do not treat a fragment of a
+            // percentage, product, identifier or rounded value as an equation.
+            for (const auto& [formula,value]:std::vector<std::pair<std::string,std::string>>{
+                    {"(12990*3-1350)*(1-20%)+850","30946"},{"2+3*4/2","8"},{"50÷3","50/3"},
+                    {"round(1.005,2)","1.01"},{"round(-1.005,2)","-1.01"},{"3*(0.1+0.2)","0.9"},
+                    {"round((1/3)*6,2)","2"},{"round(13.49,0)","13"},{"1×19.50","19.5"},
+                    {"round(1/8,2)","0.13"},{"2−5","-3"},{"1/3+1/6","0.5"}}){
+                const auto parsed=calculations::Parser(formula).parse();
+                CHECK(parsed&&parsed->str()==value);
+            }
+            for (const auto* formula:{"", "1/0","2/(-1+1)","-12","1+0","3+2x","0.0000001*2","20%%",
+                    "a+1","3+(2*6","3==3","1e8-1","1 2+3","round(3,7)","round(3.5,0.5)",
+                    "9007199254740991+1","200000000*500000000","3*5;echo", "(((((((((((((1+2)))))))))))))"})
+                CHECK(!calculations::Parser(formula).parse());
+            CHECK(!calculations::Parser(std::string(4096,'9')).parse());
+            CHECK(!calculations::aggregate("total","calculate subtotal in out.json"));
+            CHECK(!calculations::aggregate("balance","计算 balance_id，保留 out.json"));
+            CHECK(calculations::aggregate("total","计算total，保存为 out.json"));
+            CHECK(calculations::aggregate("应付","核算应付，写入 out.json"));
+            Json::Object fields;
+            Json::Array formulas;
+            for (const auto key:{"total","payable","receivable","netamount","net_amount","grandtotal","grand_total",
+                                  "balance","revenue","profit","合计","总额","净额","实付","应付","应收","余额"}) {
+                fields.emplace(key,5);
+                formulas.emplace_back(Json::Object{{"field",key},{"expression","2+3"}});
+            }
+            const auto entries=Json(formulas);
+            CHECK(calculations::compare(Json(fields).dump(),"计算 total payable 合计 应付 与余额",&entries,true).checked==17);
+            const auto sum=arithmetic_review::check("应付 = 37620 − 7524 + 1250 = 31344 分。");
+            CHECK(sum && sum->computed=="31346" && sum->equation=="37620 − 7524 + 1250 = 31344");
+            const auto cents=arithmetic_review::check("0.10+0.20=0.31");
+            CHECK(cents && cents->computed=="0.30");
+            const auto negative=arithmetic_review::check("差额：5.5－12.75=−7.26");
+            CHECK(negative && negative->computed=="-7.25");
+            for(const auto* expression:{"37620−7524+1250 = 31346 分", "0.1+0.2=0.30", "5-8=-3",
+                    "6*5+1=31", "6 × 5 + 1 = 31", "5+1=4+2", "1+2=3.0001", "4+2=5%",
+                    "5.001+1=6.00","10,000+2=10002", "1/2+3=3.5", "id7+1=2", "-5+3=-2",
+                    "10000000000000+2=1","2026-12-19", "1e3+1=1001", "8＋9＝17"})
+                CHECK(!arithmetic_review::check(expression));
+
             ephemeral_images_and_context(root / "ephemeral-images");
             compare_file_frames(root/"parallel-images",true,false);
             compare_file_frames(root/"sequential-images",false,false);
@@ -2651,6 +2988,7 @@ int main(int argc, char** argv) {
         resumed_delivery(root / "resumed-delivery");
         partial_finish_evidence(root / "partial-finish");
         completion_modes_and_reasoning_receipts(root / "completion-modes");
+        resume_output_contract(root/"resume-format");
         same_bot_serial_other_bots_parallel(root / "parallel");
         queue_pause_reorder(root / "queue");
         group_activity_waits_for_callback(root / "group-activity");

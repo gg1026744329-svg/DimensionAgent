@@ -139,6 +139,7 @@ int worker(int argc, wchar_t** argv) {
     emit(Json::Object{{"event", "ready"}, {"args", args}, {"cwd", utf8(fs::current_path().wstring())},
         {"temp", utf8(env(L"TEMP"))}, {"tmp", utf8(env(L"TMP"))}, {"custom", utf8(env(L"SESSION_TEST_VALUE"))},
         {"tempWritten", temp_written},
+        {"nodeDisable", utf8(env(L"NODE_DISABLE_COMPILE_CACHE"))},
         {"secretVisible", !env(L"SESSION_PRIVATE_SECRET").empty()}, {"console", GetConsoleWindow() != nullptr},
         {"pathSet", !env(L"PATH").empty()}, {"systemRootSet", !env(L"SYSTEMROOT").empty()}});
     if (mode == L"no-read") { Sleep(60000); return 0; }
@@ -246,6 +247,8 @@ void basic(const fs::path& executable, const fs::path& cwd) {
     check(fs::equivalent(path8(ready.at("temp").as_string()).parent_path(), cwd / L".dimension-session-cache") &&
           ready.at("temp").as_string() == ready.at("tmp").as_string(), "Session temporary directory escaped cwd");
     check(ready.at("tempWritten").as_bool(), "Child cannot write its task-local temporary file");
+    if (path8(ready.at("temp").as_string()).native().size() < 196)
+        check(ready.at("nodeDisable").as_string().empty(), "Short session TEMP disabled Node compilation cache");
     for (int i = 0; i < 8; ++i) check(session.send(Json::Object{{"n", i}, {"value", "中文\nquote\"\\"}}), "Accepted request was rejected");
     collector.wait_for("echo", 8);
     check(session.send(Json(std::string(1024 * 1024 - 2, 'x'))), "Exact input limit was rejected");
@@ -296,6 +299,7 @@ void long_paths(const fs::path& executable, const fs::path& root) {
     const auto temporary = path8(ready.at("temp").as_string());
     check(fs::equivalent(extended(path8(ready.at("cwd").as_string())), extended(cache_cwd)), "Cache fixture cwd changed");
     check(fs::equivalent(temporary.parent_path(), extended(cache_cwd / L".dimension-session-cache")), "Long TEMP escaped its selected cwd");
+    check(ready.at("nodeDisable").as_string() == "1", "Long session TEMP can hang npm");
     check((temporary / L"session-temp-probe.txt").wstring().size() > 300, "Temporary file did not cross the long-path boundary");
     check(ready.at("tempWritten").as_bool() && fs::file_size(temporary / L"session-temp-probe.txt") == 25,
           "Child cannot write a real file in its long TEMP path");

@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { project, parseOptions, startNative, digest, until } from './archive-export-api.mjs';
 
 export { project, parseOptions, startNative, digest, until };
+export const personaKeys = ['who_am_i', 'personality', 'speech_style', 'preferences', 'work_attitude'];
 export const keys = ['user-profile', 'user-relationship', 'contacts', 'external-bots'];
 export const titles = ['关于用户', '与用户的关系', '联系人及关系', '认识的外部Bot'];
 export const emptyValues = () => Object.fromEntries(keys.map(key => [key, '']));
@@ -35,7 +36,7 @@ export async function seedBots(app, prefix) {
   const personas = {};
   for (const id of Object.values(ids)) {
     personas[id] = bodyPrefix + id + ' 独立人设 <b>原样文本</b>';
-    await app.api('/api/dimension/bots', { id, name: '合成关系 ' + id, persona: personas[id] });
+    await app.api('/api/dimension/bots', { id, name: '合成关系 ' + id, persona: '【SELF.md】\n' + personas[id] });
   }
   return { ids, personas };
 }
@@ -45,8 +46,8 @@ export async function exerciseApi(app, pass) {
   const second = assertOverview(await app.api(memoryRoute(ids.beta)), emptyValues());
   assert.notEqual(first.overview.relationRevision, second.overview.relationRevision);
   const persona = await app.api(personaRoute(ids.alpha));
-  assert.deepEqual(persona.fields.map(field => field.key), ['persona']); assert.equal(persona.fields[0].content, personas[ids.alpha]);
-  pass('Each Bot starts with four empty semantic relation fields and its own revision; persona contains only persona');
+  assert.deepEqual(persona.fields.map(field => field.key), personaKeys); assert.equal(persona.fields[0].content, personas[ids.alpha]);
+  pass('Each Bot starts with four empty semantic relation fields and its own revision; the five persona fields remain separate');
 
   const values = { 'user-profile': htmlText, 'user-relationship': bodyPrefix + '从真实交流逐步了解，不预设关系',
     contacts: bodyPrefix + '本应用 Bot beta；跨平台人类联系人', 'external-bots': bodyPrefix + '另一个 Agent 平台中的 Bot' };
@@ -74,7 +75,7 @@ export async function exerciseApi(app, pass) {
   await app.api(personaRoute(ids.alpha), { values: { persona: 'must not replace', contacts: 'must not append' } }, 'POST', 400);
   assert.equal((await app.api(personaRoute(ids.alpha))).fields[0].content, personas[ids.alpha]);
   const revisedPersona = bodyPrefix + '明确修改的人设，保持关系分离';
-  await app.api(personaRoute(ids.alpha), { values: { persona: revisedPersona } });
+  await app.api(personaRoute(ids.alpha), { values: { who_am_i: revisedPersona } });
   assert.equal((await app.api(personaRoute(ids.alpha))).fields[0].content, revisedPersona);
   assertOverview(await app.api(memoryRoute(ids.alpha)), values);
   pass('Persona rejects relation keys and a valid persona-only edit does not rewrite relation notes');

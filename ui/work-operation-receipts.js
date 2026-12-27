@@ -2,7 +2,7 @@
 // whole argument/result envelope: edits can carry file bodies and browser tools page text.
 const labels = {
   write_file:'写入', edit_file:'编辑', apply_patch:'应用补丁', verify_file:'核验文件', run_command:'执行命令',
-  exec_command:'启动命令', write_stdin:'继续命令', view_image:'查看图片',
+  exec_command:'启动命令', write_stdin:'继续命令', view_image:'查看图片', read_document:'查看文档',
   host_exec:'执行命令', browser_preview:'预览本地网页', work_more_tools:'展开可用工具',
   sandbox_exec:'执行命令', run_in_vm:'执行命令', win_host_inspect:'本机诊断',
   browser_navigate:'打开网页', browser_read:'读取网页', browser_click:'点击元素',
@@ -37,7 +37,7 @@ export function describeWorkLookup(name, args, lookup) {
     const s = str(v);
     return s.length <= 240 && !/[\x00-\x1f\\?&#=<>]|\.\.|:\/|^\//.test(s) ? publicText(s,160) : '';
   };
-  let verb=labels[name], target='';
+  let verb=name==='list_harness_arsenal'&&meta.plugins===true?'查找本机插件':labels[name], target='';
   const lines=[];
   const skillIndex = name==='read_harness_skill' &&
     (a.resource==='.' || (!a.resource && Number.isSafeInteger(meta.totalResources) && meta.totalResources>=0 && meta.totalChars==null));
@@ -220,8 +220,10 @@ export function workToolsUnavailable(run) {
     (!run.attempt || result.attempt === run.attempt);
 }
 
-export function collectWorkOperations(runs) {
+export function collectWorkOperations(runs, { partial, workerNameOf } = {}) {
   const rows = [];
+  const assigned = partial?.status === 'partial' && Array.isArray(partial.assignments);
+  const outcomes = assigned ? new Map() : null;
   for (const run of runs) {
     const pending = new Map(), unfinished = new Set();
     // A successful run only answers failures that had ended before it started.
@@ -251,6 +253,7 @@ export function collectWorkOperations(runs) {
             status:ev.status, detail,
             ...(detail ? {receiptId:JSON.stringify([run.id,'attempt',ev.seq ?? idx])} : {}),
           });
+          if (run.status === ev.status) outcomes?.set(run.id, rows.at(-1));
         }
         continue;
       }
@@ -395,6 +398,29 @@ export function collectWorkOperations(runs) {
     if (!active(run.status)) closeMissing();
     for (const [row,index] of startedAt)
       if (index < lastWrite && row.status==='completed' && row.checkLabel) row.beforeWrite = true;
+  }
+  // Scheduled dependencies can be blocked before a child run ever exists.
+  // Label the actual failure receipt, without inventing another execution.
+  if (assigned) {
+    const byId = new Map(runs.map(run => [run.id, run]));
+    for (const job of partial.assignments) {
+      if (!job || (job.parentRunId && job.parentRunId !== partial.id)) continue;
+      const child = byId.get(job.runId);
+      if (child === partial || (job.runId && !child)) continue;
+      const owner = child?.botId || job.botId || job.assignee;
+      const name = owner && workerNameOf?.(owner, child?.workerSkin);
+      const label = publicText(name || '子任务', 42).replace(/\s+/g, ' ');
+      const state = child?.status || job.status;
+      const status = ['failed','blocked','interrupted','cancelled','partial'].includes(state) ||
+        (job.runId && state === 'completed') ? state : 'unconfirmed';
+      const existing = outcomes.get(job.runId);
+      if (existing) {
+        existing.label = label + ' · ' + existing.label;
+      } else {
+        const reason = publicText(job.detail || child?.error, 360).replace(/\s+/g, ' ');
+        rows.push({label: reason ? label + ' · ' + reason : label, status});
+      }
+    }
   }
   return rows;
 }

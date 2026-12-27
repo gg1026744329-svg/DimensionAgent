@@ -158,7 +158,9 @@ function assertArchiveRows(archive, state, exactIds = false) {
     const expectedMessages = archive.conversations.flatMap(scope => scope.messages.map(row => ({ botId: scope.botId, groupId: scope.groupId, mode: scope.mode, ...(exactIds ? { id: row.id } : {}), actor: row.actor, text: row.text, createdAtMs: row.createdAtMs })));
     const actualMessages = state.tables.messages.filter(row => botIds.has(row.bot_id)).map(row => ({ botId: row.bot_id, groupId: row.group_id, mode: row.mode, ...(exactIds ? { id: row.id } : {}), actor: row.actor, text: row.text, createdAtMs: row.created_at_ms }));
     assert.deepEqual(rowsSorted(actualMessages), rowsSorted(expectedMessages));
-    assert.deepEqual(rowsSorted(state.tables.memories.filter(row => botIds.has(row.bot_id)).map(row => ({ ...(exactIds ? { id: row.id } : {}), botId: row.bot_id, groupId: row.group_id, text: row.text, state: row.state, revision: row.revision, sourceActor: row.source_actor }))), rowsSorted(archive.memories.map(({ id, ...row }) => ({ ...(exactIds ? { id } : {}), ...row }))));
+    assert.deepEqual(rowsSorted(state.tables.memories.filter(row => botIds.has(row.bot_id)).map(row => ({ ...(exactIds ? { id: row.id } : {}), botId: row.bot_id, groupId: row.group_id, text: row.text, state: row.state, revision: row.revision, sourceActor: row.source_actor,
+        kind: row.kind, eventTimeMs: row.event_time_ms, sourceRef: row.source_ref, participants: row.participants,
+        userChoice: row.user_choice, outcome: row.outcome }))), rowsSorted(archive.memories.map(({ id, ...row }) => ({ ...(exactIds ? { id } : {}), ...row }))));
 }
 async function integration() {
     const options = parseOptions(), output = path.resolve(options.get('output') || path.join(project, 'outputs/phase3-archive-export-api', new Date().toISOString().replace(/[:.]/g, '-')));
@@ -185,6 +187,7 @@ async function integration() {
         await source.api(`/api/dimension/bots/${ids.owner}/profile`, { name: 'Edited source identity', persona: body('EDITED_SOURCE_PERSONA') }, 'PATCH');
         await source.api(`/api/dimension/groups/${ids.deleted}`, undefined, 'DELETE');
         fixture = await startFixture(); await source.api('/api/providers', { name: 'synthetic', entry: { kind: 'openai-chat-compat', baseUrl: fixture.baseUrl, spec: { model: 'fixture-flash' } }, secretValue: 'synthetic-key' });
+        await source.api('/api/dimension/work/settings', { botId: ids.owner, cliEngine: 'builtin', workLead: { mode: 'api' } }, 'PATCH');
         const runId = (await source.api('/api/dimension/work/runs', { botId: ids.owner, text: 'APPTEST:export_excluded_execution', requestId: 'export-excluded-execution' })).run.id;
         const completed = await until(async () => { const run = await source.api('/api/dimension/work/runs/' + runId); return run.terminal && !run.executing ? run : null; }, 'synthetic Work completion'); assert.equal(completed.status, 'completed');
         const artifacts = (await source.api(`/api/dimension/work/tasks/${runId}/artifacts`)).files; assert(artifacts.length > 0);

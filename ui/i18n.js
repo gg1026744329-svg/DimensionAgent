@@ -20,7 +20,7 @@
   const SUPPORTED = ['zh-CN', 'en'];
   const CJK = /[㐀-鿿]/;
   const CJK_G = /[㐀-鿿]/g;
-  const ATTRS = ['title', 'placeholder', 'aria-label', 'alt', 'data-dim-tip', 'data-tip', 'label'];
+  const ATTRS = ['title', 'placeholder', 'aria-label', 'aria-valuetext', 'alt', 'data-dim-tip', 'data-tip', 'label'];
   const MAX_TEXT = 4000;
   // Share of the original Chinese characters that fragment replacement may leave
   // behind; above it the text is treated as user content and left as written.
@@ -47,7 +47,7 @@
   const EDITOR_SELECTOR = 'textarea, input, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]';
   // Interface pieces that sit inside skipped content (status placeholders, code-block toolbars…).
   const ALLOW_SELECTOR = [
-    '.bubble.pending', '.bubble.system', '.chat-stream-thinking', '.message-source', '.chat-reasoning-fold > summary',
+    '.bubble.pending', '.bubble.system', '.chat-regen-btn', '.chat-stream-thinking', '.message-source', '.chat-reasoning-fold > summary',
     '.md-code-head', '.gmsg.is-user .gmsg-name',
   ].join(',');
 
@@ -194,13 +194,29 @@
     else if (st) textState.delete(node);
   }
 
+  // The usage tooltip contains one metric per line. Translating it as a
+  // single pattern swallows the other metrics and can translate a bot name.
+  function usageLabel(value) {
+    return value.split('\n').map((line) => {
+      const prefix = line.match(/^上下文(?:估算)?占用 [^。]+。|^上下文用量未知。/);
+      const label = prefix ? translateString(prefix[0]) + ' ' : '';
+      const tail = line.slice(prefix?.[0].length || 0);
+      if (/^(Chat|Work) · Bot：/.test(tail)) return label + tail.replace('Bot：', 'Bot: ');
+      return label + translateString(tail);
+    }).join('\n');
+  }
+
   function handleAttr(el, name) {
     const cur = el.getAttribute(name);
     let map = attrState.get(el);
     const st = map && map.get(name);
     if (st && st.out === cur) return;
     if (cur == null || lang !== 'en' || !CJK.test(cur)) { if (st) map.delete(name); return; }
-    const out = translateString(cur);
+    // ui-tooltip moves the native title into data-dim-tip. Keep the source
+    // intact until then so switching back restores the full original text.
+    if (el.id === 'contextUsageBtn' && name === 'title') return;
+    const out = el.id === 'contextUsageBtn' && (name === 'data-dim-tip' || name === 'aria-label')
+      ? usageLabel(cur) : translateString(cur);
     if (out === cur) { if (st) map.delete(name); return; }
     if (!map) { map = new Map(); attrState.set(el, map); }
     map.set(name, { orig: cur, out });

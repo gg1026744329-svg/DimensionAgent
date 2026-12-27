@@ -107,12 +107,6 @@ html[data-theme="codex"] .sidebar-head.is-brand-header {
   border-bottom-color: var(--color-hairline);
 }
 
-html[data-theme="codex"] .brand-mode-btn {
-  color: #f3f4f6;
-}
-
-html[data-theme="codex"] .brand-mode-btn:hover,
-html[data-theme="codex"] .brand-mode-btn.is-open,
 html[data-theme="codex"] .sidebar-mini-icon-btn:hover,
 html[data-theme="codex"] .sidebar-mini-icon-btn.is-open,
 html[data-theme="codex"] .sidebar-mini-icon-btn.is-active,
@@ -121,27 +115,18 @@ html[data-theme="codex"] .sidebar-new-chat-row:hover {
   color: #f9fafb;
 }
 
-html[data-theme="codex"] .brand-mode-menu,
 html[data-theme="codex"] .sidebar-filter-menu {
   background: #181b22;
   border-color: rgba(255, 255, 255, 0.11);
   box-shadow: var(--shadow-lg);
 }
 
-html[data-theme="codex"] .sidebar-search-input {
-  background: #14171e;
-  border-color: rgba(255, 255, 255, 0.10);
-  color: #f3f4f6;
-}
-
-html[data-theme="codex"] .sidebar-icon-btn,
 html[data-theme="codex"] .sidebar-dock-icon {
   background: transparent;
   border-color: transparent;
   color: #9ca3af;
 }
 
-html[data-theme="codex"] .sidebar-icon-btn:hover,
 html[data-theme="codex"] .sidebar-dock-icon:hover {
   background: rgba(255, 255, 255, 0.06);
   border-color: rgba(255, 255, 255, 0.08);
@@ -196,27 +181,6 @@ html[data-theme="codex"] .identity:hover {
   border-color: rgba(255, 255, 255, 0.15);
 }
 
-html[data-theme="codex"] .conversation-welcome img,
-html[data-theme="codex"] .conversation-welcome .atelier-wordmark-halo > img {
-  filter: invert(0.96) brightness(1.06) contrast(1.06);
-  opacity: 0.94;
-}
-
-html[data-theme="codex"] .atelier-wordmark-halo::before {
-  background: radial-gradient(
-    ellipse closest-side at 50% 50%,
-    rgba(96, 165, 250, 0.12) 0%,
-    rgba(148, 163, 184, 0.06) 36%,
-    rgba(96, 165, 250, 0.02) 66%,
-    transparent 94%
-  );
-}
-
-html[data-theme="codex"] .mfx-sky::before {
-  background: radial-gradient(circle at 22% 18%, rgba(96, 165, 250, 0.045), transparent 46%),
-              radial-gradient(circle at 82% 76%, rgba(148, 163, 184, 0.035), transparent 52%);
-}
-
 /* ── 对话气泡、工作台流与代码排印 ── */
 html[data-theme="codex"] .bubble.user:not(.claude-user-turn),
 html[data-theme="codex"] .gmsg.is-user .gmsg-bubble {
@@ -251,12 +215,6 @@ html[data-theme="codex"] :not(pre) > code {
   color: #e5e7eb;
 }
 
-html[data-theme="codex"] .claude-thread-bar {
-  background: rgba(24, 27, 34, 0.88);
-  border-color: rgba(255, 255, 255, 0.085);
-  box-shadow: none;
-}
-
 /* ── 输入框浮岛与 Codex 标志性纯白高对比主操作按钮 ── */
 html[data-theme="codex"] #composerCard.composer-card {
   background: var(--color-composer);
@@ -275,9 +233,7 @@ html[data-theme="codex"] .setup-wiz-btn.is-primary,
 html[data-theme="codex"] .key-save-btn,
 html[data-theme="codex"] .create-bot-save,
 html[data-theme="codex"] .create-group-save,
-html[data-theme="codex"] .work-approve-btn,
-html[data-theme="codex"] .sc-send-btn:not(:disabled),
-html[data-theme="codex"] .sc-intervene-btn:not(:disabled) {
+html[data-theme="codex"] .work-approve-btn {
   background: var(--codex-cta-bg);
   color: var(--codex-cta-ink);
   border-color: transparent;
@@ -290,9 +246,7 @@ html[data-theme="codex"] .setup-wiz-btn.is-primary:hover,
 html[data-theme="codex"] .key-save-btn:hover,
 html[data-theme="codex"] .create-bot-save:hover,
 html[data-theme="codex"] .create-group-save:hover,
-html[data-theme="codex"] .work-approve-btn:hover,
-html[data-theme="codex"] .sc-send-btn:not(:disabled):hover,
-html[data-theme="codex"] .sc-intervene-btn:not(:disabled):hover {
+html[data-theme="codex"] .work-approve-btn:hover {
   background: var(--codex-cta-bg-hover);
   color: #090a0d;
 }
@@ -307,40 +261,6 @@ html[data-theme="codex"] .send-btn:not(:disabled) svg {
 html[data-theme="codex"] .wb-shell {
   background: var(--color-panel);
   border-left-color: var(--color-hairline);
-}
-
-html[data-theme="codex"] .wb-pane-sidechat {
-  background: var(--color-app);
-}
-
-html[data-theme="codex"] .sc-head,
-html[data-theme="codex"] .sc-composer {
-  background: #161920;
-  border-color: var(--color-hairline);
-}
-
-html[data-theme="codex"] .sc-subbar {
-  background: #13161c;
-  border-bottom-color: var(--color-hairline);
-}
-
-html[data-theme="codex"] .sc-bot-select,
-html[data-theme="codex"] .sc-input,
-html[data-theme="codex"] .sc-intervene-input {
-  background: #101217;
-  border-color: rgba(255, 255, 255, 0.11);
-  color: var(--color-ink);
-}
-
-html[data-theme="codex"] .sc-bubble.is-assistant {
-  background: #181b22;
-  border-color: rgba(255, 255, 255, 0.085);
-  box-shadow: none;
-}
-
-html[data-theme="codex"] .sc-fold {
-  background: #14171e;
-  border-color: rgba(255, 255, 255, 0.08);
 }
 
 /* ── 客户端设置弹窗、右侧抽屉与扩展中枢 ── */
@@ -382,7 +302,6 @@ html[data-theme="codex"] .cs-theme-card[aria-pressed="true"] {
 
 /* ── 工坊卡片、代码 Diff 与终端输出 ── */
 html[data-theme="codex"] .work-run:not(.claude-thread-stage),
-html[data-theme="codex"] .work-starter-card,
 html[data-theme="codex"] .approval-card,
 html[data-theme="codex"] .pwb-card,
 html[data-theme="codex"] .drawer-item,
@@ -392,7 +311,6 @@ html[data-theme="codex"] .cs-cli-item {
   border-color: rgba(255, 255, 255, 0.085);
 }
 
-html[data-theme="codex"] .work-starter-card:hover,
 html[data-theme="codex"] .pwb-card:hover,
 html[data-theme="codex"] .drawer-item:hover {
   background: #1c202a;
@@ -417,7 +335,6 @@ html[data-theme="codex"] .thin-scroll::-webkit-scrollbar-thumb {
 html[data-theme="codex"] .thin-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.28);
 }
-
 
 /* ==========================================================================
    2. DimensionAgent — Codex Pure White Theme (codexlight)
@@ -519,12 +436,6 @@ html[data-theme="codexlight"] .sidebar-head.is-brand-header {
   border-bottom-color: var(--color-hairline);
 }
 
-html[data-theme="codexlight"] .brand-mode-btn {
-  color: #0d0e11;
-}
-
-html[data-theme="codexlight"] .brand-mode-btn:hover,
-html[data-theme="codexlight"] .brand-mode-btn.is-open,
 html[data-theme="codexlight"] .sidebar-mini-icon-btn:hover,
 html[data-theme="codexlight"] .sidebar-mini-icon-btn.is-open,
 html[data-theme="codexlight"] .sidebar-mini-icon-btn.is-active,
@@ -533,21 +444,18 @@ html[data-theme="codexlight"] .sidebar-new-chat-row:hover {
   color: #0d0e11;
 }
 
-html[data-theme="codexlight"] .brand-mode-menu,
 html[data-theme="codexlight"] .sidebar-filter-menu {
   background: #ffffff;
   border-color: #e2e5eb;
   box-shadow: var(--shadow-lg);
 }
 
-html[data-theme="codexlight"] .sidebar-icon-btn,
 html[data-theme="codexlight"] .sidebar-dock-icon {
   background: transparent;
   border-color: transparent;
   color: #5b6170;
 }
 
-html[data-theme="codexlight"] .sidebar-icon-btn:hover,
 html[data-theme="codexlight"] .sidebar-dock-icon:hover {
   background: rgba(13, 14, 17, 0.055);
   border-color: rgba(13, 14, 17, 0.06);
@@ -601,21 +509,6 @@ html[data-theme="codexlight"] .identity:hover {
   border-color: #d5dae3;
 }
 
-html[data-theme="codexlight"] .atelier-wordmark-halo::before {
-  background: radial-gradient(
-    ellipse closest-side at 50% 50%,
-    rgba(37, 99, 235, 0.065) 0%,
-    rgba(100, 116, 139, 0.035) 38%,
-    rgba(37, 99, 235, 0.012) 68%,
-    transparent 94%
-  );
-}
-
-html[data-theme="codexlight"] .mfx-sky::before {
-  background: radial-gradient(circle at 22% 18%, rgba(37, 99, 235, 0.03), transparent 46%),
-              radial-gradient(circle at 82% 76%, rgba(100, 116, 139, 0.025), transparent 52%);
-}
-
 /* ── 对话气泡与代码排印 ── */
 html[data-theme="codexlight"] .bubble.user:not(.claude-user-turn),
 html[data-theme="codexlight"] .gmsg.is-user .gmsg-bubble {
@@ -663,9 +556,7 @@ html[data-theme="codexlight"] .setup-wiz-btn.is-primary,
 html[data-theme="codexlight"] .key-save-btn,
 html[data-theme="codexlight"] .create-bot-save,
 html[data-theme="codexlight"] .create-group-save,
-html[data-theme="codexlight"] .work-approve-btn,
-html[data-theme="codexlight"] .sc-send-btn:not(:disabled),
-html[data-theme="codexlight"] .sc-intervene-btn:not(:disabled) {
+html[data-theme="codexlight"] .work-approve-btn {
   background: var(--codex-light-cta-bg);
   color: var(--codex-light-cta-ink);
   border-color: transparent;
@@ -678,9 +569,7 @@ html[data-theme="codexlight"] .setup-wiz-btn.is-primary:hover,
 html[data-theme="codexlight"] .key-save-btn:hover,
 html[data-theme="codexlight"] .create-bot-save:hover,
 html[data-theme="codexlight"] .create-group-save:hover,
-html[data-theme="codexlight"] .work-approve-btn:hover,
-html[data-theme="codexlight"] .sc-send-btn:not(:disabled):hover,
-html[data-theme="codexlight"] .sc-intervene-btn:not(:disabled):hover {
+html[data-theme="codexlight"] .work-approve-btn:hover {
   background: var(--codex-light-cta-bg-hover);
   color: #ffffff;
 }
@@ -695,27 +584,6 @@ html[data-theme="codexlight"] .send-btn:not(:disabled) svg {
 html[data-theme="codexlight"] .wb-shell {
   background: var(--color-panel);
   border-left-color: var(--color-hairline);
-}
-
-html[data-theme="codexlight"] .wb-pane-sidechat {
-  background: var(--color-app);
-}
-
-html[data-theme="codexlight"] .sc-head,
-html[data-theme="codexlight"] .sc-composer {
-  background: #ffffff;
-  border-color: var(--color-hairline);
-}
-
-html[data-theme="codexlight"] .sc-subbar {
-  background: #f7f8fa;
-  border-bottom-color: var(--color-hairline);
-}
-
-html[data-theme="codexlight"] .sc-bubble.is-assistant {
-  background: #ffffff;
-  border-color: #e6e8ec;
-  box-shadow: none;
 }
 
 /* ── 客户端设置弹窗、右侧抽屉与扩展中枢 ── */
@@ -758,7 +626,6 @@ html[data-theme="codexlight"] .cs-theme-card[aria-pressed="true"] {
 
 /* ── 工坊卡片、差异高亮与滚动条 ── */
 html[data-theme="codexlight"] .work-run:not(.claude-thread-stage),
-html[data-theme="codexlight"] .work-starter-card,
 html[data-theme="codexlight"] .approval-card,
 html[data-theme="codexlight"] .pwb-card,
 html[data-theme="codexlight"] .drawer-item {
@@ -766,7 +633,6 @@ html[data-theme="codexlight"] .drawer-item {
   border-color: #e6e8ec;
 }
 
-html[data-theme="codexlight"] .work-starter-card:hover,
 html[data-theme="codexlight"] .pwb-card:hover,
 html[data-theme="codexlight"] .drawer-item:hover {
   background: #f7f8fa;
@@ -790,7 +656,6 @@ html[data-theme="codexlight"] .thin-scroll::-webkit-scrollbar-thumb {
 html[data-theme="codexlight"] .thin-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(13, 14, 17, 0.28);
 }
-
 
 /* ==========================================================================
    3. Claude Desktop Aesthetic Refinement (Paperlight & Soft-Charcoal Nightink)
@@ -991,46 +856,9 @@ html[data-theme="nightink"] .md-code-head {
   border-bottom-color: var(--color-hairline);
 }
 
-html[data-theme="nightink"] .atelier-wordmark-halo::before {
-  background: radial-gradient(
-    ellipse closest-side at 50% 50%,
-    rgba(217, 119, 87, 0.14) 0%,
-    rgba(217, 119, 87, 0.06) 42%,
-    transparent 90%
-  );
-}
-
-html[data-theme="nightink"] .claude-thread-bar {
-  background: rgba(38, 38, 36, 0.90);
-  border-color: var(--color-hairline);
-  box-shadow: none;
-}
-
 html[data-theme="nightink"] .wb-shell {
   background: var(--color-panel);
   border-left-color: var(--color-hairline);
-}
-
-html[data-theme="nightink"] .sc-head,
-html[data-theme="nightink"] .sc-composer {
-  background: #222220;
-  border-color: var(--color-hairline);
-}
-
-html[data-theme="nightink"] .sc-subbar {
-  background: #1b1b1a;
-  border-bottom-color: var(--color-hairline);
-}
-
-html[data-theme="nightink"] .sc-bubble.is-assistant {
-  background: #252523;
-  border-color: var(--color-hairline);
-  box-shadow: none;
-}
-
-html[data-theme="nightink"] .sc-fold {
-  background: #1a1a19;
-  border-color: var(--color-hairline);
 }
 
 /* ── 3.2b 暖琥珀主题（warmamber）：温润羊皮纸底 + 暖亚麻侧栏 + 暖沙工坊气泡 + 深咖主按钮 ── */
@@ -1121,26 +949,9 @@ html[data-theme="warmamber"] .claude-user-turn.bubble.user {
   box-shadow: none;
 }
 
-html[data-theme="warmamber"] .claude-thread-bar {
-  background: color-mix(in srgb, var(--color-raised) 92%, transparent);
-  border-color: var(--color-hairline);
-}
-
 html[data-theme="warmamber"] .wb-shell {
   background: var(--color-panel);
   border-left-color: var(--color-hairline);
-}
-
-html[data-theme="warmamber"] .sc-head,
-html[data-theme="warmamber"] .sc-composer,
-html[data-theme="warmamber"] .sc-bubble.is-assistant {
-  background: var(--color-raised);
-  border-color: var(--color-hairline);
-}
-
-html[data-theme="warmamber"] .sc-subbar {
-  background: var(--color-panel);
-  border-bottom-color: var(--color-hairline);
 }
 
 html[data-theme="warmamber"] .drawer {
@@ -1170,24 +981,6 @@ html[data-theme="warmamber"] .drawer {
   border-bottom: 1px solid var(--color-hairline);
 }
 
-.brand-mode-btn {
-  min-height: 36px;
-  height: auto;
-  padding: 4px 8px 4px 6px;
-  border-radius: 9px;
-  font-size: var(--fs-16);
-  font-weight: 700;
-  letter-spacing: -0.022em;
-  line-height: 1.38;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.brand-mode-title {
-  display: inline-block;
-  line-height: 1.38;
-  padding: 2px 0;
-}
-
 .sidebar-mini-icon-btn {
   border-radius: 8px;
   transition: background-color 0.15s ease, color 0.15s ease;
@@ -1202,7 +995,6 @@ html[data-theme="warmamber"] .drawer {
   transition: background-color 0.15s ease, color 0.15s ease;
 }
 
-.brand-mode-menu,
 .sidebar-filter-menu {
   border-radius: 12px;
   border: 1px solid var(--color-composer-ring);
@@ -1265,70 +1057,7 @@ html[data-theme="warmamber"] .drawer {
   line-height: 1.62;
 }
 
-/* ── 3.6 右侧「旁聊参谋」面板与 Work Dock 双主题自然融合 ── */
+/* ── 3.6 Work Dock ── */
 .wb-shell {
   border-left: 1px solid var(--color-hairline);
-}
-
-.wb-pane-sidechat {
-  background: var(--color-app);
-}
-
-.sc-head {
-  padding: 10px 14px 9px;
-  border-bottom: 1px solid var(--color-hairline);
-}
-
-.sc-subbar {
-  padding: 8px 14px 9px;
-  border-bottom: 1px solid var(--color-hairline);
-}
-
-.sc-feed {
-  padding: 14px 15px;
-  gap: 13px;
-}
-
-.sc-bubble {
-  border-radius: 14px;
-  padding: 10px 13px;
-  font-size: var(--fs-14);
-  line-height: 1.68;
-}
-
-.sc-bubble.is-assistant {
-  box-shadow: none;
-  border: 1px solid var(--color-hairline);
-}
-
-.sc-bubble.is-user {
-  border-color: var(--color-user-work-border, var(--color-hairline));
-}
-
-.sc-empty {
-  border-radius: 13px;
-  border-color: var(--color-composer-ring);
-}
-
-.sc-intervene-card {
-  border-radius: 12px;
-  transition: border-color 0.16s ease, background-color 0.16s ease;
-}
-
-.sc-composer {
-  border-top: 1px solid var(--color-hairline);
-  padding: 10px 13px 12px;
-}
-
-.sc-input {
-  border-radius: 10px;
-  line-height: 1.54;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
-}
-
-.sc-quick-btn,
-.sc-icon-btn,
-.sc-send-btn,
-.sc-intervene-btn {
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, filter 0.15s ease;
 }

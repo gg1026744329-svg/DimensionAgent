@@ -113,13 +113,13 @@ export function openCliReceptionModal({
     </div>
     <div class="cli-rec-toolbar">
       <div class="cli-rec-cur-pill" data-role="current-pill"></div>
-      <input type="search" class="cli-rec-search" data-role="search" placeholder="搜索可用模型或 CLI 引擎（如 claude / codex / kimi / gemini）…" autocomplete="off" spellcheck="false">
+      <input type="search" class="cli-rec-search" data-role="search" aria-label="搜索模型或 CLI" autofocus placeholder="搜索模型或 CLI，如 Codex…" autocomplete="off" spellcheck="false">
     </div>
     <div class="cli-rec-body thin-scroll" data-role="body"></div>
     <div class="cli-rec-foot">
       <label class="cli-rec-sync-label">
         <input type="checkbox" data-role="sync-work" ${defaultSyncWorkLead ? 'checked' : ''}>
-        <span>同步设为该角色在 Work 工坊的默认模型</span>
+        <span>同步到该角色的 Work 默认模型</span>
       </label>
       <p class="cli-rec-status" data-role="status" role="status"></p>
       <div class="cli-rec-head-actions">
@@ -141,12 +141,19 @@ export function openCliReceptionModal({
   const syncWorkChk = dialog.querySelector('[data-role="sync-work"]');
   const useApiBtn = dialog.querySelector('[data-role="use-api"]');
 
-  botChip.textContent = botName ? `当前角色：${botName}` : (botId ? `当前角色：${botId}` : '全局默认角色');
+  if (botName || botId) {
+    const name = document.createElement('span');
+    name.setAttribute('data-i18n-skip', '');
+    name.textContent = botName || botId;
+    botChip.append('当前角色：', name);
+  } else botChip.textContent = '全局默认角色';
   if (!botId) {
     syncWorkChk.closest('label').hidden = true;
   }
 
-  let harnesses = [...cachedHarnesses];
+  // The global cache can refer to an earlier profile. Do not let a delayed
+  // response replace an editor that was opened from stale results.
+  let harnesses = [];
   let activeSel = currentSelection ? { ...currentSelection } : null;
   let busy = false;
   let ticket = 0;
@@ -233,13 +240,13 @@ export function openCliReceptionModal({
         // 1. 默认订阅模型项
         if (engineMatch || '默认订阅 default 原生'.includes(q) || defModel.toLowerCase().includes(q)) {
           sections.push({
-            title: '默认配置',
+            title: '跟随默认模型',
             items: [{
               isDefault: true,
               cliProvider: '',
               model: '',
-              label: defModel ? `默认订阅模型 (${shortModelName(defModel)})` : '默认原生订阅模型',
-              tooltip: `${meta.label} · 沿用本机 CLI 默认登录模型`,
+              label: defModel ? shortModelName(defModel) : `使用 ${meta.label} 默认设置`,
+              tooltip: `${meta.label} · 跟随本机默认模型${defModel ? ` (${defModel})` : ''}`,
             }],
           });
         }
@@ -268,7 +275,7 @@ export function openCliReceptionModal({
             });
           }
           if (matched.length) {
-            sections.push({ title: grpTitle, items: matched });
+            sections.push({ title: meta.id === 'codex' && grpTitle === 'CODEX 本机目录' ? '固定型号' : grpTitle, items: matched });
           }
         }
 
@@ -314,9 +321,12 @@ export function openCliReceptionModal({
             btn.type = 'button';
             btn.className = `cli-rec-model-btn${isSelected ? ' is-selected' : ''}`;
             btn.title = item.tooltip;
+            btn.setAttribute('aria-label', item.tooltip);
 
             const lbl = document.createElement('span');
             lbl.className = 'cli-rec-model-label';
+            // Keep literal CLI model IDs separate from translatable captions.
+            if (!item.isDefault || defModel) lbl.setAttribute('data-i18n-skip', '');
             lbl.textContent = item.label;
             btn.appendChild(lbl);
 
@@ -394,7 +404,15 @@ export function openCliReceptionModal({
 
       row.append(engSel, modelInp, provInp, applyBtn);
       manual.append(sum, row);
-      arrangeModels(bodyEl, {search:Boolean(q)});
+      arrangeModels(bodyEl, {
+        search: Boolean(q),
+        onEdit(model, editor, apply) {
+          apply.classList.add('cli-rec-btn', 'is-primary');
+          apply.textContent = '应用模型';
+          apply.setAttribute('aria-label', '应用模型 ' + model.getAttribute('aria-label'));
+          editor.scrollIntoView({block:'nearest'});
+        },
+      });
       bodyEl.appendChild(manual);
     }
 
@@ -422,29 +440,30 @@ export function openCliReceptionModal({
   const loadHarnesses = async (refresh = false) => {
     const t = ++ticket;
     refreshBtn.disabled = true;
+    bodyEl.inert = true;
     statusEl.textContent = refresh ? '正在重新探测本机 CLI 与可用模型…' : '正在读取本机 CLI 可用模型…';
     try {
       harnesses = await fetchCliHarnesses(api, { refresh });
       if (t !== ticket || !dialog.open) return;
       renderList();
       const readyCount = harnesses.filter((h) => h.installed).length;
-      const modelTotal = harnesses
-        .filter((h) => h.installed)
-        .reduce((acc, h) => acc + (h.nativeModelGroups || []).reduce((s, g) => s + (g.models?.length || 0), 0), 0);
       statusEl.textContent = readyCount
-        ? `已检测到 ${readyCount} 个可用本机 CLI，共发现 ${modelTotal} 个目录模型（点击任意模型即可生效）。`
+        ? `已安装 ${readyCount} 款 CLI`
         : '尚未检测到已安装的本机 CLI。';
     } catch (err) {
       if (t === ticket) statusEl.textContent = err?.message || '读取本机 CLI 模型列表失败';
     } finally {
-      if (t === ticket) refreshBtn.disabled = false;
+      if (t === ticket) {
+        refreshBtn.disabled = false;
+        bodyEl.inert = false;
+      }
     }
   };
 
   updateCurrentPill();
-  if (harnesses.length) renderList();
-
-  searchInp.addEventListener('input', renderList);
+  searchInp.addEventListener('input', () => {
+    if (harnesses.length || !refreshBtn.disabled) renderList();
+  });
   refreshBtn.addEventListener('click', () => void loadHarnesses(true));
   closeBtn.addEventListener('click', () => dialog.close());
   useApiBtn.addEventListener('click', async () => {
@@ -473,6 +492,7 @@ export function openCliReceptionModal({
   });
 
   dialog.showModal();
+  searchInp.focus({preventScroll:true});
   void loadHarnesses(false);
   return dialog;
 }

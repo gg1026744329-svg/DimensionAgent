@@ -168,6 +168,7 @@ async function main() {
   const isolatedEnv = {
     ...process.env,
     USERPROFILE: fakeHome,
+    CODEX_HOME: path.join(fakeHome, '.codex'),
     HOME: fakeHome,
     LOCALAPPDATA: path.join(fakeHome, 'AppData', 'Local'),
     APPDATA: path.join(fakeHome, 'AppData', 'Roaming'),

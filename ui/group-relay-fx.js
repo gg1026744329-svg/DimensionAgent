@@ -11,7 +11,8 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const reducedMotion = () =>
   typeof window !== 'undefined' &&
-  window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  (['off', 'lite'].includes(document.documentElement.dataset.motion) ||
+    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 
 export function ensureRelaySvg(stageEl) {
   if (!stageEl) return null;
@@ -46,6 +47,7 @@ export function shootRelayArc(stageEl, fromEl, toEl, {
 
   setTimeout(() => {
     if (!stageEl.isConnected || !fromEl.isConnected || !toEl.isConnected) return;
+    if (reducedMotion()) { onLand?.(); return; }
     const svg = ensureRelaySvg(stageEl);
     if (!svg || svg.childElementCount > 24) return;
 

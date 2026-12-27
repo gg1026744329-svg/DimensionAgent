@@ -394,11 +394,18 @@ std::string request_body(const ModelConfig& config,
             parts.emplace_back(Json::Object{{"type", responses ? "input_text" : "text"}, {"text", message.content}});
             for (const auto& image : message.images) {
                 auto url = "data:image/png;base64," + image.base64_data;
-                if (responses)
-                    parts.emplace_back(Json::Object{{"type", "input_image"}, {"image_url", std::move(url)}});
-                else
-                    parts.emplace_back(Json::Object{{"type", "image_url"},
-                        {"image_url", Json::Object{{"url", std::move(url)}}}});
+                const bool high=(config.model.starts_with("gpt-4o") || config.model.starts_with("gpt-4.1") ||
+                    config.model.starts_with("gpt-5") || config.model.starts_with("gpt-6")) &&
+                    (std::max(image.width,image.height)>1024 || !image.local_call_id.empty());
+                if (responses) {
+                    Json::Object part{{"type","input_image"},{"image_url",std::move(url)}};
+                    if(high)part["detail"]="high";
+                    parts.emplace_back(std::move(part));
+                } else {
+                    Json::Object source{{"url",std::move(url)}};
+                    if(high)source["detail"]="high";
+                    parts.emplace_back(Json::Object{{"type","image_url"},{"image_url",std::move(source)}});
+                }
             }
             content = Json(std::move(parts));
         }
@@ -835,6 +842,8 @@ private:
     ModelPayloadLimits limits_;
     ModelReply reply_;
     std::map<int, ToolCall> calls_;
+    std::map<int, std::string> response_items_;
+    bool inferred_chat_index_ = false;
     std::size_t emitted_ = 0;
     bool done_ = false;
     bool terminal_ = false;
@@ -860,15 +869,18 @@ private:
         target += fragment;
     }
 
-    void tool_snapshot(std::string& target, const std::string& snapshot, bool require_prefix) {
-        if (require_prefix && !snapshot.starts_with(target)) fail("Inconsistent model tool argument snapshot");
+    [[noreturn]] static void invalid_batch(const char* reason) {
+        throw ModelError(ModelFailure::InvalidToolCall, reason);
+    }
+
+    void tool_snapshot(std::string& target, const std::string& snapshot, bool arguments) {
+        if (arguments ? !snapshot.starts_with(target) : (!target.empty() && snapshot != target))
+            invalid_batch("Inconsistent Responses tool snapshot; resend the complete batch");
         // Responses repeats complete tool snapshots. Only newly retained bytes
         // count, so normal delta/done/completed sequences are not charged twice.
-        if (snapshot.size() > target.size())
-            charge(emitted_, snapshot.size() - target.size(), limits_.output_bytes, output_error);
-        else emitted_ -= target.size() - snapshot.size();
+        charge(emitted_, snapshot.size() - target.size(), limits_.output_bytes, output_error);
         active();
-        target = snapshot;
+        if (snapshot.size() != target.size()) target = snapshot;
     }
 
 #include "deepseek_stream.inc"
@@ -897,9 +909,33 @@ private:
             if (!output->is_null()) reply_.output_tokens = nonnegative_integer(*output);
     }
 
+    int chat_tool_index(const Json& item, std::size_t count) {
+        // Some single-call gateways omit the index on every delta. Never
+        // guess a destination once there is any evidence of parallel calls.
+        const auto* field = item.find("index");
+        if (!field || field->is_null()) {
+            if (count != 1 || calls_.size() > 1)
+                invalid_batch("Missing index in parallel tool calls");
+            inferred_chat_index_ = true;
+            return calls_.empty() ? 0 : calls_.begin()->first;
+        }
+        const auto index = optional_token_count(field);
+        if (!index || *index >= static_cast<int>(tool_limit))
+            invalid_batch("Invalid tool index");
+        if (inferred_chat_index_ && (count != 1 || !calls_.contains(*index)))
+            invalid_batch("Ambiguous tool index after an unindexed delta");
+        return *index;
+    }
+
     void read_chat(const Json& value, bool streaming) {
         usage(value, false);
         const auto* choices = value.find("choices");
+        // A standalone usage trailer may omit choices. It cannot complete
+        // the reply itself or turn an empty stream into a successful turn.
+        if (!choices && streaming && terminal_ && seen_) {
+            const auto* footer = value.find("usage");
+            if (footer && footer->is_object()) return;
+        }
         if (!choices || !choices->is_array()) fail("Model response is missing choices");
         for (const auto& choice : choices->as_array()) {
             if (index_member(choice, "index", false) != 0) continue;
@@ -930,15 +966,25 @@ private:
                         throw ModelError(ModelFailure::InvalidToolCall, "Invalid tool call list; send one call at a time");
                     int position = 0;
                     for (const auto& item : calls->as_array()) {
-                        const int index = streaming ? index_member(item, "index") : position;
+                        if (!item.is_object()) invalid_batch("Invalid tool delta");
+                        const int index = streaming ? chat_tool_index(item, calls->as_array().size()) : position;
                         ++position;
                         auto& call = calls_[index];
-                        append_tool(call.id, string_member(item, "id"));
+                        const auto& id = string_member(item, "id");
+                        const bool repeated = streaming && !id.empty() && id == call.id;
+                        if (inferred_chat_index_ && !id.empty() && !call.id.empty() && !repeated)
+                            invalid_batch("Conflicting IDs for an unindexed tool call");
+                        if (!repeated) append_tool(call.id, id);
                         const auto& type = string_member(item, "type");
                         if (!type.empty() && type != "function") fail("Unsupported model tool call type");
                         if (const auto* function = item.find("function")) {
                             if (!function->is_object()) fail("Invalid model tool call function");
-                            append_tool(call.name, string_member(*function, "name"));
+                            const auto& name = string_member(*function, "name");
+                            // Gateways may copy the identity into each chunk.
+                            // Argument bytes are deltas even when identical.
+                            if (repeated && !name.empty() && !call.name.empty()) {
+                                if (name != call.name) invalid_batch("Conflicting names for the same tool call ID");
+                            } else append_tool(call.name, name);
                             append_tool(call.arguments, string_member(*function, "arguments"));
                         }
                     }
@@ -948,11 +994,25 @@ private:
         }
     }
 
-    void complete_tool(int index, const Json& item) {
-        auto& call = calls_[index];
+    ToolCall& response_tool(int index, const std::string& item_id) {
+        if (!item_id.empty()) {
+            auto& known = response_items_[index];
+            if (known.empty()) {
+                for (const auto& [other, id] : response_items_)
+                    if (other != index && id == item_id) invalid_batch("Duplicate Responses tool item ID");
+            }
+            tool_snapshot(known, item_id, false);
+        }
+        return calls_[index];
+    }
+
+    void complete_tool(int index, const Json& item, bool final = false) {
+        auto& call = response_tool(index, string_member(item, "id"));
         const auto& id = string_member(item, "call_id");
         const auto& name = string_member(item, "name");
         const auto& args = string_member(item, "arguments");
+        if (final && (id.empty() || name.empty() || args.empty()))
+            invalid_batch("Incomplete Responses tool in completed output");
         if (!id.empty()) tool_snapshot(call.id, id, false);
         if (!name.empty()) tool_snapshot(call.name, name, false);
         if (!args.empty()) tool_snapshot(call.arguments, args, true);
@@ -969,13 +1029,20 @@ private:
         usage(value, true);
         const auto* output = value.find("output");
         if (!output || !output->is_array()) fail("Responses result is missing output");
+        // Intermediate items are provisional. Only the completed output
+        // may authorize returning a call, at the same index and identity.
+        for (const auto& [i, call] : calls_) {
+            if (static_cast<std::size_t>(i) >= output->as_array().size() ||
+                string_member(output->as_array()[i], "type") != "function_call")
+                invalid_batch("Tool call missing from completed Responses output");
+        }
         std::string full_text;
         std::string summary;
         int index = 0;
         for (const auto& item : output->as_array()) {
             if (index >= static_cast<int>(tool_limit)) fail("Too many model output items");
             const auto& type = string_member(item, "type");
-            if (type == "function_call") complete_tool(index, item);
+            if (type == "function_call") complete_tool(index, item, true);
             else if (type == "reasoning") {
                 if (const auto* parts = item.find("summary"); parts && !parts->is_null()) {
                     if (!parts->is_array()) fail("Invalid Responses reasoning summary");
@@ -1031,11 +1098,11 @@ private:
                 seen_ = true;
             }
         } else if (type == "response.function_call_arguments.delta") {
-            auto& call = calls_[index_member(value, "output_index")];
+            auto& call = response_tool(index_member(value, "output_index"), string_member(value, "item_id"));
             append_tool(call.arguments, string_member(value, "delta"));
             seen_ = true;
         } else if (type == "response.function_call_arguments.done") {
-            auto& call = calls_[index_member(value, "output_index")];
+            auto& call = response_tool(index_member(value, "output_index"), string_member(value, "item_id"));
             const auto& args = string_member(value, "arguments");
             tool_snapshot(call.arguments, args, true);
         } else if (type == "response.completed") {
@@ -1145,7 +1212,10 @@ ModelReply call_model(const ModelConfig& config, const std::vector<ModelMessage>
     if (config.idle_timeout_ms < 0 || config.connect_timeout_ms < 0 || config.first_response_timeout_ms < 0)
         fail("Invalid model phase timeout");
     validate_payload_limits(config.payload_limits);
-    const auto deadline = Clock::now() + std::chrono::milliseconds(config.timeout_ms);
+    // Long-running Work streams can outlive the ordinary request budget.
+    // Individual I/O waits below are still finite and observe the stop token.
+    const auto deadline = config.progress_timeouts_only ? Clock::time_point::max()
+        : Clock::now() + std::chrono::milliseconds(config.timeout_ms);
     const int idle_ms = config.idle_timeout_ms ? config.idle_timeout_ms : config.timeout_ms;
     const int connect_ms = config.connect_timeout_ms ? config.connect_timeout_ms : config.timeout_ms;
     const auto io_deadline = [&] {
@@ -1273,7 +1343,8 @@ ModelReply call_model(const ModelConfig& config, const std::vector<ModelMessage>
         if (config.first_response_timeout_ms) {
             // WinHTTP separately defaults the complete response-header wait to 90 s.
             set_option(request.get(), WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
-                       static_cast<DWORD>((std::min)(config.timeout_ms, config.first_response_timeout_ms)));
+                       static_cast<DWORD>(config.progress_timeouts_only ? config.first_response_timeout_ms :
+                           (std::min)(config.timeout_ms, config.first_response_timeout_ms)));
         }
         set_option(request.get(), WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER);
         set_option(request.get(), WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION);

@@ -1,3 +1,100 @@
+// The bridge rejects a version-pinned project ID when its guide changes.
+// This is a definitive invalidation, unlike a bad offset or a missing resource.
+// Only a result from the selected tool and exact ID can stop the run.
+static void check_selected_version(const std::set<std::string>& picks, const ToolCall& call, ToolExecution& result) {
+    if (picks.empty() || call.name!="read_harness_skill" || !result.error || !result.pause_reason.empty() ||
+        !(result.result.starts_with("项目或技能版本已变化。") ||
+          result.result.starts_with("Project skill changed.") || result.result.starts_with("Project skill directory changed."))) return;
+    try {
+        const auto id=string_field(Json::parse(call.arguments),"skillId");
+        if (!id.starts_with("project:") || !picks.contains(id)) return;
+        result.metadata=Json::Object{{"selectedVersionChanged",true},{"no_side_effects",true}};
+        result.pause_reason="选定的项目技能已变更或不再可用。已暂停操作，请核对项目并重新选择技能。";
+    } catch (const std::runtime_error&) {}
+}
+
+// Only the picker prefix on the current authored input binds a skill.
+// Inspect durable tool pairs, never assistant prose or references in user
+// files. A batch cannot use its own reads as evidence for its own actions.
+static Json next_selected_guide(const std::vector<ModelMessage>& source,
+                                const std::set<std::string>& picks, std::size_t controls) {
+    if (picks.empty()) return {};
+    auto first=source.end();
+    while (first!=source.begin()) {
+        if ((--first)->role!="user") continue;
+        if (!controls) { ++first; break; }
+        --controls;
+    }
+    struct Guide {
+        std::string hash;
+        std::size_t total=0;
+        std::map<std::size_t,std::size_t> intervals;
+    };
+    std::map<std::string,Guide> guides;
+    std::map<std::string,std::string> pending;
+    for (auto it=first;it!=source.end();++it) {
+        if (it->role=="assistant") {
+            pending.clear();
+            for (const auto& call:it->tool_calls) {
+                if (call.name!="read_harness_skill") continue;
+                try {
+                    const auto args=Json::parse(call.arguments);
+                    const auto id=string_field(args,"skillId");
+                    if (picks.contains(id))
+                        pending.emplace(call.id,id);
+                } catch (const std::runtime_error&) {}
+            }
+        } else if (it->role=="tool") {
+            auto request=pending.extract(it->tool_call_id);
+            if (request.empty()) continue;
+            try {
+                const auto receipt=Json::parse(it->content);
+                if (bool_field(receipt,"error",true)) {
+                    if (const auto* info=receipt.find("metadata");info && bool_field(*info,"selectedVersionChanged"))
+                        guides.erase(request.mapped());
+                    continue;
+                }
+                const auto data=Json::parse(string_field(receipt,"result"));
+                if (!bool_field(data,"ok")) continue;
+                for (const auto& row:array_field(data,"skills")) {
+                    if (string_field(row,"skillId")!=request.mapped() ||
+                        string_field(row,"resource")!="SKILL.md") continue;
+                    const auto hash=string_field(row,"sha256");
+                    const auto* next=row.find("nextOffset");
+                    if (hash.size()!=64 || !next || (!next->is_null() && !next->is_number()) ||
+                        !row.find("offset") || !row.find("totalChars") || !row.find("content") ||
+                        !row.find("content")->is_string()) continue;
+                    const auto total=number_field(row,"totalChars"),start=number_field(row,"offset");
+                    const auto end=next->is_null()?total:number_field(row,"nextOffset");
+                    if (total>524288 || start>end || end>total) continue;
+                    auto& guide=guides[request.mapped()];
+                    if (guide.hash!=hash || guide.total!=total) guide=Guide{hash,static_cast<std::size_t>(total),{}};
+                    auto& covered=guide.intervals[static_cast<std::size_t>(start)];
+                    covered=std::max(covered,static_cast<std::size_t>(end));
+                }
+            } catch (const std::runtime_error&) {} // Older text-only receipts are not proof.
+        }
+    }
+    for (const auto& id:picks) {
+        Json::Object args{{"skillId",id},{"resource","SKILL.md"}};
+        auto found=guides.find(id);
+        if (found==guides.end()) return args;
+        const auto& guide=found->second;
+        std::size_t through=0;
+        for (const auto& [start,end]:guide.intervals) {
+            if (start>through) break;
+            through=std::max(through,end);
+        }
+        if (through>=guide.total) continue;
+        if (through) {
+            args["offset"]=static_cast<double>(through);
+            args["sha256"]=guide.hash;
+        }
+        return args;
+    }
+    return {};
+}
+
 // Project a short reminder alongside the verification result when the user
 // selected a skill. Never promote skill content to a user/system instruction,
 // read more files, fabricate a result, or change the stored receipt.

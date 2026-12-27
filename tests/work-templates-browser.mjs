@@ -17,7 +17,9 @@ try {
   app = await startNative({ label: 'native-browser', executable, ui, data, output, processes, traces });
   await app.api('/api/dimension/bots', { id: 'template-ui-bot', name: '模板界面助手', persona: '合成', mode: 'work' });
   browser = await startBrowser({ output, processes }, app.origin, options.get('chrome'));
-  await until(() => browser.evaluate('!!document.querySelector("#sharedTaskTemplatesBtn") && !!document.querySelector(".task-template-dialog")'), 'public template entry ready');
+  // Templates are lazy. Use the visible entry in the extension hub.
+  await browser.click('#openPublicWorkbenchBtn');
+  await until(() => browser.evaluate('document.querySelector("#publicWorkbenchDialog")?.open && document.querySelector("#sharedTaskTemplatesBtn").getClientRects().length'), 'public template entry ready');
   await browser.click('#sharedTaskTemplatesBtn');
   await until(() => browser.evaluate('document.querySelector(".task-template-dialog")?.open === true'), 'template dialog');
   assert.equal((await app.api('/api/dimension/work/sessions?botId=template-ui-bot&groupId=&limit=50')).runs.length, 0);
@@ -31,6 +33,11 @@ try {
   pass('Public entry saves a template through the real API without creating Work');
 
   await browser.click('.task-template-use-open');
+  await browser.evaluate(`(() => {
+    const target = document.querySelector('.task-template-use [name=botId]');
+    target.value = 'template-ui-bot';
+    target.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
   await until(() => browser.evaluate('!document.querySelector(".task-template-use").hidden && document.querySelector(".task-template-target").textContent.includes("模板界面助手")'), 'manual target confirmation');
   assert.equal(await browser.evaluate('document.querySelector(".task-template-target").textContent.includes("Bot 私聊")'), true);
   assert.equal(browser.requests.some(row => row.pathname.endsWith('/use')), false);

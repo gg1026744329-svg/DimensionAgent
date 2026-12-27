@@ -155,6 +155,9 @@ struct WebPageSession {
     bool loading = false;
     bool manual_control = false;
     bool preview_portrait = false;
+    // Disposable local checks accept only the host's own initial navigation.
+    std::string check_entry;
+    bool check_blocked = false;
     std::shared_ptr<std::promise<std::pair<bool, std::string>>> nav_promise;
 };
 #endif
@@ -262,9 +265,25 @@ struct NativeBrowserEngine::Impl {
         }
     }
 
+    // WebView2 bounds are device pixels while the DOM and CDP input use CSS
+    // pixels. An off-screen controller has a fixed viewport even on a scaled
+    // display. The visible client pane keeps the user's per-monitor scaling.
+    static void size_for_automation(WebPageSession& page, bool offscreen) {
+        ComPtr<ICoreWebView2Controller3> scaled;
+        if (FAILED(page.controller.As(&scaled)) || !scaled) return;
+        if (!offscreen) {
+            scaled->put_ShouldDetectMonitorScaleChanges(TRUE);
+            return;
+        }
+        if (FAILED(scaled->put_ShouldDetectMonitorScaleChanges(FALSE))) return;
+        if (FAILED(scaled->put_RasterizationScale(1.0)))
+            scaled->put_ShouldDetectMonitorScaleChanges(TRUE);
+    }
+
     bool detach_pane() {
         auto it = sessions.find(pane_session_id);
         if (it != sessions.end() && FAILED(it->second->controller->put_ParentWindow(host_hwnd))) return false;
+        if (it != sessions.end()) size_for_automation(*it->second, true);
         pane_session_id.clear();
         KillTimer(host_hwnd, kPaneLayoutTimer);
         activate_session_on_sta(active_session_id);
@@ -280,6 +299,7 @@ struct NativeBrowserEngine::Impl {
                                         0, 0, 0, 0, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
         }
         if (!pane_hwnd || !detach_pane() || FAILED(session.controller->put_ParentWindow(pane_hwnd))) return false;
+        size_for_automation(session, false);
         pane_session_id = session.id;
         pane_screen_bounds = RECT{};
         sync_pane_layout();
@@ -576,6 +596,7 @@ struct NativeBrowserEngine::Impl {
                         settings->put_AreHostObjectsAllowed(FALSE);
                         settings->put_AreDefaultScriptDialogsEnabled(FALSE);
                     }
+                    size_for_automation(s, true);
                     RECT bounds{0, 0, kViewportWidth, kViewportHeight};
                     s.controller->put_Bounds(bounds);
                     s.controller->put_IsVisible(TRUE);
@@ -617,6 +638,16 @@ struct NativeBrowserEngine::Impl {
                                 const std::wstring u = uri ? uri : L"";
                                 CoTaskMemFree(uri);
                                 const std::string utf8_u = wide_to_utf8(u);
+                                if (session_id.starts_with("preview-check-")) {
+                                    const auto it=sessions.find(session_id);
+                                    if(it==sessions.end() || !it->second) return args->put_Cancel(TRUE);
+                                    auto& page=*it->second;
+                                    if (page.check_entry.empty() || page.check_entry!=utf8_u) {
+                                        page.check_blocked=true;
+                                        return args->put_Cancel(TRUE);
+                                    }
+                                    page.check_entry.clear();
+                                }
                                 const auto blocked_port = blocked_backend_port.load(std::memory_order_acquire);
                                 if (u != L"about:blank" && !NativeBrowserEngine::is_safe_url(utf8_u, blocked_port)) {
                                     args->put_Cancel(TRUE);
@@ -672,8 +703,12 @@ struct NativeBrowserEngine::Impl {
 
                     s.webview->add_NewWindowRequested(
                         Callback<ICoreWebView2NewWindowRequestedEventHandler>(
-                            [this](ICoreWebView2* wv, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
+                            [this,session_id](ICoreWebView2* wv, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
                                 args->put_Handled(TRUE);
+                                if(session_id.starts_with("preview-check-")){
+                                    if(auto it=sessions.find(session_id);it!=sessions.end()&&it->second)it->second->check_blocked=true;
+                                    return S_OK;
+                                }
                                 if (options.consultation) return S_OK;
                                 LPWSTR uri = nullptr;
                                 args->get_Uri(&uri);
@@ -686,7 +721,7 @@ struct NativeBrowserEngine::Impl {
                                 return S_OK;
                             }).Get(), &tok);
 
-                    if (options.consultation) {
+                    if (options.consultation || session_id.starts_with("preview-check-")) {
                         ComPtr<ICoreWebView2_4> downloads;
                         if (SUCCEEDED(s.webview.As(&downloads)))
                             downloads->add_DownloadStarting(Callback<ICoreWebView2DownloadStartingEventHandler>(
@@ -848,6 +883,10 @@ Json NativeBrowserEngine::navigate(const std::string& session_id, const std::str
                 }
                 sess->nav_promise = prom;
                 sess->loading = true;
+                if (sess->id.starts_with("preview-check-")) {
+                    sess->check_entry=url;
+                    sess->check_blocked=false;
+                }
                 const std::wstring wurl = utf8_to_wide(url);
                 const HRESULT hr = sess->webview->Navigate(wurl.c_str());
                 if (FAILED(hr)) {
@@ -909,7 +948,7 @@ Json NativeBrowserEngine::click(const std::string& session_id, const std::string
                         prom->set_value(O{{"ok", false}, {"error", err}});
                         return;
                     }
-                    if (sess->manual_control) {
+                    if (sess->manual_control || sess->check_blocked) {
                         prom->set_value(O{{"ok", false}, {"error", kManualControl}});
                         return;
                     }
@@ -1016,6 +1055,10 @@ Json NativeBrowserEngine::eval_script(const std::string& session_id, const std::
             impl_->ensure_session_on_sta(sid, [script, prom, read_only](WebPageSession* sess, std::string err) {
                 if (!sess || !sess->webview) {
                     prom->set_value(O{{"ok", false}, {"error", err.empty() ? "浏览器会话未就绪" : err}});
+                    return;
+                }
+                if (sess->check_blocked) {
+                    prom->set_value(O{{"ok",false},{"error","隔离交互检查中页面尝试跳转"}});
                     return;
                 }
                 if (sess->manual_control && !read_only) {

@@ -81,7 +81,9 @@ async function privateChat(tag) {
   socket.send(JSON.stringify({ type: 'msg', botId: alpha, text, requestId: `request-${tag}` }));
   await until(() => frames.slice(begin).some(frame => !frame.history && frame.role === 'assistant' && frame.text === `Chat reply ${tag} 🙂`), tag);
 }
+const groupRequests = new Map();
 async function groupSay(tag, extra = '', mode = 'discuss') {
+  const first = fixture.records.length;
   const result = await fetch(app.base + `/api/dimension/groups/${groupId}/say`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ text: `APPTEST:${tag}${extra}`, mode, ...(mode === 'work' ? { workBotId: alpha } : {}) }),
@@ -90,11 +92,13 @@ async function groupSay(tag, extra = '', mode = 'discuss') {
   const text = await result.text();
   assert.equal(result.status, 200, text);
   const events = text.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+  groupRequests.set(tag, fixture.records.slice(first));
   return { events, runId: events[0]?.runId };
 }
 function modelMemory(tag, botName) {
-  return fixture.records.filter(record => record.tag === tag).filter(record =>
-    record.body.messages.some(message => message.role === 'system' && message.content.includes(`你是 ${botName}。`)));
+  return groupRequests.get(tag).filter(record => record.body.messages.some(message =>
+    message.role === 'user' && message.content.includes('APPTEST:' + tag))).filter(record =>
+    record.body.messages.some(message => message.role === 'system' && message.content.includes(`你是 ${botName}，在好友群里闲聊`)));
 }
 
 let groupId;
@@ -134,12 +138,14 @@ try {
   const duplicate = repeated.impressions.find(row => row.id === candidate.id);
   assert.equal(repeated.impressions.length, 1); assert.equal(duplicate.revision, candidate.revision);
 
-  await groupSay('impression_candidate_recall', '\n接口排错 复现');
+  await groupSay('impression_candidate_recall', '\n@impression-alpha 接口排错 复现');
+  assert(modelMemory('impression_candidate_recall','Impression Alpha').length);
   for (const record of modelMemory('impression_candidate_recall', 'Impression Alpha'))
     assert(!JSON.stringify(record.body).includes('Bot→Bot主观协作印象'));
   await api('/api/dimension/memory', { action: 'review', botId: alpha, groupId,
     candidateId: candidate.id, revision: candidate.revision, reviewAction: 'confirm' });
-  await groupSay('impression_confirmed_recall', '\n接口排错 复现');
+  // Ordinary free chat may legitimately leave one participant silent.
+  await groupSay('impression_confirmed_recall', '\n@impression-alpha @impression-beta 接口排错 复现，大家每人说一句。');
   const alphaRecall = modelMemory('impression_confirmed_recall', 'Impression Alpha');
   const betaRecall = modelMemory('impression_confirmed_recall', 'Impression Beta');
   assert(alphaRecall.length && betaRecall.length);

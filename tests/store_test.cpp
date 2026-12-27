@@ -59,6 +59,69 @@ std::size_t unicode_count(std::string_view text) {
     return result;
 }
 
+void safe_reply_replacement(const std::filesystem::path& root) {
+    const auto file = root / "reply-replace.sqlite";
+    const std::string bot = "lark";
+    Store store(file);
+    (void)store.create_bot("小云", "", bot);
+    (void)store.create_bot("小月", "", "moon");
+    (void)store.set_roster(bot, Mode::Chat, true);
+    const auto anchor = store.append_message(bot, Mode::Chat, "user", "第一句");
+    const auto user = store.append_message_once(bot, Mode::Chat, "user", "第二句", "", "user:question", anchor.id);
+    const auto reply = store.append_message_once(bot, Mode::Chat, "bot", "旧回复", "", "reply:original");
+    auto save = [&](std::string run, Id source, bool saved) {
+        store.upsert_chat_delivery_receipt({bot + ":" + run, bot, run, std::to_string(source), run, saved, "{}", 1234});
+    };
+    check(!store.private_reply_input(bot, reply.id), "An imported or unbound reply cannot redirect regeneration");
+    save("original", user.id, false);
+    check(!store.private_reply_input(bot, reply.id), "Do not regenerate until delivery has settled");
+    save("original", anchor.id, true);
+    check(!store.private_reply_input(bot, reply.id), "Wrong delivery binding is rejected");
+    save("original", user.id, true);
+    check(!store.private_reply_input("moon", reply.id), "Cannot substitute another character");
+    const auto input = store.private_reply_input(bot, reply.id);
+    check(input && input->id == user.id && input->context && input->context->sources.front().message_id == anchor.id,
+          "Exact user turn and original quote survive");
+    expect_error(StoreErrorCode::Conflict, [&] {
+        (void)store.replace_private_reply_once(bot, anchor.id, reply.id, "错位", "reply:attempt");
+    }, "No adjacent fallback");
+    expect_error(StoreErrorCode::InvalidArgument, [&] {
+        (void)store.replace_private_reply_once(bot, user.id, reply.id, "", "reply:attempt");
+    }, "Blank output protects earlier message");
+    check(store.find_message(reply.id)->text == "旧回复", "No lost answer after rejected replacement");
+    const auto fresh = store.replace_private_reply_once(bot, user.id, reply.id, "新回复", "reply:retry");
+    check(fresh.id > reply.id && !store.find_message(reply.id) && store.find_message(user.id)->text == user.text,
+          "Replace only the old answer");
+    check(!store.delete_chat_message(bot, "", reply.id), "Original reply is tombstoned");
+    check(store.replace_private_reply_once(bot, user.id, reply.id, "新回复", "reply:retry").id == fresh.id,
+          "Replay after commit returns the saved answer");
+    expect_error(StoreErrorCode::Conflict, [&] {
+        (void)store.append_message_once(bot, Mode::Chat, "bot", "旧回复", "", "reply:original");
+    }, "The old run cannot bring its message back");
+    expect_error(StoreErrorCode::Conflict, [&] {
+        (void)store.replace_private_reply_once(bot, user.id, reply.id, "又一条", "reply:parallel");
+    }, "A stale retry cannot replace the new answer");
+    save("retry", user.id, true);
+    const auto revised = store.private_reply_input(bot, fresh.id);
+    check(revised && revised->id == user.id, "A rerolled reply remains eligible for another try");
+    {
+        Store other(file);
+        const auto note = other.append_message(bot, Mode::Chat, "user", "请先不回");
+        check(!store.private_reply_input(bot, fresh.id), "Never replay an unanswered message");
+        expect_error(StoreErrorCode::Conflict, [&] {
+            (void)store.replace_private_reply_once(bot, user.id, fresh.id, "迟来的", "reply:late");
+        }, "Delivery rechecks the conversation inside its transaction");
+        check(other.delete_chat_message(bot, "", note.id), "Clean up the test note");
+        check(other.delete_chat_message(bot, "", user.id), "User can withdraw the original input");
+    }
+    check(!store.private_reply_input(bot, fresh.id), "An earlier user turn cannot take over a deleted one");
+    expect_error(StoreErrorCode::Conflict, [&] {
+        (void)store.replace_private_reply_once(bot, user.id, fresh.id, "错位", "reply:deleted");
+    }, "Withdrawn user input cannot be regenerated");
+    check(store.messages(bot, Mode::Chat).size() == 2 && store.find_message(fresh.id)->text == "新回复",
+          "No phantom answer after intervening writes");
+}
+
 void persistence_and_rosters(const std::filesystem::path& root) {
     const auto path = root / L"持久角色.sqlite";
     Id memory_id{};
@@ -529,6 +592,7 @@ int wmain(int argc, wchar_t* argv[]) {
         unicode_and_budget(root);
         concurrent_revision(root);
         idempotent_messages(root);
+        safe_reply_replacement(root);
         concurrent_message_receipts(root);
         schema_one_receipt_migration(root);
         history_sample(root);

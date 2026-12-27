@@ -93,10 +93,10 @@ function renderJumpButton(el, st, { pulse = false } = {}) {
 function unlockByUser(el, st) {
   cancelFollowRaf(st);
   st.programmaticUntil = 0;
-  if (!st.pinned) return;
+  // A render between the wheel and scroll events can already have unpinned
+  // the view. An in-place text update may never change the number of nodes.
   st.pinned = false;
-  // 若用户离开底部时恰好正在流式输出，立刻亮出提示胶囊，不产生一拍延迟
-  if (el.querySelector('.is-streaming')) {
+  if (!st.hasNewContent && !st.unreadCount && el.querySelector('.is-streaming')) {
     st.hasNewContent = true;
     renderJumpButton(el, st, { pulse: false });
   }
@@ -130,6 +130,10 @@ function observeReadingPosition(el, st) {
     remember();
     return { anchor, top: el.scrollTop };
   };
+  // When lines rewrap, Chromium can clamp scrollTop to the *new* bottom
+  // and post a scroll event before reporting the resize. This is not a
+  // request to resume following output. Let ResizeObserver restore first.
+  st.reflowPending = () => (st.pinned || !!anchor) && (el.clientWidth !== width || el.clientHeight !== height);
   st.onReadingScroll = () => {
     if (el.clientWidth !== width || el.clientHeight !== height) return;
     if (restoredTop !== null && Math.abs(restoredTop - el.scrollTop) < 1) return;
@@ -181,6 +185,7 @@ function ensureBound(el, jumpBtn = null) {
     const now = performance.now();
     const atEnd = atTranscriptEnd(el);
     if (atEnd) {
+      if (!st.pinned && st.reflowPending?.()) return;
       st.clearReadingPosition?.();
       st.pinned = true;
       if (st.unreadCount || st.hasNewContent) {
@@ -190,7 +195,7 @@ function ensureBound(el, jumpBtn = null) {
       }
       return;
     }
-    if (now >= st.programmaticUntil) {
+    if (now >= st.programmaticUntil && !st.reflowPending?.()) {
       unlockByUser(el, st);
       st.onReadingScroll?.();
     }
@@ -289,6 +294,12 @@ export function resetTranscriptFollow(el) {
   st.hasNewContent = false;
   st.programmaticUntil = 0;
   renderJumpButton(el, st);
+}
+
+// Loading older messages is a reading action. Stop a queued initial scroll
+// before waiting for history, including activation by keyboard.
+export function pauseTranscriptFollow(el) {
+  if (el) unlockByUser(el, ensureBound(el));
 }
 
 export function pinTranscriptToBottom(el, { smooth = false } = {}) {

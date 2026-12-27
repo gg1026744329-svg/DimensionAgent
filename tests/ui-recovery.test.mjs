@@ -141,6 +141,39 @@ test('Hermes reports actionable access errors without mistaking project failures
   }
 });
 
+test('native Work only offers model recovery for host diagnostic lines',async()=>{
+  const {classifyWorkError,workReport}=await import('../ui/work-task-groups.js');
+  for (const [raw,pattern] of [
+    ['Model HTTP error 400',/请求/],['Model HTTP error 401',/密钥/],['Model HTTP error 402',/账单/],
+    ['Model HTTP error 403',/权限/],['Model HTTP error 404',/模型/],['Model HTTP error 413',/过大/],
+    ['Model HTTP error 422',/请求/],['Model HTTP error 429',/频率/],['Model HTTP error 502',/暂时/],
+    ['Model HTTP error 522',/暂时/],['Model request timed out',/超时/],
+    ['Model network error (WinHTTP 12152)',/连接/],
+    ['Model network error (WinHTTP 12030)；服务端可能已收到生成请求，已停止自动重发',/没有自动重发/],
+  ]) {
+    const info=classifyWorkError(raw);
+    assert.equal(info.detail,raw);
+    assert.equal(info.offerModelSwitch,raw.startsWith('Model HTTP'));
+    assert(info.resumable);
+    assert.match(info.message,pattern);
+    assert.match(info.continueText,/测试回执/);
+    assert.equal(workReport(raw,'failed'),info.message);
+    assert.equal(classifyWorkError(raw,'failed',true).resumable,false);
+    assert.equal(classifyWorkError(raw,'blocked').resumable,false);
+  }
+  for(const detail of ['build.sh Model HTTP error 401','Model HTTP error 503 in test.txt',
+    'Model HTTP error 400\nunexpected line','model failed 404','Model network error (WinHTTP NaN)']){
+    const failure=classifyWorkError(detail);
+    assert(!failure.offerModelSwitch && !failure.resumable);
+  }
+  const old=globalThis.DimI18n;
+  try {
+    globalThis.DimI18n={getLanguage:()=> 'en'};
+    assert.match(classifyWorkError('Model HTTP error 403').message,/permissions/);
+    assert.match(classifyWorkError('unresolved_acceptance_check: missing project checks [{"id":"unittest-2-of-5"}]').message,/unittest-2-of-5/);
+  } finally { if(old)globalThis.DimI18n=old; else delete globalThis.DimI18n; }
+});
+
 test('billing interruption keeps evidence and never suggests waiting out a rate limit',async()=>{
   const {classifyWorkError}=await import('../ui/work-task-groups.js');
   for(const detail of ['Billing or credits exhausted: HTTP 402: Insufficient Balance','HTTP 402: insufficient_balance','余额不足']){
@@ -406,4 +439,3 @@ test('partial upstream streams keep their diagnostic and require an explicit res
     }
   }
 });
-

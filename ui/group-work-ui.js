@@ -145,62 +145,78 @@ function cssEscape(value) {
   return String(value).replace(/"/g, '\\"');
 }
 
-export function createVirtualList(listEl, { rowHeight = 58, renderRow, bind } = {}) {
-  let rows = [];
-  let onScroll = null;
-  const paint = () => {
-    if (!listEl) return;
-    const height = rows.length * rowHeight;
-    const view = listEl.clientHeight || 400;
-    // Mode changes and search can shrink a long list below its previous scroll position.
-    const top = Math.min(listEl.scrollTop, Math.max(0, height - view));
-    if (listEl.scrollTop !== top) listEl.scrollTop = top;
-    const start = Math.max(0, Math.floor(top / rowHeight) - 4);
-    const end = Math.min(rows.length, Math.ceil((top + view) / rowHeight) + 4);
-    const parts = [`<div class="bot-list-spacer" style="height:${height}px;position:relative">`];
-    for (let i = start; i < end; i++) {
+// The groups, pins and private roster share one scrolling surface. Keep unchanged
+// rows attached across pointerdown/up, including updates from sidebar activity.
+export function createVirtualList(list, { rowHeight = 50, renderRow, bind }) {
+  const view = list.closest('.sidebar-roster') || list;
+  const spacer = document.createElement('div');
+  spacer.className = 'bot-list-spacer';
+  const live = new Map();
+  let rows = [], start = 0, end = 0;
+  const paint = (refresh = false) => {
+    if (spacer.parentNode !== list || list.hidden) return;
+    let lo = 0, hi = rows.length;
+    if (rows.length > 48) {
+      const offset = view === list ? view.scrollTop : view.getBoundingClientRect().top - list.getBoundingClientRect().top;
+      lo = Math.max(0, Math.floor(offset / rowHeight) - 6);
+      hi = Math.min(hi, Math.ceil((offset + view.clientHeight) / rowHeight) + 6);
+    }
+    if (!refresh && start === lo && end === hi) return;
+    start = lo;
+    end = hi;
+    for (const [index, cell] of live) {
+      if (index >= lo && index < hi) continue;
+      cell.el.remove();
+      live.delete(index);
+    }
+    let next = null;
+    for (let i = hi - 1; i >= lo; --i) {
+      let cell = live.get(i);
+      if (!cell) {
+        const el = document.createElement('div');
+        el.className = 'bot-list-virtual-row';
+        el.style.top = i * rowHeight + 'px';
+        el.style.height = rowHeight + 'px';
+        spacer.insertBefore(el, next);
+        cell = { el };
+        live.set(i, cell);
+      }
+      next = cell.el;
+      if (!refresh && cell.html !== undefined) continue;
       const html = renderRow(rows[i], i);
-      parts.push(`<div class="bot-list-virtual-row" style="position:absolute;left:0;right:0;top:${i * rowHeight}px;height:${rowHeight}px">${html}</div>`);
+      if (cell.html === html) continue;
+      cell.html = html;
+      cell.el.innerHTML = html;
+      bind(cell.el);
     }
-    parts.push('</div>');
-    listEl.innerHTML = parts.join('');
-    bind?.(listEl);
   };
-  const setRows = (next) => {
-    rows = Array.isArray(next) ? next : [];
-    paint();
+  const update = () => paint();
+  const resize = new ResizeObserver(update);
+  resize.observe(view);
+  if (view !== list) for (const child of view.children) resize.observe(child);
+  view.addEventListener('scroll', update, { passive: true });
+  return {
+    setRows(items) {
+      rows = items;
+      if (spacer.parentNode !== list) list.replaceChildren(spacer);
+      spacer.style.height = rows.length * rowHeight + 'px';
+      paint(true);
+    },
+    get ids() { return rows.flatMap(row => row.bot ? [row.bot.id] : []); },
+    reveal(id) {
+      const index = rows.findIndex(row => row.bot?.id === id);
+      if (index < 0) return;
+      if (!live.has(index)) {
+        view.scrollTop += list.getBoundingClientRect().top - view.getBoundingClientRect().top + index * rowHeight;
+        paint();
+      }
+      live.get(index)?.el.scrollIntoView({ block: 'nearest' });
+    },
+    destroy() {
+      view.removeEventListener('scroll', update);
+      resize.disconnect();
+    },
   };
-  let ro = null;
-  if (!listEl.dataset.virtualBound) {
-    listEl.dataset.virtualBound = '1';
-    onScroll = () => paint();
-    listEl.addEventListener('scroll', onScroll, { passive: true });
-    if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(paint);
-      ro.observe(listEl);
-    }
-  }
-  const destroy = () => {
-    if (onScroll) listEl?.removeEventListener('scroll', onScroll);
-    ro?.disconnect();
-    if (listEl) delete listEl.dataset.virtualBound;
-  };
-  return { setRows, paint, rowHeight, destroy };
-}
-
-export function orderBotsForList(bots, { pinnedIds, recentIds } = {}) {
-  const recent = new Set(recentIds || []);
-  const pinned = new Set(pinnedIds || []);
-  const head = [];
-  const rest = [];
-  for (const bot of bots || []) {
-    if (pinned.has(bot.id)) continue;
-    if (recent.has(bot.id)) head.push(bot);
-    else rest.push(bot);
-  }
-  const recentOrder = [...(recentIds || [])];
-  head.sort((a, b) => recentOrder.indexOf(a.id) - recentOrder.indexOf(b.id));
-  return [...head, ...rest];
 }
 
 export function bindWorkShellUi(opts) {

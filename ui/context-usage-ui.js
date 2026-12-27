@@ -4,7 +4,7 @@ export function bindContextUsage({ api, getScope, onSettings } = {}) {
   const button = document.getElementById('contextUsageBtn');
   const value = document.getElementById('contextUsageValue');
   const progress = document.getElementById('contextUsageProgress');
-  if (!button || !value || !progress) return { refresh: async () => {}, clear() {}, destroy() {} };
+  if (!button || !value || !progress) return { refresh: async () => {}, chatReply() {}, clear() {}, destroy() {} };
   if (typeof api !== 'function' || typeof getScope !== 'function')
     throw new TypeError('Context usage requires api and getScope callbacks');
   button.dataset.dimTipDetail = '1';
@@ -75,19 +75,25 @@ export function bindContextUsage({ api, getScope, onSettings } = {}) {
     button.dataset.compacting = String(data.compacting === true);
     button.removeAttribute('aria-busy');
     const estimated = data.estimated !== false;
+    const localEstimate=scope.mode==='chat' && data.windowEstimated===true;
+    const estimatedWindow=estimated || localEstimate;
     const name = typeof data.botName === 'string' ? data.botName : '';
     const isWorkMode = scope.mode === 'work' || data.windowSource === 'model';
     const engineStr = typeof data.engine === 'string' ? data.engine.trim() : '';
     const modelStr = typeof data.model === 'string' ? data.model.trim() : '';
     const lines = [heading(scope, data.botId, name).trimEnd()];
-    if (isWorkMode && (engineStr || modelStr)) {
-      const label=data.windowSource==='recorded'?'任务模型':'当前模型';
+    if ((isWorkMode || !estimated) && (engineStr || modelStr)) {
+      const label=!isWorkMode?'上次请求':data.windowSource==='recorded'?'任务模型':'当前模型';
       lines.push(`${label}：${[engineStr, modelStr].filter(Boolean).join(' · ')}`);
     }
     lines.push(
-      `${estimated ? '估算已用' : '已用'} ${number.format(data.usedTokens ?? data.inputTokens)} / ${isWorkMode ? '工作窗口' : 'Chat 自定义窗口'} ${number.format(data.contextWindow)} tokens（${labelPercent}）`,
+      `${estimatedWindow ? '估算已用' : '已用'} ${number.format(data.usedTokens ?? data.inputTokens)} / ${isWorkMode ? '工作窗口' : 'Chat 自定义窗口'} ${number.format(data.contextWindow)} tokens（${labelPercent}）`,
       data.compacting === true ? '正在压缩上下文，完整记录仍保留。' : '当前未在压缩上下文。'
     );
+    if(localEstimate && !estimated) {
+      lines.push('CLI 实报输入 '+number.format(data.inputTokens)+' tokens，含 CLI 自带内容。');
+      lines.push('窗口占比按客户端提交的对话估算，缓存命中率按 CLI 实报输入计算。');
+    }
     const codex=data.usageScope==='codex-last-request';
     if(codex||data.usageScope==='hermes-last-prompt'){
       if(codex){
@@ -120,7 +126,8 @@ export function bindContextUsage({ api, getScope, onSettings } = {}) {
     }else {
       const hit=data.cachedInputTokens;
       const known=Number.isSafeInteger(hit)&&hit>=0&&hit<=data.inputTokens;
-      lines.push('最近一次缓存命中 '+(known?number.format(hit)+' tokens':'未提供'));
+      const recentRate=scope.mode==='chat' && !estimated && known ? hitRate(data.inputTokens,hit) : '';
+      lines.push('最近一次缓存命中 '+(known?number.format(hit)+' tokens':'未提供')+(recentRate?'（'+recentRate+'）':''));
       const stats=data.nativeUsage;
       if(scope.mode==='work' && Number.isSafeInteger(stats?.requests) && stats.requests>0) {
         const total=stats.input,cached=stats.cached;
@@ -144,7 +151,7 @@ export function bindContextUsage({ api, getScope, onSettings } = {}) {
     }
     lines.push(isWorkMode ? '点击按 API 线路和模型调整上下文窗口。' : '点击自定义 Chat 上下文容量。');
     button.title = lines.join('\n');
-    button.setAttribute('aria-label', `上下文${estimated ? '估算' : ''}占用 ${labelPercent}。${button.title}`);
+    button.setAttribute('aria-label', `上下文${estimatedWindow ? '估算' : ''}占用 ${labelPercent}。${button.title}`);
   };
 
   async function refresh() {
@@ -190,6 +197,16 @@ export function bindContextUsage({ api, getScope, onSettings } = {}) {
     })();
     return pending.promise;
   }
+  // A response to an older poll can carry the empty, still-running turn.
+  // Invalidate it immediately, then coalesce a burst of live bubbles. Ignore
+  // replayed history and background conversations at the caller and here.
+  function chatReply(botId = '', groupId = '') {
+    if (destroyed || document.hidden) return;
+    const scope = scopeOf();
+    if (scope?.mode !== 'chat' || scope.botId !== botId || scope.groupId !== groupId) return;
+    invalidate();
+    pollTimer = setTimeout(() => { void refresh(); }, 45);
+  }
   function clear() {
     invalidate(); currentKey = '';
     unknown('先选择一个 Bot 或群，再查看上下文占用。');
@@ -206,7 +223,7 @@ export function bindContextUsage({ api, getScope, onSettings } = {}) {
   document.addEventListener('visibilitychange', visibility);
   unknown('先选择一个 Bot 或群，再查看上下文占用。');
   void refresh();
-  return { refresh, clear, destroy() {
+  return { refresh, chatReply, clear, destroy() {
     if (destroyed) return;
     destroyed = true; clear();
     button.removeEventListener('click', settings);
@@ -253,7 +270,7 @@ export function createWorkUsageSection({api,makeSection,el}) {
         el('span','','未命中 '+countText(sample.input-sample.cached)));
     } else hits.append(el('span','','缓存命中 未提供'));
     item.append(hits);
-    const tags=[sample.gatewayRetry&&'网关重试',sample.compacted&&'已压缩',sample.changedModel&&'切换线路或模型',
+    const tags=[sample.blocked&&'已拦截',sample.gatewayRetry&&'网关重试',sample.compacted&&'已压缩',sample.changedModel&&'切换线路或模型',
       sample.visionFallback&&'图片被拒，改用文字',sample.images>0&&sample.images+' 张图',sample.formatRetry&&'补交格式'].filter(Boolean);
     if (tags.length) {
       const labels=el('div','work-token-line');

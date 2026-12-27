@@ -28,7 +28,10 @@ function scrubNodeTitle(el) {
   if (!el || el.nodeType !== 1) return;
   if (!el.hasAttribute('title')) return;
   const rawTitle = String(el.getAttribute('title') || '').trim();
-  const raw = window.DimI18n ? String(window.DimI18n.t(rawTitle) || '') : rawTitle;
+  // The context meter has a multilingual, multi-line tooltip. Let i18n
+  // translate the final attribute, preserving the source on locale changes.
+  const usage = el.id === 'contextUsageBtn';
+  const raw = !usage && window.DimI18n ? String(window.DimI18n.t(rawTitle) || '') : rawTitle;
   el.removeAttribute('title');
   if (!raw || isSuppressed(el)) {
     el.removeAttribute('data-dim-tip');
@@ -47,6 +50,7 @@ function scrubNodeTitle(el) {
   const limit = el.dataset.dimTipDetail === '1' ? 1200 : MAX_TIP_LENGTH;
   const clean = raw.length > limit ? `${raw.slice(0, limit - 1)}…` : raw;
   el.setAttribute('data-dim-tip', clean);
+  if (usage) window.DimI18n?.translateTree?.(el);
   if (el.dataset.dimTipDetail === '1' && el === hoverTarget && tipEl?.classList.contains('is-visible') && tipEl.textContent !== clean)
     positionAndShow(el);
 }
@@ -98,6 +102,8 @@ function positionAndShow(target) {
 
   const el = ensureTipEl();
   el.classList.toggle('dim-tooltip-detail', target.dataset.dimTipDetail === '1');
+  // Its text was already translated line by line, including literal names.
+  el.toggleAttribute('data-i18n-skip', target.id === 'contextUsageBtn');
   el.textContent = text;
   el.style.left = '0px';
   el.style.top = '0px';

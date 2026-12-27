@@ -30,16 +30,13 @@ public:
             std::all_of(last.images.begin(),last.images.end(),[](const auto& image){return !image.local_call_id.empty();}))
             block_=&last;
     }
-    bool possible(std::size_t encoded_size) const {
-        return block_ && std::any_of(block_->images.begin(),block_->images.end(),
-            [&](const auto& image){return image.base64_data.size()==encoded_size;});
-    }
+    bool active() const {return block_ && !block_->images.empty();}
     std::size_t match(const ModelImage& upload,const std::string& id) {
         if (!block_) return 0;
         return std::erase_if(block_->images,[&](const auto& image){
             if (image.mime_type!=upload.mime_type || image.width!=upload.width || image.height!=upload.height ||
                 image.base64_data!=upload.base64_data) return false;
-            aliases_+="\nCall "+image.local_call_id+" matches user attachment image:"+id+" already included above.";
+            aliases_+="\nCall "+image.local_call_id+" matches user attachment "+id+" already included above.";
             return true;
         });
     }

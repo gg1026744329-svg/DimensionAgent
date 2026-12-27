@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 cmake_policy(SET CMP0091 NEW)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-project(DimensionAgentNative VERSION 0.7.37 LANGUAGES CXX)
+project(DimensionAgentNative VERSION 0.7.38 LANGUAGES CXX)
 # Some localized MSVC installations report a UTF-8 include prefix that
 # CMake decodes using the console code page during compiler detection.
 if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja" AND CMAKE_CL_SHOWINCLUDES_PREFIX MATCHES "^娉")
@@ -126,6 +126,9 @@ add_test(NAME hermes_delegation COMMAND hermes_delegation_test)
 add_executable(work_presentation_test tests/work_presentation_test.cpp)
 target_link_libraries(work_presentation_test PRIVATE dimension_core)
 add_test(NAME work_presentation COMMAND work_presentation_test)
+add_executable(work_report_test tests/work_report_test.cpp)
+target_link_libraries(work_report_test PRIVATE dimension_core)
+add_test(NAME work_report COMMAND work_report_test)
 foreach(extra IN ITEMS image_assets memory_access group_status approvals workspaces message_context chat_work_bridge mid_memory archive_mid model_policy atomic_file notification_inbox character_tools preview conversation_services brain_space episode_memory impression_memory bot_archive task_handoff work_compaction persona_fields proactive_reminders file_ops host_inspect browser_engine hybrid_workspace studio_backend chat_realism chat_knowledge breeze_tts living_memory network_proxy isolated_bot_pool work_cli_broker ratkin_admission cli_context_bus work_craft_evolution work_checkpoints canvas_engine)
   add_executable(${extra}_test tests/${extra}_test.cpp)
   target_link_libraries(${extra}_test PRIVATE dimension_core)

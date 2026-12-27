@@ -1,3 +1,4 @@
+import { workWelcome } from './anime-fx.js';
 // DimensionAgent Work Session Controller:
 // - Pure Solo Work: Focused continuous thread + inline tool rollup + right-side Artifacts & Diff dock + Blueprint presets.
 import { changeTranscript, mountWorkTranscript, saveWorkReadingPosition } from './transcript-scroll.js';
@@ -10,7 +11,7 @@ import { svgIcon, iconNode } from './ui-icons.js';
 import { collectWorkOperations, interruptedWriteFiles, retainWorkEvents, workToolsUnavailable } from './work-operation-receipts.js';
 import { mergeMemberStep, subagentNeedsReview, createWorkRollupStream, createChoicePromptCard } from './work-rollup-stream.js';
 import { parseWorkAttachments, workUserText } from './work-attachment-drafts.js';
-import { downloadWorkArtifact } from './work-artifact-download.js';
+import { downloadWorkArtifact, saveArtifactBlob } from './work-artifact-download.js';
 
 const STATUS_LABELS = {
   queued: '排队中',
@@ -65,6 +66,7 @@ const TOOL_LABELS = {
   exec_command: '启动命令',
   write_stdin: '继续命令',
   view_image: '查看图片',
+  read_document: '查看文档',
   work_project_checks: '项目检查',
   browser_preview: '预览本地网页',
   work_more_tools: '展开可用工具',
@@ -139,18 +141,6 @@ const SOLO_BLUEPRINT_PRESETS = [
 ];
 
 const isActive = status => ['queued', 'planning', 'running', 'waiting', 'waiting-approval', 'stopping'].includes(status);
-
-// 统一 7 时段专属单句问候（按本机时间精准划分，用于空白新建会话页）
-function getWorkGreeting(now = new Date()) {
-  const mins = now.getHours() * 60 + now.getMinutes();
-  if (mins < 5 * 60) return '夜深了，此刻想静静推进哪件事？';
-  if (mins < 9 * 60) return '早安，今天先从哪项任务开始？';
-  if (mins < 11 * 60 + 30) return '上午好，今天想一起推进什么工程任务？';
-  if (mins < 14 * 60) return '中午好，趁着间隙想顺手搞定什么？';
-  if (mins < 18 * 60) return '下午好，接下来想一起攻克哪项工作？';
-  if (mins < 21 * 60) return '傍晚好，今晚还想把什么想法落地？';
-  return '晚上好，收尾前还有什么要一并解决的？';
-}
 
 const el = (tag, className = '', text) => {
   const node = document.createElement(tag);
@@ -741,7 +731,7 @@ function derivePackageTitle(run, deliverables) {
   return cleaned || '项目成品';
 }
 
-export function renderDeliveryActions({ run, files, changes, artifactStrip, api, fallbackCwd, onRefresh }) {
+export function renderDeliveryActions({ run, files, changes, artifactStrip, api, fallbackCwd, onRefresh, signal }) {
   const tr = text => window.DimI18n?.t?.(text) || text;
   const statusRow = artifactStrip.querySelector('.deliverable-status-row') || el('div', 'deliverable-status-row');
   if (!statusRow.childElementCount) statusRow.hidden = true;
@@ -817,7 +807,54 @@ export function renderDeliveryActions({ run, files, changes, artifactStrip, api,
     const folder = deliverables.length > 1 || String(deliverables[0].relativePath || '').includes('/');
     const folderName = folder ? derivePackageTitle(run, deliverables) : '';
     const saveLabel = missing ? `保存 ${deliverables.length} 个可用文件…` : changed ? '保存当前版本…' : folder ? '保存为本地文件夹…' : '保存到电脑…';
-    const save = el('button', 'deliverable-btn is-primary', saveLabel);
+    const pages = packageFiles.filter(f => f.sourceScope === 'task' && !f.fromChild && /\.html?$/i.test(f.name));
+    const page = pages.length === 1 && pages[0].available && pages[0].url?.startsWith('/api/dimension/work/tasks/' + run.id + '/files/') ? pages[0] : null;
+    if (page) artifactStrip.dataset.webEntry = page.url;
+    else delete artifactStrip.dataset.webEntry;
+    const portable = page && folder;
+    if (portable) {
+      // Offer a separate copy. Keep the original folder and ZIP whenever the
+      // site needs runtime services or there are additional project files.
+      const label = tr('下载单文件网页');
+      const merge = el('button', 'deliverable-btn is-primary', label);
+      merge.type = 'button';
+      merge.dataset.deliveryExport = 'html';
+      merge.disabled = Boolean(artifactStrip.dataset.exporting);
+      let active;
+      merge.onclick = async () => {
+        if (active) { active.abort(); return; }
+        if (artifactStrip.dataset.exporting || signal?.aborted) return;
+        active = new AbortController();
+        const abort = () => active?.abort();
+        signal?.addEventListener('abort',abort,{once:true});
+        working(true);
+        statusRow.hidden = true;
+        statusRow.replaceChildren();
+        merge.disabled = false;
+        merge.textContent = tr('取消合并');
+        try {
+          const { portableWeb } = await import('./portable-web.js');
+          const blob = await portableWeb(run.id, taskFiles, page, active.signal);
+          if (active.signal.aborted || !merge.isConnected) return;
+          const title = /^index\.html?$/i.test(page.name) ? folderName : page.name.replace(/\.html?$/i,'');
+          const name = title.replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ').trim().replace(/[. ]+$/, '') || 'index';
+          saveArtifactBlob(blob, name + '.html');
+        } catch (err) {
+          if (!active.signal.aborted && merge.isConnected) {
+            if (err instanceof SyntaxError || err instanceof TypeError) err = new Error('部分资源未交付或无法合并，请保存原工程。');
+            renderError(err, '未能合并网页');
+          }
+        } finally {
+          signal?.removeEventListener('abort',abort);
+          active = null;
+          working(false);
+          merge.textContent = label;
+        }
+      };
+      actions.append(merge);
+    }
+    const singlePage = page && !folder && !missing && !changed;
+    const save = el('button', portable ? 'deliverable-btn' : 'deliverable-btn is-primary', singlePage ? tr('保存网页…') : portable && !missing && !changed ? tr('保存工程…') : saveLabel);
     save.type = 'button';
     save.dataset.deliveryExport = 'folder';
     save.disabled = Boolean(artifactStrip.dataset.exporting);
@@ -943,10 +980,21 @@ function createClaudeSoloThreadView(run, {
   let requestText = lastSoloTitle, requestAttempt = 1;
   let reviewAnswer = '';
   let currentTurnStartIso = run.createdAt || '';
+  // Each run owns one shortcut. Older turns keep only their disclosure.
+  const overview = dock?.toggleOverview ? el('button', 'wrs-overview') : null;
+  if (overview) {
+    overview.type = 'button';
+    overview.setAttribute('aria-controls','workDock');
+    overview.setAttribute('aria-keyshortcuts','Control+Shift+O');
+    overview.title = '打开或收起任务概览（Ctrl+Shift+O）';
+    overview.textContent = '任务概览';
+    overview.onclick = () => dock.toggleOverview();
+  }
   const ensureRollup = (startedIso = '') => {
     if (!activeRollup) {
       if (startedIso) currentTurnStartIso = startedIso;
       activeRollup = createWorkRollupStream({
+        overview,
         avatarHtml: avatarOf?.(run.botId, 22, 'thinking', run.workerSkin) || '',
         initialCreatedAt: startedIso || currentTurnStartIso,
         initialEndedAt: !isActive(status) ? (run.updatedAt || '') : '',
@@ -964,6 +1012,54 @@ function createClaudeSoloThreadView(run, {
   };
 
   let refreshAnswer = null, direct = false, engine = '', callId = '';
+  // A native text reply precedes the executor's verdict. Keep its original
+  // source for explicit inspection, without painting a second final answer.
+  let pendingReply = null, pendingNotice = null;
+  const retirePending = () => {
+    if (!pendingNotice) return;
+    const { row, details, label, action } = pendingNotice;
+    if (details) {
+      details.open = false;
+      label.textContent = '上次未通过核验的原文';
+      action?.remove();
+      row.classList.add('is-previous');
+    } else row.remove();
+    pendingNotice = null;
+    delete root.dataset.needsVerification;
+  };
+  const showPending = (source, attempt) => {
+    retirePending();
+    root.dataset.needsVerification = '1';
+    const row = el('div','work-pending-notice');
+    const label = el(source?.text ? 'summary' : 'span','work-pending-label',
+      source?.text ? '尚未核验 · 查看原文' : '尚未核验');
+    let details = null, action = null;
+    if (source?.text) {
+      details = el('details','work-pending-reply');
+      const original = el('div','work-pending-text',source.text);
+      // Render literal text only. Copy and quote still target the original
+      // model event, including when the user reopens an older run.
+      decorateMessage(original,source,{nameOf,onQuote});
+      details.append(label,original);
+      row.append(details);
+    } else row.append(label);
+    if (onContinue) {
+      action = el('button','work-pending-verify','继续核验');
+      action.type = 'button';
+      action.onclick = async () => {
+        const record = currentRecord();
+        if (action.disabled || !row.isConnected || record?.status !== 'failed' ||
+            !isUnverifiedCompletion(record.error) || Number(record.attempt)!==Number(attempt)) return;
+        action.disabled=true;
+        action.textContent='正在继续核验…';
+        try { await onContinue(WORK_VERIFY_TEXT); }
+        catch { action.disabled=false; action.textContent='继续核验'; }
+      };
+      row.append(action);
+    }
+    pendingNotice = {row,details,label,action};
+    timeline.append(row);
+  };
   let compactionBanner = null;
   let lastSeq = 0;
   let status = run.status || 'queued';
@@ -1480,6 +1576,8 @@ function createClaudeSoloThreadView(run, {
           compactionBanner.textContent = `${phaseLabel}${tokenInfo}`;
         }
       } else if (event.kind === 'input') {
+        pendingReply = null;
+        retirePending();
         editDenied = false;
         activeRollup?.finishTurn(event.ts);
         activeRollup = null;
@@ -1519,7 +1617,9 @@ function createClaudeSoloThreadView(run, {
           if (!preview) activeRollup.consumeTrailingAnswerPreview(event.text);
         }
         sealRollup(event.ts);
-        if (String(event.text || '').trim()) {
+        if (!direct && event.sourceRef && !run.groupId) {
+          pendingReply = String(event.text || '').trim() ? event : null;
+        } else if (String(event.text || '').trim()) {
           if (!refreshAnswer) {
             refreshAnswer = appendAssistantTurn(event.text, event);
           } else {
@@ -1527,6 +1627,8 @@ function createClaudeSoloThreadView(run, {
           }
         }
       } else if (event.kind === 'result' || event.kind === 'team-result') {
+        const candidateReply = event.kind === 'result' ? pendingReply : null;
+        if (event.kind === 'result') pendingReply = null;
         const endedAt = event.activityEndedAt || event.ts;
         const isTerminalFailure = event.kind === 'result'
           && event.status
@@ -1537,6 +1639,9 @@ function createClaudeSoloThreadView(run, {
           sealRollup(endedAt);
           clearWorkErrors(timeline);
           if (event.status !== 'cancelled' && String(event.text || '').trim()) {
+            if (isUnverifiedCompletion(event.text)) showPending(candidateReply,event.attempt);
+            else if (candidateReply && event.status==='interrupted' && event.text==='等待你的回复')
+              refreshAnswer = appendAssistantTurn(candidateReply.text,candidateReply);
             const raw = requestText;
             const reviewDraft = !editDenied && event.attempt===requestAttempt && onRestoreRequest
               ? repairReviewDraft(raw,event.text) : '';
@@ -1628,6 +1733,8 @@ function createClaudeSoloThreadView(run, {
         }
       } else if (event.kind === 'run-state') {
         if (event.resumed) {
+          pendingReply=null;
+          retirePending();
           clearWorkErrors(timeline);
           if (event.continuedByControl) {
             reviewAnswer = '';
@@ -1669,7 +1776,8 @@ function createClaudeSoloThreadView(run, {
 
   // Render pre-existing snapshot answer/error when detailsLoaded is false
   if (run.detailsLoaded === false && (run.answer || run.error)) {
-    if (run.error) appendWorkErrorBanner(timeline, run.error, { status: run.status, onContinue, interruptedRun: currentRecord(), errorAttempt: run.attempt });
+    if (isUnverifiedCompletion(run.error)) showPending(null,run.attempt);
+    else if (run.error) appendWorkErrorBanner(timeline, run.error, { status: run.status, onContinue, interruptedRun: currentRecord(), errorAttempt: run.attempt });
     else if (run.answer) refreshAnswer = appendAssistantTurn(run.answer, { kind: 'snapshot', text: run.answer, from: run.botId });
   }
 
@@ -1680,7 +1788,7 @@ function createClaudeSoloThreadView(run, {
     const key = JSON.stringify([files, changes.length, run.workspace?.project, fallbackCwd]);
     if (deliveryKey !== key) {
       deliveryKey = key;
-      renderDeliveryActions({ run, files, changes, artifactStrip, api, fallbackCwd, onRefresh: () => onArtifacts(run.id) });
+      renderDeliveryActions({ run, files, changes, artifactStrip, api, fallbackCwd, onRefresh: () => onArtifacts(run.id), signal: viewAbort.signal });
     }
     return artifactStrip;
   };
@@ -1786,6 +1894,7 @@ export function createWorkSessionUi({
   let handoffAvailable = false;
   let dismissHandoff = null;
   let refreshTask = null;
+  let refreshQueued = false;
   let freshInput = null;
   const pendingByRun = new Map(), pendingByOpening = new WeakMap();
   const newInput = (botId, id = '') => ({ botId, id, count: 0, tail: null, retry: null, draft: null });
@@ -2100,7 +2209,7 @@ export function createWorkSessionUi({
       }
     }
 
-    const steps = collectWorkOperations(allRuns);
+    const steps = collectWorkOperations(allRuns, { partial: rootRec, workerNameOf });
     if(outcome)outcome.interruptedWrites=interruptedWriteFiles(rootRec,steps);
     const settledStatus = (status, runStatus) =>
       status === 'running' && !isActive(runStatus) ? 'unconfirmed' : status;
@@ -2155,16 +2264,26 @@ export function createWorkSessionUi({
       observations, sandboxCheckouts: allSandbox, checkpoints, autoReveal });
   };
 
-  // 空白新建会话页：极简居中单行 7 时段大字问候（零 Logo、零副标、零冗余徽章与提示卡片）
+  const syncProjectShortcut = () => {
+    const btn = getTranscript()?.querySelector('.work-new-thread-stage [data-home-action="cwd"]');
+    if (!btn || !scope) return;
+    const caption = btn.querySelector('span');
+    const path = String(getProjectCwd?.() || '').trim();
+    if (!caption || btn.dataset.project === path) return;
+    btn.dataset.project = path;
+    caption.toggleAttribute('data-i18n-skip', !!path);
+    if (path) caption.removeAttribute('data-i18n-en');
+    else caption.setAttribute('data-i18n-en', 'Folder');
+    caption.textContent = path.split(/[\\/]/).filter(Boolean).at(-1) || '工作目录';
+    btn.title = path || '工作目录';
+  };
+
   const renderNewThreadWelcome = () => {
     const transcript = getTranscript();
     if (!transcript || !scope) return;
     saveWorkReadingPosition(transcript);
-    transcript.replaceChildren();
-    const box = el('section', 'work-new-thread-stage is-claude-welcome');
-    const title = el('h2', 'work-new-title', getWorkGreeting());
-    box.append(title);
-    transcript.append(box);
+    transcript.innerHTML = workWelcome();
+    syncProjectShortcut();
   };
 
   function requestDetails(id) {
@@ -2328,7 +2447,8 @@ export function createWorkSessionUi({
     if (event.kind === 'result' && !['completed','partial'].includes(event.status)) record.error = event.text;
     if (event.kind === 'run-state') {
       record.status = event.status;
-      onRunStates([{id:record.id, botId:record.botId, status:event.status, lastSeq:event.seq}]);
+      onRunStates([{id:record.id, botId:record.botId, status:event.status, lastSeq:event.seq,
+        needsVerification:event.status === 'failed' && isUnverifiedCompletion(record.error)}]);
       if (Number.isSafeInteger(event.attempt)) record.attempt = event.attempt;
       const cur = records.find(r => r.id === record.id);
       if (cur) cur.status = event.status;
@@ -2336,7 +2456,7 @@ export function createWorkSessionUi({
       if (!isActive(event.status)) {
         streams.get(record.id)?.close();
         streams.delete(record.id);
-        void refresh();
+        refreshAfterEvent();
       }
     }
     if (event.kind === 'team') {
@@ -2840,7 +2960,8 @@ export function createWorkSessionUi({
       return;
     }
 
-    const { groups } = workTaskGroups(records);
+    // A detached foreign child is not a conversation owned by this bot.
+    const groups = workTaskGroups(records).groups.filter(g => g.root.botId === scope.botId);
 
     // Ensure views exist for all known root solo records
     for (const group of groups) {
@@ -2978,7 +3099,10 @@ export function createWorkSessionUi({
       }
     }
 
-    onRunStates(incoming.filter(rec => rootOf.get(rec.id) === rec.id));
+    onRunStates(incoming.filter(rec => rootOf.get(rec.id) === rec.id).map(rec => ({
+      id:rec.id, botId:rec.botId, status:rec.status, lastSeq:rec.lastSeq,
+      needsVerification:rec.status === 'failed' && isUnverifiedCompletion(rec.error),
+    })));
     syncStage();
     syncBusy();
   };
@@ -2990,7 +3114,14 @@ export function createWorkSessionUi({
     if (!view?.detailsLoaded || item.lastSeq <= view.lastSeq) return;
     // A different window can resume and even finish this task between polls.
     // Fetch its actual events. Never advance the chat cursor from a badge.
-    if (view.status !== item.status || !isActive(item.status)) void refresh();
+    if (view.status !== item.status || !isActive(item.status)) refreshAfterEvent();
+  }
+
+  function refreshAfterEvent() {
+    // The in-flight snapshot may predate this event. Coalesce only event
+    // notifications so slow polls cannot perpetually schedule another poll.
+    if (refreshTask) refreshQueued = true;
+    else void refresh();
   }
 
   function refresh() {
@@ -3008,7 +3139,13 @@ export function createWorkSessionUi({
       } catch {
         if (ticket === version) syncConnection(false);
       } finally {
-        if (ticket === version) refreshTask = null;
+        if (ticket === version) {
+          refreshTask = null;
+          if (refreshQueued) {
+            refreshQueued = false;
+            void refresh();
+          }
+        }
       }
     })();
     return refreshTask;
@@ -3165,12 +3302,21 @@ export function createWorkSessionUi({
       locate(focusTicket); syncStage(); syncBusy();
     }
 
-    const loadOne = async runId => {
+    const loadOne = async (runId, link = null) => {
       if (loaded.has(runId)) return loaded.get(runId);
       const rec = await requestDetails(runId);
       if (!current()) return null;
       if (!rec || rec.id !== runId || rec.deleted || deleted.has(runId)) throw new Error('该对话已删除或不可用');
-      if (!inScope(rec)) throw new Error('该对话不可在当前单人工作区打开');
+      if (link) {
+        // A child may have a different assignee. Require both persisted links,
+        // and keep the top-level, search and parent-chain scope checks strict.
+        const { parent, job } = link;
+        const assignee = job.botId || job.assignee;
+        if (rec.groupId || rec.legacyGroupReadOnly || (job.parentRunId && parent.id !== job.parentRunId) ||
+            (rec.parentRunId && rec.parentRunId !== parent.id) ||
+            (assignee && rec.botId !== assignee) ||
+            (!inScope(rec) && (!assignee || rec.parentRunId !== parent.id || job.parentRunId !== parent.id))) return null;
+      } else if (!inScope(rec)) throw new Error('该对话不可在当前单人工作区打开');
       loaded.set(runId, rec);
       return rec;
     };
@@ -3196,20 +3342,23 @@ export function createWorkSessionUi({
         rec = await loadOne(rec.parentRunId);
         if (!current()) return null;
       }
-      // 子任务按层并行拉取。
       let frontier = [...loaded.values()];
+      let unavailable = false;
       while (frontier.length) {
-        const pending = new Set();
+        const pending = new Map();
         for (const parent of frontier) {
           for (const job of parent.assignments || []) {
-            if (job.runId && !loaded.has(job.runId)) pending.add(job.runId);
+            if (job?.runId && !loaded.has(job.runId))
+              pending.set(job.runId, { parent, job });
           }
         }
         if (!pending.size) break;
-        const children = await Promise.all([...pending].map(childId => loadOne(childId)));
+        const children = await Promise.allSettled([...pending].map(([childId, link]) => loadOne(childId, link)));
         if (!current()) return null;
-        frontier = children.filter(Boolean);
+        frontier = children.map(result => result.value).filter(Boolean);
+        if (frontier.length !== children.length) unavailable = true;
       }
+      if (unavailable && current()) showNotice('部分子任务的详情不可用，已保留主对话。', 'info');
       if (!current()) return null;
     } catch (error) {
       if (!current()) return null;
@@ -3247,6 +3396,7 @@ export function createWorkSessionUi({
   }
 
   const close = () => {
+    window.removeEventListener('dimension-work-project', syncProjectShortcut);
     leaveFresh();
     dismissHandoff?.();
     cancelPendingStageSync();
@@ -3271,6 +3421,7 @@ export function createWorkSessionUi({
     rootViews.clear();
     records = [];
     refreshTask = null;
+    refreshQueued = false;
     const bar = document.getElementById('workSessionBar');
     if (bar) { bar.replaceChildren(); bar.hidden = true; }
     onBusy(false);
@@ -3280,6 +3431,7 @@ export function createWorkSessionUi({
     close();
     void presenter.load();
     scope = { botId: next.botId };
+    window.addEventListener('dimension-work-project', syncProjectShortcut);
     controller = new AbortController();
     const ticket = version;
     newThreadMode = Boolean(next.newThread);
@@ -3394,7 +3546,7 @@ export function createWorkSessionUi({
             encodeURIComponent(target) + '?view=1').catch(() => null);
           if (confirmed?.id !== target || confirmed.botId !== botId ||
               confirmed.groupId || confirmed.legacyGroupReadOnly) throw unknown;
-          result = {run:confirmed};
+          result = {run:confirmed,ratkinIntent:receipt.ratkinIntent === true};
           break;
         }
       }
@@ -3415,6 +3567,9 @@ export function createWorkSessionUi({
         }
         window.dispatchEvent(new CustomEvent('dimension:work-task-started', { detail: { submittedAt } }));
         merge({runs:[run]},cursors);
+        // Only this input's acknowledgement may reveal the team. A delayed
+        // receipt must not open another task's dock or replay on reload.
+        if (stay && result.ratkinIntent === true) dock?.openSubagents?.();
         if (stay && result.handoffPending && isActive(run.status)) showNotice('补充已保存，正在等待 Hermes 停止上一轮。');
         if (stay) onThreadChanged?.({runId:focusedRootId,isNewThread:false,created:create});
       }

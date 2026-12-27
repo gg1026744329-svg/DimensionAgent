@@ -25,12 +25,22 @@
     btn.classList.add('ui-close-x');
   }
 
+  // Only dialogs can contain these affordances. A streamed transcript and
+  // long restored rosters should never be searched for dialog headers.
   function scan(root) {
-    if (!root || root.nodeType !== 1) return;
+    if (!root || root.nodeType !== 1 || !root.isConnected) return;
+    if (!root.closest(SCOPE)) {
+      if (root.childElementCount && !root.closest('#transcript, #sidebarRoster, #workPetHost'))
+        root.querySelectorAll(SCOPE).forEach(scan);
+      return;
+    }
     if (root.tagName === 'BUTTON') mark(root);
-    root.querySelectorAll('button').forEach(mark);
     if (root.matches(CLAMP)) clamp(root);
-    root.querySelectorAll(CLAMP).forEach(clamp);
+    if (root.childElementCount)
+      for (const el of root.querySelectorAll(`button,${CLAMP}`)) {
+        if (el.tagName === 'BUTTON') mark(el);
+        else clamp(el);
+      }
   }
 
   // Long help paragraphs in dialogs: show two lines and put the rest behind "详情 / Details".
@@ -76,7 +86,10 @@
   function start() {
     scan(document.body);
     new MutationObserver((records) => {
-      for (const r of records) for (const n of r.addedNodes) scan(n);
+      for (const record of records) {
+        if (!record.addedNodes.length || record.target.closest?.('#transcript, #sidebarRoster, #workPetHost')) continue;
+        for (const node of record.addedNodes) scan(node);
+      }
     }).observe(document.body, { childList: true, subtree: true });
   }
 

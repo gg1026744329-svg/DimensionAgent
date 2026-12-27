@@ -16,6 +16,17 @@ const actions = [
   ['keys','查看快捷键','Keyboard shortcuts'],
 ];
 
+// Only an entire, local panel command is consumed here. Once any task,
+// quote or file is present, Work owns the original input and its receipt.
+export function isRatkinPanelCommand(text) {
+  const q=String(text||'').trim();
+  if (q.length>90 || /[\r\n]/.test(q)) return false;
+  if (/^\/(?:ratkin|team)$/i.test(q)) return true;
+  const compact=q.replace(/[ \t　]+/g,'');
+  return /^(?:搭档[，,]?)?(?:现在|这次)?(?:请你|请|麻烦你|麻烦)?(?:帮我|给我|你帮我)?(?:先|再)?(?:打开|开启|开|启动|启用|调出|调用|唤起|拉起|召唤|叫上|派出|派|叫|创建|使用|用|安排|招募)(?:一下)?(?:[0-9]{1,3}|一|两|二|三|四|五|六|七|八|九|十|几|多)?(?:个|位|名|只|组)?(?:轻量级?|独立的?)?(?:子智能体|子智能代理|子代理|子助手|子agents?|鼠族|鼠群|蜂群|ratkin|sub-?agents?)(?:的?(?:面板|列表|窗口|侧栏))?(?:出来|一下)?(?:吧|呀|啊|即可|就行)?[。.!！]?$/i.test(compact)
+      || /^(?:please +)?(?:open|show|start|spawn|launch|use|call|enable) +(?:(?:the|an?|one|two|three|four|some|\d{1,3}) +)?(?:sub[ -]?agents?|ratkin)(?: +(?:panel|list))?[.!]?$/i.test(q);
+}
+
 export function bindWorkSlashAutocomplete(input, handlers) {
   const box = document.createElement('div');
   box.id = 'workSlash';

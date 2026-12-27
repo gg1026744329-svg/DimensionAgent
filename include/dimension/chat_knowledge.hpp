@@ -21,6 +21,7 @@ struct WebLookupItem {
     std::string title;
     std::string snippet;
     std::string url;           // 原始出处链接（供模型理解来源及界面点击打开）
+    bool source_url_fallback = false; // custom service endpoint, not a public citation
 };
 
 struct WebLookupResult {
@@ -76,7 +77,8 @@ public:
 
     WebLookupResult lookup(std::string_view raw_query,
                            std::stop_token stop = {},
-                           int timeout_ms = 3500);
+                           int timeout_ms = 3500,
+                           bool public_search = false);
 
     // 搜索源与自定义地址配置读写（更新时自动持久化并刷新内存缓存）。
     WebLookupConfig get_config() const;
@@ -122,6 +124,8 @@ struct LoreEntry {
     std::uint64_t hit_count = 0;
     std::int64_t created_at_ms = 0;
     std::int64_t updated_at_ms = 0;
+    // Only locally learned entries have a live link to a message.
+    std::string source_message_id{};
 };
 
 struct LoreAutoLearnResult {
@@ -152,6 +156,7 @@ public:
                                          std::size_t max_items = 5);
 
     LoreEntry upsert_entry(const LoreEntry& draft);
+    std::optional<LoreEntry> create_entry(const LoreEntry& draft);
     bool remove_entry(std::string_view id);
     std::optional<LoreEntry> toggle_entry(std::string_view id, bool enabled);
 
@@ -161,11 +166,21 @@ public:
         std::size_t skipped = 0;
     };
     ImportSummary import_json(const Json& payload);
-    Json export_json() const;
-    Json list_json() const;
+    Json export_json(std::string_view view = {}) const;
+    Json list_json(std::string_view view = {}) const;
 
     // Fast zero-cost heuristic gate checking if the user is explaining/correcting a meme or term.
     static bool has_learning_cue(std::string_view user_text, std::string_view prev_bot_text = {});
+    static bool may_answer_term_question(std::string_view text);
+    static std::string glossary_statement(std::string_view text);
+
+    // Keep inference outside delivery and store locks. Recheck conversation
+    // membership, consent and source lifetime before accepting a suggestion.
+    static std::vector<LoreEntry> suggest_entries(std::string_view user_text, std::string_view prev_bot_text,
+                                                std::string_view bot_id, std::string_view group_id,
+                                                const LightModelFn& light_model, bool default_global = false);
+    std::optional<LoreEntry> save_suggestion(const LoreEntry& entry, std::string_view source_id);
+    void forget_source(std::string_view scope, std::string_view source_id);
 
     // Auto-learns new lore/memes when the user explains or corrects a term in chat.
     LoreAutoLearnResult auto_learn_from_turn(std::string_view user_text,
@@ -173,9 +188,11 @@ public:
                                              std::string_view bot_id,
                                              std::string_view group_id,
                                              const LightModelFn& light_model = {},
-                                             bool default_global = true);
+                                             bool default_global = false);
 
 private:
+    std::optional<LoreEntry> store_entry(const LoreEntry& draft, bool automatic, std::string_view source_id,
+                                         bool create_only = false);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

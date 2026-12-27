@@ -116,6 +116,7 @@ int worker(int argc, wchar_t** argv) {
         for (int i = 3; i < argc; ++i) args.emplace_back(utf8(argv[i]));
         send(Json::Object{{"input", request}, {"args", args}, {"cwd", utf8(fs::current_path().wstring())},
             {"temp", utf8(env(L"TEMP"))}, {"tmp", utf8(env(L"TMP"))},
+            {"nodeDisable", utf8(env(L"NODE_DISABLE_COMPILE_CACHE"))}, {"nodeCache", utf8(env(L"NODE_COMPILE_CACHE"))},
             {"apiVisible", !env(L"OPENAI_API_KEY").empty() || !env(L"DEEPSEEK_API_KEY").empty() || !env(L"AWS_SECRET_ACCESS_KEY").empty()},
             {"custom", utf8(env(L"DIMENSION_TEST_VALUE"))},
             {"pathSet", !env(L"PATH").empty()}, {"systemRootSet", !env(L"SYSTEMROOT").empty()},
@@ -241,6 +242,27 @@ void run_checks(const fs::path& root) {
     check(!result.at("console").as_bool(), "Worker acquired a visible console");
     check(result.at("temp").as_string().starts_with(utf8((cwd / L".dimension-worker-cache").wstring())) &&
           result.at("temp").as_string() == result.at("tmp").as_string(), "Worker temporary files escaped the explicit cwd");
+    const auto temp_path = [](const Json& reply) {
+        const auto& raw = reply.at("temp").as_string();
+        return fs::path(std::u8string_view(reinterpret_cast<const char8_t*>(raw.data()), raw.size()));
+    };
+    if (temp_path(result).native().size() < 196)
+        check(result.at("nodeDisable").as_string().empty(), "Short TEMP disabled Node compilation cache");
+    const auto deep = root / std::wstring(root.native().size() < 176 ? 176 - root.native().size() : 1, L'd');
+    fs::create_directories(deep);
+    const auto probe = [&](const ProcessEnvironment& extra) {
+        return run_json_worker(executable, {L"--worker", L"echo"}, deep, Json{}, {}, 5s, extra);
+    };
+    const auto automatic = probe({});
+    const auto temp = temp_path(automatic);
+    check(temp.native().size() >= 196 && temp.parent_path() == deep / L".dimension-worker-cache" &&
+          automatic.at("temp").as_string() == automatic.at("tmp").as_string(), "Long TEMP was relocated");
+    check(automatic.at("nodeDisable").as_string() == "1", "Long worker TEMP can hang npm");
+    check(probe({{L"node_disable_compile_cache", L"0"}}).at("nodeDisable").as_string() == "0",
+          "Explicit Node compilation preference changed");
+    const auto custom_cache = probe({{L"node_compile_cache", cwd.wstring()}});
+    check(custom_cache.at("nodeDisable").as_string().empty() && custom_cache.at("nodeCache").as_string() == utf8(cwd.wstring()),
+          "Explicit Node cache directory ignored");
     check(run_json_worker(executable, {L"--worker", L"crlf"}, cwd, Json{}, {}, 5s).at("ok").as_bool(), "CRLF JSON reply was rejected");
     const auto invalid_executable = cwd / L"not-an-executable.exe";
     { std::ofstream output(invalid_executable); output << "private-input invalid executable"; }
